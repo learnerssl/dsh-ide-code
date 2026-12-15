@@ -1,0 +1,51 @@
+# 上架到 DSH 插件市场
+
+市场（插件页「发现」/ dshmarket）只认精选列表 [awesome-dsh-plugin](https://awesome-dsh-plugin.com) 里的来源，其他地址一律拒绝。一次投稿，市场与 Discover 索引同时生效。
+
+## 顺序
+
+1. **建仓库并推送**：GitHub 建空仓库 `learnerssl/dsh-ide-code`（public），加 topic `dsh-plugin`，然后
+
+   ```sh
+   git remote add origin git@github.com:learnerssl/dsh-ide-code.git
+   git push -u origin master --tags
+   ```
+
+2. **发 npm**（推荐）：`npm publish --registry=https://registry.npmjs.org`（本机默认 registry 是 npmmirror 只读镜像，直接 publish 会 `ENEEDAUTH`）。Discover 条目因此带版本号，安装与更新走 registry。包名 `dsh-ide-code` 已确认未被占用。
+
+3. **仓库根加 `index.json`**（format 1，仓库里已有）：用户可在 Discover 添加 `https://raw.githubusercontent.com/learnerssl/dsh-ide-code/main/index.json` 直接装。推送后用官方校验器复验。
+
+4. **等仓库创建满 1 天**（CI 硬性检查），再给精选列表提 PR：只加一个文件
+   `data/plugins/learnerssl__dsh-ide-code.yml`，**不改 README**（由脚本生成）。
+
+   ```yaml
+   url: https://github.com/learnerssl/dsh-ide-code
+   name: learnerssl/dsh-ide-code
+   category: dev
+   icon: https://raw.githubusercontent.com/learnerssl/dsh-ide-code/main/docs/icon-180.png
+   description:
+     en: IDE mode for DeepSeek Harness — turns the main panel into a Monaco workbench with file tree, Git, SSH and a real terminal while the official conversation stays docked on the right.
+     zh: 给 DeepSeek Harness 的 IDE 模式：一键把主面板变成 Monaco 工作台，左侧文件树、Git、SSH 与真实终端，右侧保留官方会话。
+   ```
+
+   本地预检（跑的是 CI 同一套校验）：
+
+   ```sh
+   git clone https://github.com/awesome-dsh-plugin/awesome-dsh-plugin /tmp/awesome-dsh-plugin
+   cd /tmp/awesome-dsh-plugin && npm ci && node scripts/generate-readme.mjs
+   ```
+
+## 硬性条件（已满足 / 待满足）
+
+- ✅ `package.json` 声明 `dsh.bundle` → `cordis.patch.yml` 在仓库根
+- ✅ 无原生构建依赖，不会因 `ERR_PNPM_IGNORED_BUILDS` 卡住用户 profile
+- ✅ `docs/icon-180.png` 为 GitHub 图床可用的位图
+- ✅ 已发布 npm `dsh-ide-code@1.9.6`（latest 提升前曾短期显示旧版本）
+- ⏳ 仓库创建满 1 天
+- ⏳ 仓库加 `dsh-plugin` topic
+
+## 坑
+
+- `dsh plugin add dsh-ide-code` 不会装 24 小时内发布的版本，要写死当前版本（如 `dsh-ide-code@1.9.6`）。
+- 描述会被维护者对着代码核对，不写无法验证的数量与 API 名，也不写营销词。
+- 条目的 `category` 选偏了维护者会直接改，不会打回。

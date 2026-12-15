@@ -1,0 +1,630 @@
+/**
+ * Git 能力：状态、暂存/取消暂存、提交、差异、日志。
+ * 用系统 git 命令（node:child_process），不需要 node 依赖。
+ */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { readdir, rm } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { ApiError, badRequest } from './context.js'
+import { moveToTrash } from './fs.js'
+
+const run = promisify(execFile)
+const MAX_BUFFER = 32 * 1024 * 1024
+
+async function git(root, args, timeout = 30_000) {
+  try {
+    const { stdout } = await run('git', ['-C', root, ...args], {
+      maxBuffer: MAX_BUFFER,
+      timeout,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' },
+    })
+    return stdout
+  } catch (error) {
+    const stderr = typeof error?.stderr === 'string' ? error.stderr.trim() : ''
+    const stdout = typeof error?.stdout === 'string' ? error.stdout.trim() : ''
+    const raw = stderr !== '' ? stderr : stdout !== '' ? stdout : error instanceof Error ? error.message : String(error)
+    // Node 的 "Command failed: git -C ..." 前缀没有信息量，去掉后只留 git 自己的输出
+    const message = raw.replace(/^Command failed:[^\n]*\n?/u, '').trim() || raw
+    throw new ApiError('git-failed', message.slice(0, 4000), 400)
+  }
+}
+
+async function projectOf(env, body) {
+  return env.projects.ensure(body.root)
+}
+
+/** Git 冲突判定：porcelain 的 XY 里任一侧是 U，或两边都新增/都删除。未跟踪不算冲突。 */
+export function isConflictStatus(x, y, untracked) {
+  if (untracked === true) return false
+  return x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D')
+}
+
+/** 解析 porcelain=v1 -z 输出（NUL 分隔、路径不转义，正确处理空格/中文/重命名）。 */
+function parseStatusZ(text) {
+  const parts = text.split('\u0000')
+  let branch = ''
+  let upstream = ''
+  let ahead = 0
+  let behind = 0
+  const changes = []
+  for (let index = 0; index < parts.length; index += 1) {
+    const line = parts[index]
+    if (line === '') continue
+    if (line.startsWith('## ')) {
+      let head = line.slice(3)
+      if (head.startsWith('No commits yet on ')) head = head.slice('No commits yet on '.length)
+      const bracketIndex = head.indexOf(' [')
+      const core = bracketIndex === -1 ? head : head.slice(0, bracketIndex)
+      const dots = core.indexOf('...')
+      if (dots === -1) {
+        branch = core.trim()
+        upstream = ''
+      } else {
+        branch = core.slice(0, dots).trim()
+        upstream = core.slice(dots + 3).trim()
+      }
+      const aheadMatch = /ahead (\d+)/.exec(head)
+      const behindMatch = /behind (\d+)/.exec(head)
+      if (aheadMatch !== null) ahead = Number(aheadMatch[1])
+      if (behindMatch !== null) behind = Number(behindMatch[1])
+      continue
+    }
+    if (line.length < 4) continue
+    const x = line[0]
+    const y = line[1]
+    let path = line.slice(3)
+    if (x === 'R' || x === 'C') {
+      index += 1
+      const next = parts[index]
+      if (typeof next === 'string' && next !== '') path = next
+    }
+    const staged = x !== ' ' && x !== '?'
+    const untracked = x === '?' && y === '?'
+    let status = 'M'
+    if (untracked) status = '??'
+    else if (x === 'A') status = 'A'
+    else if (x === 'D' || y === 'D') status = 'D'
+    else if (x === 'R') status = 'R'
+    else if (x === 'U' || y === 'U') status = 'U'
+    const conflict = isConflictStatus(x, y, untracked)
+    changes.push({ path, status, staged: staged && !untracked && !conflict, untracked, conflict })
+  }
+  return { branch, upstream, hasUpstream: upstream !== '', ahead, behind, changes }
+}
+
+/** 解析 porcelain=v1 输出（旧接口，保留兜底）。 */
+function parseStatus(text) {
+  const lines = text.split('\n')
+  let branch = ''
+  let upstream = ''
+  let ahead = 0
+  let behind = 0
+  const changes = []
+  for (const line of lines) {
+    if (line.startsWith('## ')) {
+      let head = line.slice(3)
+      if (head.startsWith('No commits yet on ')) head = head.slice('No commits yet on '.length)
+      const bracketIndex = head.indexOf(' [')
+      const core = bracketIndex === -1 ? head : head.slice(0, bracketIndex)
+      const dots = core.indexOf('...')
+      if (dots === -1) {
+        branch = core.trim()
+        upstream = ''
+      } else {
+        branch = core.slice(0, dots).trim()
+        upstream = core.slice(dots + 3).trim()
+      }
+      const aheadMatch = /ahead (\d+)/.exec(head)
+      const behindMatch = /behind (\d+)/.exec(head)
+      if (aheadMatch !== null) ahead = Number(aheadMatch[1])
+      if (behindMatch !== null) behind = Number(behindMatch[1])
+      continue
+    }
+    if (line.length < 4) continue
+    const x = line[0]
+    const y = line[1]
+    const path = line.slice(3).trim()
+    const staged = x !== ' ' && x !== '?'
+    const untracked = x === '?' && y === '?'
+    let status = 'M'
+    if (untracked) status = '??'
+    else if (x === 'A') status = 'A'
+    else if (x === 'D' || y === 'D') status = 'D'
+    else if (x === 'R') status = 'R'
+    else if (x === 'U' || y === 'U') status = 'U'
+    const conflict = isConflictStatus(x, y, untracked)
+    changes.push({ path, status, staged: staged && !untracked && !conflict, untracked, conflict })
+  }
+  return { branch, upstream, hasUpstream: upstream !== '', ahead, behind, changes }
+}
+
+/** 解析 `git log -L ... --patch` 的输出：按 @@C@@ 切成「提交元信息 + 该行范围的 patch」。 */
+function parseLineHistory(text) {
+  const commits = []
+  let current = null
+  let patch = []
+  const flush = () => {
+    if (current === null) return
+    commits.push({ ...current, patch: patch.join('\n').trim() })
+    current = null
+    patch = []
+  }
+  for (const line of text.split('\n')) {
+    if (line.startsWith('@@C@@')) {
+      flush()
+      const [hash = '', short = '', author = '', when = '', ...rest] = line.slice(5).split('\u001f')
+      current = { hash, short, author, when, subject: rest.join('\u001f') }
+      continue
+    }
+    if (current !== null) patch.push(line)
+  }
+  flush()
+  return commits
+}
+
+/** 查找工作区内所有 Git 仓库（不只看根目录）。跳过依赖/构建目录，限制深度与数量。 */
+const REPO_SKIP_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'out', 'target', '.next', '.turbo', '.cache', 'coverage',
+  '.venv', 'venv', '__pycache__', 'Pods', 'DerivedData', '.gradle', '.mvn', 'vendor',
+  '.idea', '.vscode', '.git',
+])
+
+async function findGitRepos(root) {
+  const repos = []
+  const queue = [{ dir: root, rel: '', depth: 0 }]
+  let visited = 0
+  while (queue.length > 0 && visited < 4000 && repos.length < 100) {
+    const current = queue.shift()
+    visited += 1
+    let entries = []
+    try {
+      entries = await readdir(current.dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    const hasGit = entries.some((entry) => entry.name === '.git')
+    if (hasGit) {
+      repos.push({
+        path: current.dir,
+        rel: current.rel,
+        name: current.rel === '' ? basename(root) : basename(current.dir),
+        isRoot: current.rel === '',
+      })
+    }
+    /* 只扫工作区根目录 + 直接子目录：用户通常把 Git 项目直接放在工作区下面，
+       不再往深处递归，避免大目录扫描变慢。 */
+    if (current.depth >= 1) continue
+    for (const entry of entries) {
+      if (entry.isDirectory() !== true) continue
+      if (entry.name.startsWith('.') || REPO_SKIP_DIRS.has(entry.name)) continue
+      queue.push({
+        dir: join(current.dir, entry.name),
+        rel: current.rel === '' ? entry.name : `${current.rel}/${entry.name}`,
+        depth: current.depth + 1,
+      })
+    }
+  }
+  repos.sort((a, b) => (a.isRoot === b.isRoot ? a.rel.localeCompare(b.rel) : a.isRoot ? -1 : 1))
+  return repos
+}
+
+/** 解析请求要操作的仓库：默认工作区根目录；body.repo 指向工作区内某个仓库（嵌套仓库）。 */
+async function repoContext(env, body) {
+  const project = await projectOf(env, body)
+  const base = project.root
+  let root = base
+  const requested = typeof body?.repo === 'string' ? body.repo.trim() : ''
+  if (requested !== '') {
+    const candidate = resolve(isAbsolute(requested) ? requested : join(base, requested))
+    if (candidate !== base && !candidate.startsWith(base + sep)) throw badRequest('repo 不在当前工作区内')
+    const toplevel = (await git(candidate, ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
+    root = toplevel !== '' ? resolve(toplevel) : candidate
+    if (root !== base && !root.startsWith(base + sep)) throw badRequest('repo 不在当前工作区内')
+  }
+  const inside = (await git(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')).trim() === 'true'
+  if (inside && root === base) project.isGit = true
+  return { project, root, isGit: inside }
+}
+
+export function register(router, env) {
+  /* 列出工作区内所有 Git 仓库（含子目录里的仓库），供左侧面板逐个操作。 */
+  router.method('git.repos', async (body) => {
+    const { root } = await repoContext(env, body)
+    const repos = await findGitRepos(root)
+    return { root: root, repos }
+  })
+
+  router.method('git.status', async (body) => {
+    const ctx = await repoContext(env, body)
+    if (!ctx.isGit) return { isGit: false, branch: '', changes: [], ahead: 0, behind: 0 }
+    const raw = await git(ctx.root, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all'])
+    const parsed = parseStatusZ(raw)
+    if (parsed.changes.length > 0 || parsed.branch !== '') return { isGit: true, ...parsed }
+    return { isGit: true, ...parseStatus(await git(ctx.root, ['status', '--porcelain=v1', '--branch', '--untracked-files=all'])) }
+  })
+
+  /* 主动 fetch：git.status 的 behind 只反映本地已知的 remote-tracking ref，
+     远端有新提交但没 fetch 时箭头永远是 0。进 Git 面板/点刷新时先 fetch。 */
+  router.method('git.fetch', async (body) => {
+    const ctx = await repoContext(env, body)
+    if (!ctx.isGit) return { ok: false, reason: 'not-git' }
+    try {
+      const remotes = (await git(ctx.root, ['remote']).catch(() => '')).trim()
+        .split('\n').map((line) => line.trim()).filter(Boolean)
+      const args = remotes.length > 0 ? ['fetch', '--prune', '--quiet', remotes[0]] : ['fetch', '--prune', '--quiet']
+      await git(ctx.root, args, 60_000)
+      return { ok: true, remote: remotes[0] ?? '' }
+    } catch (error) {
+      return { ok: false, reason: String(error?.message ?? error).slice(0, 800) }
+    }
+  })
+
+  router.method('git.stage', async (body) => {
+    const { root } = await repoContext(env, body)
+    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => typeof item === 'string' && item !== '') : []
+    if (paths.length === 0) throw badRequest('paths is required')
+    await git(root, ['add', '--', ...paths])
+    return { ok: true }
+  })
+
+  router.method('git.unstage', async (body) => {
+    const { root } = await repoContext(env, body)
+    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => typeof item === 'string' && item !== '') : []
+    if (paths.length === 0) throw badRequest('paths is required')
+    try {
+      await git(root, ['restore', '--staged', '--', ...paths])
+    } catch {
+      await git(root, ['reset', '-q', 'HEAD', '--', ...paths])
+    }
+    return { ok: true }
+  })
+
+  router.method('git.commit', async (body) => {
+    const { root } = await repoContext(env, body)
+    if (typeof body.message !== 'string' || body.message.trim() === '') throw badRequest('提交信息不能为空')
+    // 先检查暂存区：git commit 在没有暂存内容时只会把提示写到 stdout，直接透传会变成无意义的 "Command failed"
+    const staged = await git(root, ['diff', '--cached', '--name-only'])
+    if (staged.trim() === '') {
+      throw new ApiError('nothing-staged', '没有已暂存的改动：请先在「未暂存」里点 + 暂存，或点击「全部暂存」后再提交', 400)
+    }
+    const stdout = await git(root, ['commit', '-m', body.message])
+    return { ok: true, output: stdout.trim().slice(0, 4000) }
+  })
+
+  /** 当前分支名。 */
+  async function currentBranch(root) {
+    const name = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
+    if (name === '' || name === 'HEAD') throw new ApiError('detached-head', '当前处于 detached HEAD 状态，无法推送/拉取', 400)
+    return name
+  }
+
+  /** 检查远端与上游配置；返回 { upstream, remote }。 */
+  async function upstreamOf(root) {
+    const remotes = (await git(root, ['remote']).catch(() => '')).trim()
+    if (remotes === '') throw new ApiError('no-remote', '仓库没有配置远端（git remote），无法推送/拉取', 400)
+    const remote = remotes.split('\n').map((line) => line.trim()).filter(Boolean)[0]
+    const upstream = (await git(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']).catch(() => '')).trim()
+    return { upstream, remote }
+  }
+
+  router.method('git.push', async (body) => {
+    const { root } = await repoContext(env, body)
+    const { upstream, remote } = await upstreamOf(root)
+    const args = upstream !== '' ? ['push'] : ['push', '-u', remote, await currentBranch(root)]
+    const stdout = await git(root, args, 120_000)
+    return { ok: true, output: stdout.trim().slice(0, 4000) }
+  })
+
+  router.method('git.pull', async (body) => {
+    const { root } = await repoContext(env, body)
+    const { upstream } = await upstreamOf(root)
+    if (upstream === '') throw new ApiError('no-upstream', '当前分支没有上游分支，请先推送一次建立上游', 400)
+    const stdout = await git(root, ['pull', '--ff-only'], 120_000)
+    return { ok: true, output: stdout.trim().slice(0, 4000) }
+  })
+
+  /** 读取某文件在指定版本下的文本内容（供编辑器 diff 使用）。 */
+  router.method('git.show', async (body, context = {}) => {
+    const { root } = await repoContext(env, body)
+    const path = typeof body.path === 'string' ? body.path : ''
+    if (path === '' || path.startsWith('/') || path.includes('..')) throw badRequest('path is invalid')
+    const rev = body.rev === 'head' ? 'HEAD:' : ':'
+    let text = ''
+    let missing = false
+    try {
+      text = await git(root, ['show', `${rev}${path}`], 30_000)
+    } catch {
+      missing = true
+      text = ''
+    }
+    if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) {
+      return { text: '', missing: false, binary: true, tooLarge: true }
+    }
+    const binary = text.includes('\u0000')
+    return { text: binary ? '' : text, missing, binary, tooLarge: false }
+  })
+
+  /** 撤销指定文件的未暂存改动；未跟踪的新文件没有 HEAD 版本，直接删除文件。 */
+  router.method('git.discard', async (body) => {
+    const { root } = await repoContext(env, body)
+    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => typeof item === 'string' && item !== '' && !item.includes('..') && !item.startsWith('/')) : []
+    if (paths.length === 0) throw badRequest('paths is required')
+    const removed = []
+    const tracked = []
+    for (const path of paths) {
+      const isTracked = (await git(root, ['ls-files', '--error-unmatch', '--', path]).catch(() => '')).trim() !== ''
+      if (isTracked) {
+        tracked.push(path)
+        continue
+      }
+      /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进回收站而不是直接删除，
+         误点「还原」以后还能从系统临时目录捞回来 */
+      const target = resolve(root, path)
+      if (target !== root && !target.startsWith(root + sep)) throw badRequest('path is invalid')
+      await moveToTrash(target)
+      removed.push(path)
+    }
+    if (tracked.length > 0) {
+      try {
+        await git(root, ['restore', '--worktree', '--', ...tracked], 60_000)
+      } catch {
+        await git(root, ['checkout', '--', ...tracked], 60_000)
+      }
+    }
+    return { ok: true, removed }
+  })
+
+  /** 撤回上一次提交，改动保留在暂存区（等价 git reset --soft HEAD~1；首个提交用 update-ref）。 */
+  router.method('git.undoLastCommit', async (body) => {
+    const { root } = await repoContext(env, body)
+    try {
+      await git(root, ['reset', '--soft', 'HEAD~1'], 60_000)
+    } catch (error) {
+      try {
+        await git(root, ['update-ref', '-d', 'HEAD'], 60_000)
+      } catch {
+        throw error
+      }
+    }
+    return { ok: true }
+  })
+
+  /** 撤销所有改动：已跟踪文件还原到 HEAD，未跟踪的新文件从工作区删除。 */
+  router.method('git.discardAll', async (body) => {
+    const { root } = await repoContext(env, body)
+    /* 先删除未跟踪文件（git restore 对它们无效）；--exclude-standard 不会碰 .gitignore 忽略的文件 */
+    const removed = []
+    const untracked = (await git(root, ['ls-files', '--others', '--exclude-standard', '-z']).catch(() => '')).split('\u0000')
+    for (const path of untracked) {
+      if (path === '' || path.includes('..') || path.startsWith('/')) continue
+      const target = resolve(root, path)
+      if (target === root || !target.startsWith(root + sep)) continue
+      await moveToTrash(target)
+      removed.push(path)
+    }
+    const staged = await git(root, ['diff', '--cached', '--name-only']).catch(() => '')
+    if (staged.trim() !== '') await git(root, ['restore', '--staged', '--', '.'], 60_000)
+    await git(root, ['restore', '--worktree', '--', '.'], 60_000).catch(async () => {
+      await git(root, ['checkout', '--', '.'], 60_000)
+    })
+    return { ok: true, removed }
+  })
+
+  router.method('git.diff', async (body) => {
+    const { root } = await repoContext(env, body)
+    const args = ['diff', '--no-color', '--unified=3']
+    if (body.staged === true) args.push('--cached')
+    if (typeof body.path === 'string' && body.path !== '') args.push('--', body.path)
+    const patch = await git(root, args)
+    return { patch }
+  })
+
+  /** 某次提交的详情：提交信息 + 改动文件列表（name-status）。 */
+  router.method('git.commitFiles', async (body) => {
+    const { root } = await repoContext(env, body)
+    const hash = typeof body.hash === 'string' ? body.hash.trim() : ''
+    if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw badRequest('hash is invalid')
+    const metaText = await git(root, ['show', '-s', '--format=%H%x1f%h%x1f%an%x1f%ar%x1f%P%x1f%s', hash], 60_000)
+    const meta = metaText.trim().split('\u001f')
+    const filesText = await git(root, ['show', '--name-status', '--format=', '--no-renames', hash], 60_000)
+    const files = filesText
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => {
+        const [status = 'M', ...rest] = line.split('\t')
+        return { status: status[0] ?? 'M', path: rest.join('\t') }
+      })
+      .filter((row) => row.path !== '')
+    return {
+      files,
+      commit: {
+        hash: meta[0] ?? hash,
+        short: meta[1] ?? hash.slice(0, 7),
+        author: meta[2] ?? '',
+        when: meta[3] ?? '',
+        parents: meta[4] !== undefined && meta[4] !== '' ? meta[4].split(' ').filter(Boolean) : [],
+        subject: meta[5] ?? '',
+      },
+    }
+  })
+
+  /** 读取某文件在指定提交（或其父提交）中的文本内容，供提交 diff 使用。 */
+  router.method('git.fileVersion', async (body) => {
+    const { root } = await repoContext(env, body)
+    const path = typeof body.path === 'string' ? body.path : ''
+    const hash = typeof body.hash === 'string' ? body.hash.trim() : ''
+    if (path === '' || path.startsWith('/') || path.includes('..')) throw badRequest('path is invalid')
+    if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw badRequest('hash is invalid')
+    const ref = `${hash}${body.parent === true ? '^' : ''}:${path}`
+    let text = ''
+    let missing = false
+    try {
+      text = await git(root, ['show', ref], 60_000)
+    } catch {
+      missing = true
+      text = ''
+    }
+    if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) {
+      return { text: '', missing: false, binary: true, tooLarge: true }
+    }
+    const binary = text.includes('\u0000')
+    return { text: binary ? '' : text, missing, binary, tooLarge: false }
+  })
+
+  /** 提交图数据：hash / 父提交 / 作者 / 相对时间 / 引用装饰 / 标题。 */
+  router.method('git.graph', async (body) => {
+    const { root } = await repoContext(env, body)
+    const limit = Number.isInteger(body.limit) && body.limit > 0 ? Math.min(body.limit, 300) : 120
+    const args = ['log', `-n${limit}`, '--date=relative', '--format=%H%x1f%h%x1f%P%x1f%an%x1f%ar%x1f%D%x1f%s', '--decorate=short']
+    if (body.all !== false) args.push('--all')
+    let text = ''
+    try {
+      text = await git(root, args, 60_000)
+    } catch (error) {
+      return { commits: [], branch: '', error: error instanceof Error ? error.message : String(error) }
+    }
+    const commits = text.split('\n').filter((line) => line.trim() !== '').map((line) => {
+      const [hash = '', short = '', parentsRaw = '', author = '', when = '', refsRaw = '', ...rest] = line.split('\u001f')
+      return {
+        hash,
+        short,
+        parents: parentsRaw.trim() === '' ? [] : parentsRaw.trim().split(' ').filter(Boolean),
+        author,
+        when,
+        refs: refsRaw.trim() === '' ? [] : refsRaw.split(',').map((item) => item.trim()).filter(Boolean),
+        subject: rest.join('\u001f'),
+      }
+    })
+    const branch = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim()
+    return { commits, branch, error: '' }
+  })
+
+  /* 按行范围追历史：git log -L 由 Git 自己跨过 rename/移动，返回每个触及该行的提交及其补丁。
+     哨兵 @@C@@ 避开补丁自身的 @@ hunk 头（实测 hunk 头形如 `@@ -2,1 +2,1 @@`）。
+     行号按最新提交的文件计算，编辑器有未保存改动时可能错位。 */
+  router.method('git.lineHistory', async (body) => {
+    const project = await projectOf(env, body)
+    /* 前端传工作区相对路径；仓库根由文件所在目录自己推导，嵌套仓库不需要前端再传 repo */
+    const wsPath = typeof body.path === 'string' ? body.path.trim() : ''
+    if (wsPath === '') throw badRequest('path is required')
+    const abs = resolve(join(project.root, wsPath))
+    if (abs !== project.root && !abs.startsWith(project.root + sep)) throw badRequest('path 不在当前工作区内')
+    const toplevel = (await git(dirname(abs), ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
+    const root = toplevel !== '' && (toplevel === project.root || toplevel.startsWith(project.root + sep)) ? resolve(toplevel) : project.root
+    const gitPath = relative(root, abs).split(sep).join('/')
+    if (gitPath === '' || gitPath.startsWith('../')) return { commits: [], error: 'path 不在该仓库内' }
+    const start = Number.isInteger(body.start) && body.start > 0 ? body.start : 1
+    const end = Number.isInteger(body.end) && body.end >= start ? body.end : start
+    const limit = Number.isInteger(body.limit) && body.limit > 0 ? Math.min(body.limit, 100) : 30
+    const format = '@@C@@%H%x1f%h%x1f%an%x1f%ar%x1f%s'
+    let text = ''
+    try {
+      text = await git(root, [
+        'log', `-n${limit}`, `-L${start},${end}:${gitPath}`,
+        `--format=${format}`, '--patch', '--unified=3', '--no-color', '--no-renames',
+      ], 60_000)
+    } catch (error) {
+      return { commits: [], error: error instanceof Error ? error.message : String(error) }
+    }
+    return { commits: parseLineHistory(text), path: gitPath, repo: root }
+  })
+
+  router.method('git.branches', async (body) => {
+    const { root } = await repoContext(env, body)
+    // 注意：%x1f 是 git log 的转义，ref-filter（branch/for-each-ref 的 --format）不支持，
+    // 因此这里用 for-each-ref 拿名字 + rev-parse 判断当前分支，不要拼接格式转义。
+    const stdout = await git(root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+    const current = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim()
+    const branches = stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((name) => name !== '')
+      .map((name) => ({ name, current: name === current }))
+    /* 远端分支：refs/remotes/<remote>/<branch>；排除 origin/HEAD 这类符号引用。
+       用于分支弹窗展示与从远端分支创建本地跟踪分支。 */
+    const remotes = (await git(root, ['remote']).catch(() => '')).trim()
+      .split('\n').map((line) => line.trim()).filter(Boolean)
+    const remoteRefs = await git(root, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes']).catch(() => '')
+    const remoteBranches = remoteRefs
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((name) => name !== '' && !name.endsWith('/HEAD'))
+      .map((name) => {
+        const remote = remotes.find((item) => name.startsWith(`${item}/`)) ?? name.split('/')[0]
+        return {
+          name,
+          short: name.slice(remote.length + 1),
+          remote,
+          current: false,
+        }
+      })
+      .filter((branch) => branch.short !== '')
+    return { branches, remotes: remoteBranches }
+  })
+
+  /** 新建并切换到新分支。 */
+  router.method('git.createBranch', async (body) => {
+    const { root } = await repoContext(env, body)
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    if (name === '') throw badRequest('分支名不能为空')
+    await git(root, ['check-ref-format', '--branch', name]).catch(() => {
+      throw new ApiError('branch-invalid', `分支名不合法：${name}`, 400)
+    })
+    const exists = (await git(root, ['branch', '--list', '--format=%(refname:short)', name]).catch(() => '')).trim()
+    if (exists !== '') throw new ApiError('branch-exists', `分支已存在：${name}`, 409)
+    try {
+      await git(root, ['switch', '-c', name], 60_000)
+    } catch {
+      await git(root, ['checkout', '-b', name], 60_000)
+    }
+    return { ok: true, branch: name }
+  })
+
+  router.method('git.checkout', async (body) => {
+    const { root } = await repoContext(env, body)
+    if (typeof body.branch !== 'string' || body.branch === '') throw badRequest('branch is required')
+    if (body.remote === true) {
+      /* 从远端分支切出本地跟踪分支：origin/feat → feat。
+         若本地已有同名分支则直接切本地分支，不覆盖。 */
+      const remoteRef = body.branch
+      const remotes = (await git(root, ['remote']).catch(() => '')).trim()
+        .split('\n').map((line) => line.trim()).filter(Boolean)
+      const remote = remotes.find((item) => remoteRef.startsWith(`${item}/`))
+      if (remote === undefined) throw badRequest(`无效的远端分支：${remoteRef}`)
+      const short = remoteRef.slice(remote.length + 1)
+      if (short === '') throw badRequest(`无效的远端分支：${remoteRef}`)
+      const localExists = (await git(root, ['branch', '--list', '--format=%(refname:short)', short]).catch(() => '')).trim() !== ''
+      if (localExists) {
+        await git(root, ['checkout', short])
+        return { ok: true, branch: short, tracking: false }
+      }
+      try {
+        await git(root, ['switch', '--track', '-c', short, remoteRef], 60_000)
+      } catch {
+        await git(root, ['checkout', '-b', short, '--track', remoteRef], 60_000)
+      }
+      return { ok: true, branch: short, tracking: true }
+    }
+    /* 分支名先过 check-ref-format：否则以 "-" 开头的伪造值会被 git 当选项吃掉。 */
+    await git(root, ['check-ref-format', '--branch', body.branch]).catch(() => {
+      throw new ApiError('branch-invalid', `分支名不合法：${body.branch}`, 400)
+    })
+    try {
+      await git(root, ['switch', body.branch], 60_000)
+    } catch (error) {
+      /* 只有老 git（没有 switch 子命令）才回落 checkout；脏工作区等真实失败直接抛，
+         否则第二条命令的错误会盖掉真正的根因。 */
+      const message = error instanceof Error ? error.message : ''
+      if (!message.includes("'switch' is not a git command")) throw error
+      await git(root, ['checkout', body.branch], 60_000)
+    }
+    return { ok: true, branch: body.branch }
+  })
+
+  router.method('git.isRepo', async (body) => {
+    const project = env.projects.ensure(body.root)
+    const text = await git(project.root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')
+    return { isGit: text.trim() === 'true' }
+  })
+}

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="dsh-ide-code">
+  <defs>
+    <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#151f38"/>
+      <stop offset="1" stop-color="#060a15"/>
+    </linearGradient>
+    <linearGradient id="prompt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#63f5c9"/>
+      <stop offset="1" stop-color="#4fa8ff"/>
+    </linearGradient>
+    <clipPath id="panelClip">
+      <rect x="4" y="4" width="120" height="120" rx="30"/>
+    </clipPath>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#panel)"/>
+  <g clip-path="url(#panelClip)">
+    <rect x="4" y="4" width="120" height="33" fill="#ffffff" fill-opacity="0.07"/>
+    <rect x="4" y="36" width="120" height="2" fill="#ffffff" fill-opacity="0.12"/>
+  </g>
+  <circle cx="22.5" cy="20.5" r="3.4" fill="#63f5c9"/>
+  <circle cx="33" cy="20.5" r="3.4" fill="#4fa8ff"/>
+  <circle cx="43.5" cy="20.5" r="3.4" fill="#8d9ab5"/>
+  <rect x="10.5" y="10.5" width="107" height="107" rx="25" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+  <path d="M31 58 L52 74.5 L31 91" fill="none" stroke="url(#prompt)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="62" y="84" width="31" height="8.5" rx="4.25" fill="#e9f2ff"/>
+</svg>

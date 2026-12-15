@@ -1,0 +1,234 @@
+<p align="center">
+  <img src="docs/icon-180.png" width="104" height="104" alt="IDE编程 图标">
+</p>
+
+<h1 align="center">IDE编程 · AI 辅助</h1>
+
+<p align="center"><b>充分、合理、克制地运用 AI。</b><br>
+在 DeepSeek Harness 里一键进入 VS Code 风格 IDE：左手编辑器、文件树与终端，右手就是当前 DSH 会话；它改了什么、跑了什么、什么时候等你确认，都在眼前。</p>
+
+<p align="center">
+  <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
+  <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
+  <img alt="tests" src="https://img.shields.io/badge/tests-145%20%2F%20374%20%2F%2093-63f5c9">
+  <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
+</p>
+
+## 目录
+
+- [这是什么](#这是什么) · [特性一览](#特性一览) · [安装](#安装) · [功能](#功能) · [更新日志](#更新日志) · [发布](#发布维护者) · [开发](#开发) · [License](#license) · [作者的话](#作者的话给程序员的几点忠告)
+
+## 这是什么
+
+一个 DSH 插件。点工作区行「…」菜单里的 **IDE编程** 后，主面板切换成一个三栏 IDE：
+
+- **左**：活动栏 + 资源管理器 / 全局搜索 / 源代码管理 / SSH / 终端；
+- **中**：Monaco 编辑器（标签页、面包屑、状态栏、两文件对比、Git diff、⌘+点击/F12 跳转定义；图片与 PDF 直接在编辑器里预览，点一下切 1:1；系统内置 API 如 `parseInt` 会打开 TypeScript lib 的只读标签；会话里的文件引用 chip 点击直接跳到IDE编程 编辑器对应行）；
+- **右**：**官方 DSH 会话面板原样停靠** —— 工具调用、自动读写文件、审批弹窗、斜杠命令、上下文引用、会话历史都还在。
+
+从哪个工作区点进来，IDE 就打开哪个工作区，右侧也自动是你在这个工作区正在聊的那个会话。
+
+## 特性一览
+
+| 能力 | 一句话 |
+| --- | --- |
+| 编辑器 | Monaco 全量体验：多标签、面包屑、状态栏、两文件对比、Git diff、⌘+点击 / F12 跳转定义，图片与 PDF 直接预览 |
+| 代码智能 | PHP / JS / TS / Python / CSS / HTML 语言服务：补全、语义诊断、格式化、Emmet，HTML 里的 `<style>` / `<script>` 也按内嵌块处理 |
+| 搜索与替换 | 全项目文本搜索（尊重 `.gitignore`），正则、包含/排除 glob、按文件 / 按行替换、单条忽略 |
+| 保存流水线 | ⌘S 依次「整理 → 自检 → 写盘」，只拦本次引入的错误；自动保存、AI 写盘一律直连 |
+| Git 与终端 | 状态 / 暂存 / 提交 / 撤销上次提交、冲突三选一；xterm 多会话终端 + SSH 配置读取 |
+| AI 协作 | 右侧原样停靠官方会话面板：工具调用、写文件、审批弹窗、选区引用、diff 标签页都在眼前 |
+
+## 安装
+
+本包与任何同样占用 `/ide-code/*` 路由的插件不能同时启用（DSH 会报 duplicate route），如已安装请先卸载：
+
+```sh
+# 从本地目录安装本仓库（先 npm install 装运行时依赖）
+cd dsh-ide-code && npm install --omit=dev
+# 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
+```
+
+也可以 `npm pack` 出 tarball 后用 `dsh plugin add ./dsh-ide-code-1.0.0.tgz` 安装。
+
+要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
+
+首次安装时，插件管理器会问一次是否允许 `protobufjs` 的构建脚本（PHP 语言服务器 `intelephense` 的依赖）。**允许或拒绝都能正常用**——它只在 protobuf 的命令行工具里用到，插件运行时不依赖那段构建产物。拒绝后若想改，改 profile 的 `pnpm-workspace.yaml` 里 `allowBuilds` 即可。
+
+## 功能
+
+### 入口与工作区
+
+- **系统「打开方式」（macOS，安装插件自动注册）**：插件首次加载会在 `~/Applications` 生成并注册一个「IDE编程」打开器（Host 监听打开请求并通过 SSE 推送，不做文件轮询）；之后右键 `.md` / `.php` / `.html` / `.txt` / 常见代码文件 →「打开方式」会出现「IDE编程」，点击自动唤起 DSH、进入经典IDE编程 IDE，并把工作区设为文件所在目录、打开该文件。系统默认打开方式仍需你在 Finder 里手动确认一次；Windows/Linux 版本后续补。
+- 工作区行的 **「…」菜单** 里有「IDE编程」（第二项），点它进入 IDE；
+- **经典界面聊天右上角工具区多了「IDE编程」文本入口**（在头像菜单左侧的空位，和「智能体团队」同款 link 样式）：点击直接进入 IDE，并打开当前聊天所在的工作区，不用先打开工作区菜单；
+- 从哪个工作区点进来，就打开哪个工作区的IDE编程；
+- IDE 左上角可切换工作区 / 新建工作区；退出只有一个入口：标题栏右上角 **「返回经典模式」**。
+
+### 编辑器
+
+- Monaco 编辑器（离线随包分发，无需联网下载）；Monaco 自带 81 种语言全部映射（ABAP、Apex、Clojure、Elixir、F#、GraphQL、HCL/Terraform、Julia、Objective-C、Pascal、Perl、Protobuf、R、RST、Scheme、Solidity、SystemVerilog/Verilog、Tcl、TypeSpec、VB、WGSL、Bicep、Batch、CoffeeScript、Cypher、DAX、Logstash/ECL、MIPS、Power Query、Q#、Redis、SPARQL、Structured Text、Modula-3、ATS、Pony 系列等）；
+- **HTML 模板语法高亮**：EJS / Eta、ERB、Nunjucks / Jinja2（`.njk/.nunjucks/.jinja/.jinja2/.j2`）、Blade（`.blade.php`）、Haml、Slim，以及 Monaco 内置的 Handlebars / Mustache / Pug / Twig / Liquid / Razor / FreeMarker；扩展名自动识别；
+- 多标签、按扩展名语法高亮、面包屑、状态栏（分支 / 行列 / 保存状态）；
+- **JS/TS 实时诊断**：JS 用项目自己的 **ESLint**（自动读取 `.eslintrc.*` / `eslint.config.js` / package.json 的 eslintConfig，`globals` 里声明的全局变量不会误报；没有配置时用内置默认规则 `no-undef`）；TS 用 Host TypeScript 编译器兜底；Monaco 的自动缩进/括号引号自动闭合保持开启；
+- **PHP 语法诊断**：`.php` / `.phtml` / `.ctp` 编辑停手 650ms 后在 Host 侧跑 `php -l`，语法错误按行标红并计入状态栏问题数。本机通常没有 PHP，实际走 Docker（默认镜像 `php:8.1-cli`，可用环境变量 `IDE_PHP_IMAGE` 换版本）；Docker 不可用时静默降级为「无 PHP 诊断」，不弹错也不误报；
+- **PHP 语义层（intelephense）**：在上面语法检查之外，`.php` 还接了 intelephense 的免费档——**跳转定义（含 Cmd+点击 / F12）、悬停签名与 docblock、`(`/`,` 触发的参数提示、成员补全（`->` / `::` / `$` 触发）、查找引用（Shift+F12）、文档符号大纲、语义诊断**（未定义方法/类/变量按行标红，与语法错误同一个标记通道）。首次打开项目会整库建索引（140 个文件约 0.9 秒），索引期间定义查询会等它完成（上限 8 秒）；索引缓存在插件目录 `.ide-lsp/`，不写进用户项目。免费档**不含** F2 重命名、折叠、code actions、inlay hints、跳实现（intelephense 的 Premium 功能，未授权）；
+- **文档格式化（⇧⌥F）**：Prettier 在 Host 侧跑，支持 PHP / JS / TS / JSON / CSS / SCSS / Less / HTML / Vue / Svelte / Markdown / YAML；**有选区时只格式化选区，没选区才整篇**（选区外的行一个字都不动）。自动读取项目自己的 `.prettierrc`、`.editorconfig` 与 overrides，读不到用 Prettier 默认值。`.blade.php` 不格式化（Blade 指令不是合法 PHP）。格式化失败（语法错误、不支持的类型）只弹提示，不改动文档；
+- **Emmet 缩写（Tab 展开）**：`.html` / `.css` / `.scss` / `.less` / `.js(x)` / `.ts(x)` / `.vue` / `.svelte`，以及 **`.php` 等模板文件里的 `<style>` / `<script>` / HTML 段**，输入缩写按 `Tab` 直接展开，如 `ul>li*3`、`div.card>p{hi}`、`.box`、`m10`、`p10-20`、`df`。展开在 Host 侧跑（`emmet` 包 173 KB，懒加载），客户端只做一处替换；缩进跟随编辑器设置（空格/tab 与 tabSize）并对齐光标所在行的前导缩进。**只展开"看起来真是缩写"的输入**：带 `> + ^ * . # $ [ ] { }` 等操作符、或已知 HTML 标签、或 PascalCase 组件名才展开；`hello` 这种普通单词、"当前文档单词"式输入一律不展开，按 Tab 仍是原生缩进（Emmet 本身会把任意单词变成 `<hello></hello>`，这层过滤是必需的）。补全列表打开时 Tab 仍归补全接受（绑定时挂了 `!suggestWidgetVisible`，否则会抢掉 Monaco 权重仅 190 的补全接受键）。模板文件按光标所在段选语法：`<style>` 内按 CSS、`<script>` 内按 JS/JSX、HTML 区按 HTML；光标在 `<?php … ?>` 代码段里时不展开，Tab 仍是原生缩进；
+- **模板文件的内嵌块补全与悬停**：`.php` / `.phtml` / `.ctp` / `.html` / `.vue` / `.svelte` 里，光标在 `<style>` 内按 **CSS / SCSS / LESS**（读 `lang="scss"`）给补全与悬停、在 `<script>` 内按 **JS / TS**（读 `lang="ts"`）给补全与悬停、在 HTML 区给标签与属性补全；`<?php … ?>` 段和普通文本仍交回 intelephense。以前这些位置只有语法高亮，`<style>` 里敲 CSS 会弹出 HTML 标签。服务在 Host 侧跑（`vscode-css-languageservice` / `vscode-html-languageservice` / TypeScript），一次查询约 18ms（CSS）/ 250ms（JS 冷启）；
+- **模板内嵌块的诊断与格式化**：`<style>` 里的 CSS 属性拼错（`colour: red`）、标签没闭合（`<div><span>x</div>`）现在会和 php -l、intelephense 的诊断一起标在同一通道里（原先这些位置一条警告都没有）；`<style>` / `<script>` 的**内容本身**也会参与 ⇧⌥F 格式化（php parser 不动内嵌块，插件按标签块单独过一遍 HTML 格式化再拼回去）。CSS/SCSS 的补全候选带 `$0`、`${1:}` 这类占位符时按 snippet 插入并按 Tab 跳转，不再把占位符原样写进代码；
+- **HTML 补全补上两类空档**：行首还没打 `<` 的裸标签名（敲 `di` 就有 `div`）也能出候选；`class="…"` / `id="…"` 会给出当前文档里已经出现过的值，按前缀过滤；
+- **AI Tab 行内补全已移除**（结果质量不稳定且增加输入延迟）；基础代码联想（Monaco 建议列表 / 当前文档单词）保持开启；
+- **AI/外部修改自动刷新**：已打开的标签每 1.6s 检查一次磁盘 mtime/size，AI 在会话里改完代码后编辑器自动换成新内容（保留光标位置），不需要关闭重开；点击文件树里的已打开文件也会重新对齐磁盘；有未保存修改时不会覆盖用户内容；
+- 保存走磁盘版本冲突检测 + 原子写；未保存标记；
+- **⌘/Ctrl + 点击 / F12 跳转定义**：Python 走 Pyright 语言服务（LSP），JS/TS 走 Monaco 内置 TypeScript 语言服务（点击前按需把 import 依赖加载进 Monaco），PHP 走项目级定义搜索（解析 `use` 导入与 `composer.json` 的 PSR-4 映射，支持 `Class::method()` 静态调用；`throw new X(...)` 这类调用不会被误判成方法定义）；其它语言回退项目级声明搜索（函数/类/方法/const/type，解析 import，跳过压缩产物/大文件）。目标文件未打开时，会等标签页和 Monaco 模型真正切过去后再落光标/滚动，`⌘+点击`、F12 和搜索结果都定位准确；多个真正同名的声明才弹「跳转到定义」列表；按住 ⌘/Ctrl 悬停可跳转符号显示下划线 + 手型光标。
+- **VS Code 风格标签页**：单击文件树先开「预览标签」（斜体，同位置替换），双击固定；标签右键支持关闭 / 关闭其他 / 关闭全部 / 复制路径 / 复制相对路径；`⌘⇧W` 关闭当前标签。
+- **⌘P 快速打开 / ⌘⇧P 命令面板 / ⌘⇧O 文件内符号**：⌘P 模糊搜索项目文件（列出相对目录，回车打开）；⌘⇧P 列出 IDE 内全部动作（条目与快捷键表同源）；⌘⇧O 在 Monaco 快速大纲里跳当前文件的类 / 方法 / 函数。文件清单由 Host 的 `fs.files` 提供，Git 项目走 `git ls-files`（尊重 `.gitignore`、含未跟踪文件），按项目根缓存 30 秒。
+- **插入选区引用（`⌥⌘↵`）**：选中一段代码，一键把 `@文件 L起-止` 插进右侧会话输入框；没有选区时提示而不是插入空引用。
+- **任务运行器（`⌥⇧T`）**：读项目根的 `package.json` / `composer.json`，列出全部脚本，选中即在终端执行（`npm run x` / `composer run-script x`）。
+- **终端链接**：终端输出里的 `文件:行[:列]` 可点击，直接跳到 IDE 里对应位置；URL、`12:30` 这类时间戳不会被误认。
+- **选中所有匹配项**：`⌘⇧L`（主编辑器和 diff 修改侧都生效）。
+- **全局搜索 / 替换**（左栏放大镜 / `⌘⇧F`）：整个项目的文本搜索，支持区分大小写、整词匹配（对中文同样有效，按字母/数字判边界，不依赖只认 ASCII 的 `\b`）、正则、包含/排除文件（glob）；结果按文件分组、高亮匹配，点击跳转行列；替换栏支持保留大小写（AB）、全部替换（需确认）、按文件替换（悬停文件头铅笔）、按单行匹配替换与忽略（悬停结果行）；替换前会自动保存未落盘的编辑器内容；Git 项目用 `git ls-files` 枚举文件（尊重 `.gitignore`、含未跟踪文件），非 Git 项目遍历目录并自动跳过 `node_modules` 等依赖/缓存目录；单个文件超过 2 MB 或为二进制时跳过，但会照实提示「另有 N 个文件未搜索」，不假装搜完了；
+- 资源管理器文件/文件夹可直接**拖进右侧输入框**变成 @引用；
+- 资源管理器右键：新建 / 重命名 / 删除 / 复制 / 粘贴 / 打开所在文件夹 / 两文件对比；
+- **点击资源管理器空白处会选中工作区根目录**：之后新建文件/文件夹、粘贴都默认落到根目录，不再沿用上一次选中的文件或目录。
+- **拖拽移动**：文件/文件夹可以直接拖进其它文件夹或根目录，支持多选一起拖、拖动目标高亮、禁止拖进自身/自己的子目录；拖到右侧输入框仍然是插入 `@` 引用。
+- 资源管理器空白处右键还有：新建 / 粘贴 / 刷新 / 全部折叠 / 打开所在文件夹。
+
+- **从 Finder 粘贴/拖入文件**：系统剪贴板里复制的文件可直接 ⌘V 粘进资源管理器（写入选中的目录，重名自动加「副本」），也可从 Finder 直接拖进文件树；
+- **两个IDE编程实例之间复制粘贴**：在实例 A 资源管理器里复制文件/文件夹时，会把文件路径同时写入系统剪贴板；切到实例 B 的资源管理器 `⌘V`/右键粘贴即可复制过来（支持多选、文件夹、同名副本；macOS / Windows / Linux）。同一实例内仍走内部剪贴板，不写盘；
+
+- **复制代码选区 / 拖动文件到输入框 = @代码引用**（原 dsh-drag-ref 能力已并入本插件，不再需要独立插件）：复制跨行选区（首尾半行也算）或完整单行时生成 `@文件 Lx-Ly` 代码引用，粘贴进输入框变成引用 chip；不足一行的选区按普通文本复制；成功复制/插入不再弹提示；
+- **粘贴文件到聊天框 = @引用**：在 Finder 复制文件后在右侧对话输入框 ⌘V，会自动匹配项目内同名同内容文件并插入 `@相对路径` 引用（图片仍按 DSH 默认附件处理）；
+- 支持 Ctrl/Cmd 多选、软删除与 `⌘Z` 撤销；
+- **Git diff**：Monaco diff 视图，红绿强对比、自动定位第一处改动，工作区一侧可编辑并自动保存；
+- **两文件对比**：任选两个文件，左右都可编辑（本地草稿，保存时写回）。
+- **快速修复（代码操作）**：`⌘.` / 灯泡 / 右键「快速修复」列出与光标相关的修复——**删除未使用的 `use`**、**自动补全缺失的 `use`**（反查全项目的类名索引，支持多级命名空间）、**给 `new X()->m()` 补括号**（PHP 8.4 以下必需）。intelephense 的 code action 是付费项，这三类由插件自己分析（`host/assist.js`）；
+- **代码折叠**：按 `{}` `[]` `()` 以及模板里的成对标签、`<?php … ?>` 段生成折叠区间（`registerFoldingRangeProvider`），与 Monaco 内置的缩进折叠并存；intelephense 的 folding 同样是付费项。
+
+### 快捷键（仅 IDE 模式生效，参考 VS Code）
+
+`⌘P` 快速打开文件、`⌘⇧P` 命令面板、`⌘⇧O` 文件内符号、`⌥⇧T` 任务运行器、`⌥⌘↵` 插入选区引用、`⌘S` 保存、`⇧⌥F` 格式化（有选区只格式化选区）、`Tab` 展开 Emmet 缩写（HTML/CSS/JS/Vue/Svelte/PHP 模板内嵌块）、F12 跳转定义、`⌘⇧L` 选中所有匹配项、`⌘K` 清空终端（命令表变化/重连后自愈）、`⌘J` / `` ⌃` `` 终端、`⌘⇧B` 左栏、`⌘⇧W` 关标签、`⌘⇧E` / `⌘⇧F` / `⌘⇧G` 资源管理器 / 全局搜索 / 源代码管理、`⌘⇧U` SSH、`⌃⇧\`` 新建终端、`⌘/` 行注释、`⌘⇧/` 快捷键列表。
+经典模式的快捷键完全不受影响。
+
+### 左侧面板
+
+- **经典模式入口**
+- 聊天右上角工具区、头像菜单左侧新增一个带品牌色边框的「IDE编程」文本入口（只加边框，不做额外底纹/阴影），点击进入当前聊天工作区的 IDE；不再需要从工作区「…」菜单里找入口。
+
+**macOS 窗口拖拽区**
+- 修复 macOS 下 IDE 左侧活动栏第一个按钮（资源管理器）点不动：给 `.ide-root` 显式 `-webkit-app-region:no-drag`，窗口拖动仍由 `.ide-titlebar` 负责。（感谢 @flikos 提交的 #6）
+
+**快捷键**
+- 修复 IDE 内 `⌘⇧K`（删除当前行）被其它插件/DSH 快捷键服务抢占：编辑器聚焦时由IDE编程 IDE 优先接管并执行 Monaco `editor.action.deleteLines`；焦点不在编辑器时不拦截。
+
+**系统文件打开方式（macOS）**
+- 记住最后一次打开的工作区：重启 DSH 自动恢复 IDE 时，入口同步不再把项目改回当前会话 cwd，而是保留 boot 恢复的上一次工作区；新增 `project-apply` / `entry-sync keep-saved` 日志。
+- pending 路径统一 `realpath` 规范化，避免 symlink/大小写差异导致相对路径算错；打开文件失败不再静默 ack，会保留请求重试并记录 `open-with open-failed rel=...`；日志补充完整 pending 路径。
+- 修复日志定位的最后一环：boot effect 因 `sessionCwd` 依赖变化被 cleanup 取消，`finally` 里的完成信号被跳过，open-with 永远等到 `boot=false` 超时；改为无条件发出 `boot-stage done`。同时用 `G.openWithActive` 阻止「入口工作区同步」把 open-with 打开的目标工作区改回当前会话 cwd。
+- 把 boot 完成信号改成 React 提交后的状态（`bootStage: idle → done` 的 effect），不再在 async finally 里直接写全局标记；App 挂载时先清掉旧标记。open-with 只认「boot 已提交 + mode 可见 + overlay 已挂载」，彻底消除旧项目晚提交覆盖新工作区的窗口。
+- 修复日志定位到的交替失败：App 组件在经典模式下已挂载时，open-with 误判为「IDE 已就绪」而没有真正进入 IDE，文件被打开在隐藏的 IDE 里。现在必须以 `mode=true + overlay 挂载 + ideBootDone` 三重条件判定就绪，否则先 `enterIde()` 再等待。
+- 修复冷启动真正根因：App 初始 boot 会先恢复上次项目，覆盖 open-with 刚打开的工作区，导致随后按相对路径打开文件报「路径不存在」。现在 boot 优先使用 pending 打开请求的目录，且 open-with 等 boot 完成后再打开文件；新增 `open-with boot/apply` 日志。
+- 改为 Host 用 `fs.watch` 监听 pending 文件 + SSE `open.watch` 事件推送；客户端不再定时轮询文件，打开请求即时到达；宿主/网络断开时才做传输层重连。
+- 修复 DSH 完全退出后冷启动打开文件的竞态：pending 请求不再被第一个轮询窗口直接消费，改为客户端处理成功后 ack 删除；未就绪的窗口不消费请求，失败会自动重试，不再出现「一次成功一次失败」的交替。
+- 插件自动在用户目录生成并注册一个轻量「IDE编程」打开器，注册常见编程/文本/HTML/Markdown 扩展名；右键「打开方式」即可选择；打开文件自动进经典 IDE、工作区为文件所在目录。默认关联需用户确认一次。
+
+**资源管理器**：懒加载文件树、Git 状态颜色、错误/问题点、目录改动标记；
+- **源代码管理**：
+  - **多仓库**：自动列出工作区根目录 + 一级子目录里的所有 Git 仓库（同一面板逐个切换），每个仓库独立暂存/提交/推送/拉取/切换分支/diff/Git Graph；子目录仓库摘要每 5 秒自动刷新；
+  - **分支**：本地分支 / 远程分支分组展示；点远端分支自动创建同名本地跟踪分支并切换；打开分支弹窗时后台 fetch 一次，刚推到远端的分支也能看到；
+  - **同步**：ahead/behind、进入面板/手动刷新时先 fetch，点击 ↑/↓ 直接推送/拉取；
+  - **Git Graph**：泳道图、提交文件列表、某次提交的文件 diff；
+  - **冲突解决**：冲突文件显示 `C` 徽标，点行尾按钮选「用我的 / 用对方的 / 两边都要」，合并后自动暂存；读改写带 `expectedRevision`，期间被 AI 改动会报冲突而不是覆盖；
+  - **改动处理**：未跟踪文件显示 `U`；还原未跟踪的新文件 = 删除（二次确认）；「撤销所有改动」会连同未跟踪新文件一起删除（保留 `.gitignore` 忽略的文件）；逐文件暂存/取消暂存/还原、撤销上次提交、丢弃全部；
+
+- **SSH**：解析 `~/.ssh/config`，点一下就在终端里 `ssh <alias>`；
+- **终端**：真实 PTY + xterm，多标签、新建/关闭、自动 resize、明暗主题，SSH 与任意命令都行。
+
+### 右侧 AI
+
+- 右侧停靠的就是 **官方 DSH 会话本体**：工具调用、自动读写文件、审批、斜杠命令、上下文引用、会话历史全部可用；
+- 工具条：新建会话 / 会话列表 / 打开完整对话 / 收起；
+- **会话弹窗里可以直接切换工作区**：点弹窗右上角的工作区名，选任意工作区后下方会话列表随之切换，点会话即打开（IDE 项目同时切到该工作区），不用再先切左侧工作区；
+- **切换会话弹窗**：按工作区列出会话，并显示与经典侧边栏一致的状态——运行中（spinner）、待审批 / 计划待审 / 待回答（黄色点 + 紧凑文案）、已完成（绿点）、空闲（留空）；点工作区名可切换工作区会话。
+- 会话里的文件链接、diff 标签页属于 DSH 右侧栏，被覆盖层挡住时点「打开完整对话」即可查看。
+
+### 外观
+
+- 颜色全部走 DSH 主题 token，亮/暗主题自动跟随；界面宽度、开关状态持久化到 localStorage；
+- 与皮肤插件兼容：如果装有「滑动变祖」这类皮肤，IDE 面板会半透明透出皮肤人像/粒子，编辑器区域也保持轻微透明。
+
+## 更新日志
+
+完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
+
+- **1.9.9**：发布前文档与版本清理，包内只保留当前版本内容。
+- **1.9.8**：界面内的品牌徽标（标题栏、侧边栏、空状态）同步为 `icon.svg` 的冷色终端窗口版本；`selftest-client` 新增徽标同步断言。
+- **1.9.7**：搜索新增整词匹配（中文同样有效）；被跳过的二进制/超 2 MB 文件不再静默，结果栏照实显示「另有 N 个文件未搜索」；删掉客户端从未调用的 `git.log` 死路由。
+- **1.9.5**：单条与批量替换语义统一（字面模式不再展开 `$&` / `$1`）；被「忽略」的匹配不再被全部替换改动；非 UTF-8（GBK 等）文件拒绝按 utf8 写回。
+- **1.9.4**：切项目先尽力刷盘再清缓冲；⌘S 整理期间的输入不被回灌覆盖；同一文件的并发写串行化；契约失败不再伪装成「空数据」。
+- **1.8.0**：⌘P 快速打开、⌘⇧P 命令面板、⌘⇧O 文件内符号、`⌥⇧T` 任务运行器、`⌥⌘↵` 插入选区引用；终端输出的 `文件:行[:列]` 可点击打开；Git 冲突三选一（合并后自动暂存）。
+- **1.0.0**：保存流水线（整理 → 自检 → 写盘，只拦本次引入的错误）、AI 辅助栈、内嵌块诊断、Git / 终端 / SSH 全链路落地。
+
+## 发布（维护者）
+
+包已发布在 npm（`dsh-ide-code`）。**只有用户明确要求发版时才发布**；日常改动不发。发版时：
+
+```sh
+npm run build:client                      # 重建 client.js
+npm test                                  # selftest-client + selftest-host + test-editor
+git tag -a v<version> -m "<主题>" && git push origin HEAD --tags
+npm publish --registry=https://registry.npmjs.org
+```
+
+发版前把改动写进 [`CHANGELOG.md`](CHANGELOG.md)，`package.json` 与 `index.json` 的版本号同步走 semver，完整步骤见 [`docs/RELEASE.md`](docs/RELEASE.md)。本机 `npm config get registry` 指向 npmmirror（只读镜像），直接 `npm publish` 会报 `ENEEDAUTH`，必须显式打官方源（`~/.npmrc` 里的 token 按 npmjs 配）；发布后元数据约 3 分钟才可见，`npm view` 短暂仍显示旧版属正常。
+
+## 开发
+
+```sh
+# 首次：装运行时依赖（prettier / emmet / intelephense / pyright / ws 等）
+npm install --omit=dev
+
+# 构建 client.js（浏览器端零件按文件名顺序拼接）
+npm run build:client
+
+# 自测（145 + 374 + 93）
+npm test
+
+# 修改 host/*.js 后无需重启（请求级热重载）；修改 client 后重新构建并刷新页面
+# 例外：host/context.js 在 index.js 里是静态 import，改它要重启 DSH
+
+# 改图标：先改 icon.svg，再用同一份几何重画 PNG（Pillow，4 倍超采样）
+python3 scripts/render-icon.py               # 需要带 Pillow 的 python（见文件头说明）
+```
+
+> 加新功能/新浮层前先看 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)（层级、TCC 权限、Monaco worker 三个坑）。
+
+```sh
+```
+
+## License
+
+MIT。Copyright (c) 2026 shensilu。
+
+---
+
+### English
+
+**IDE Code** — a Cursor-style IDE mode for DeepSeek Harness. One click on a workspace's ⋮ menu turns the main panel into a VS Code-like workbench: Monaco editor, file tree, Git panel (with graphite graph, push/pull, per-file revert), SSH hosts and a real PTY terminal on the left; the **official DSH conversation docked on the right**, so agent tool calls, file edits, approvals and session history keep working while you edit. VS Code-style shortcuts, workspace-aware entry (the IDE opens the workspace you clicked from), theme-token based theming including translucent panels over skins, two-file compare and Monaco git diffs.
+
+---
+
+## 作者的话：给程序员的几点忠告
+
+> 这一节不代表任何组织，只代表作者个人。
+
+1. **一定要坚持「IDE编程」。** AI 该是工程师的助理，不是替身。代码可以让它起草、你来回改，但阅读、判断、调试、为结果兜底的能力必须留在自己身上——工具让人变快，不该让人变空。
+2. **每一个改动都要心中有数。** 看不懂的 diff 不要合，讲不清的调用链不要信，跑不通的「魔法」不要上线。心中没数就问到有数为止；这一步省掉的，都会在故障复盘时加倍还回来。
+3. **你是软件的第一责任人。** 署名是你，背锅也是你。过度崇信 AI 带来的线上事故、数据错误、安全漏洞，不会因为「是模型写的」就转移到别人头上——受损的是你自己的信心、公信力、权威和荣誉，严重的还会留下职业污点。真出了问题，亏的一定是你，而且亏得很大。
+4. **AI 该是降低工作压力、提升水平的工具，不是让资本家无限压榨的工具。** 遇到那种「什么都想要」的老板或公司，尽量远离：既要速度又要质量、既要降本又要创新，最后压力全落在你身上，出事时只换来一句「你很差、你的责任、你能力不行」。软件行业的本质从来没变，AI 只是把「既要又要」无限放大了——这本该是让软件更优秀、更精良的巨大技术飞跃，却硬生生被做成了十倍百倍的屎山，最后还要赖到程序员头上。
+5. **不要变蠢。** 把记忆外包给搜索、把思考外包给模型，短期很爽，长期是把吃饭的本事一点点交出去。刻意保留手写、读源码、自己定位问题的习惯——那才是 AI 加速器的底座。
+6. **不要沉迷「AI 工作流组合」。** 把一堆 Agent、插件、提示词串成流程去解决场景，本质是「没苦硬吃」：这些流程能实现的事，大模型每进化一个版本就吃掉一批，说不定过不了多久一句话就全搞定了。想想 ChatGPT 最早那版和现在差多远——你我都是亲眼看着它一步步长起来的；参考扣子（Coze）这类工作流平台的结局就知道了。你辛辛苦苦东拼西凑的东西，可能抵不过一次模型升级；真正值得投入的，是你要想好、想清楚自己到底想要的是什么，并且 AI 给你的就是完完本本你想要的东西，包括每一处细节。
+7. **工具越强，判断力越贵。** AI 把「写」的成本压到极低，抬高的恰恰是「选什么写、写得对不对、值不值得写」的价钱。能自己验证、能自己回退、能自己解释——这三件事决定你是使用者，还是被使用者。
+8. **好的 AI 工具要看得见、可回退、可审计。** 这也是IDE编程的设计底线：每个动作落在你眼前，每处改动可 diff、可撤销，右侧就是官方 DSH 会话本体——AI 在明处干活，你在明处验收。
+9. **DeepSeek 是历史上、也是将来最好的 AI。**

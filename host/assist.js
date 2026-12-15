@@ -1,0 +1,604 @@
+/**
+ * 轻量代码辅助：快速修复（code action）与代码折叠区间。
+ *
+ * 为什么自研：intelephense 的 codeActionProvider / foldingRangeProvider 都在付费墙后
+ * （免费档返回 false），Monaco 对 PHP 既没有 code action 也没有语法折叠。这里只做真实项目里
+ * 最常咬人的三类修复（未使用的 use、缺失的 use、new 表达式缺括号）和按大括号 / 内嵌块算折叠。
+ */
+import { readFileSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
+import { join, relative, resolve, sep } from 'node:path'
+
+import { ApiError, badRequest } from './context.js'
+import { detectPhpVersion } from './format.js'
+import { MARKUP_LANGUAGES, segmentsOf } from './segments.js'
+
+const EXCLUDED_DIRS = new Set([
+  'node_modules', '.git', 'dist', 'build', 'out', '.next', 'vendor', 'target', '.venv', 'venv',
+  '__pycache__', '.idea', '.cache', '.turbo', '.nuxt', '.output', 'coverage', '.gradle', 'DerivedData',
+])
+const MAX_SCANNED_FILES = 4000
+const CLASS_INDEX_TTL = 60000
+
+/* ── 项目类索引：类名 → { fqcn, namespace } ──
+   只读一遍全部 .php 文件头（不解析 body），按 root 缓存 60 秒。PSR-4 只能从「前缀 + 类名」
+   推出路径，无法反查 `App\Http\Controller\Apiapp\X` 这种多级命名空间，所以直接扫。 */
+const CLASS_INDEX = new Map()
+
+async function walkPhpFiles(root) {
+  const out = []
+  const queue = ['']
+  let head = 0
+  while (head < queue.length && out.length < MAX_SCANNED_FILES) {
+    const dir = queue[head]
+    head += 1
+    let entries
+    try {
+      entries = await readdir(join(root, dir), { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const rel = dir === '' ? entry.name : `${dir}/${entry.name}`
+      if (entry.isDirectory()) {
+        if (!EXCLUDED_DIRS.has(entry.name) && !entry.name.startsWith('.')) queue.push(rel)
+        continue
+      }
+      if (entry.isFile() && entry.name.endsWith('.php')) out.push(rel)
+    }
+  }
+  return out
+}
+
+async function classIndex(root) {
+  const cached = CLASS_INDEX.get(root)
+  if (cached !== undefined && Date.now() - cached.at < CLASS_INDEX_TTL) return cached.map
+  const map = new Map()
+  for (const rel of await walkPhpFiles(root)) {
+    let text = ''
+    try {
+      const raw = readFileSync(join(root, rel), 'utf8')
+      /* 类声明都在文件靠前的位置，读前 4000 字符足够，避免大文件拖慢索引 */
+      text = raw.slice(0, 4000)
+    } catch {
+      continue
+    }
+    const namespace = /\bnamespace\s+([A-Za-z_][\w\\]*)\s*[;{]/.exec(text)?.[1] ?? ''
+    const re = /\b(?:final\s+|abstract\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)/g
+    let match
+    while ((match = re.exec(text)) !== null) {
+      const name = match[1]
+      if (map.has(name)) continue
+      map.set(name, { fqcn: namespace === '' ? name : `${namespace}\\${name}`, namespace, path: rel })
+    }
+  }
+  CLASS_INDEX.set(root, { at: Date.now(), map })
+  return map
+}
+
+/* ── 文本工具 ── */
+
+function lineStartsOf(text) {
+  const starts = [0]
+  for (let i = 0; i < text.length; i += 1) if (text[i] === '\n') starts.push(i + 1)
+  return starts
+}
+
+function lineOfOffset(starts, offset) {
+  let low = 0
+  let high = starts.length - 1
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (starts[mid] <= offset) low = mid
+    else high = mid - 1
+  }
+  return low
+}
+
+function editOf(content, startOffset, endOffset, text) {
+  const starts = lineStartsOf(content)
+  const startLine = lineOfOffset(starts, startOffset)
+  const endLine = lineOfOffset(starts, endOffset)
+  return {
+    line: startLine + 1,
+    startColumn: startOffset - starts[startLine] + 1,
+    endLineNumber: endLine + 1,
+    endColumn: endOffset - starts[endLine] + 1,
+    text,
+  }
+}
+
+/** 逐行扫描，标出注释行/块注释行 —— use 语句的判定要排除它们。 */
+function commentedLines(text) {
+  const flags = []
+  let inBlock = false
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim()
+    if (inBlock) {
+      flags.push(true)
+      if (trimmed.includes('*/')) inBlock = false
+      continue
+    }
+    if (trimmed.startsWith('/*')) {
+      flags.push(true)
+      if (!trimmed.includes('*/')) inBlock = true
+      continue
+    }
+    flags.push(trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('#'))
+  }
+  return flags
+}
+
+/**
+ * 找出所有 `class` / `trait` / `interface` / `enum` 的 **类体范围**（字符区间）。
+ *
+ * 用途：区分「文件顶层的 import」与「类体里的 trait use」。两者写法都是 `use X;`，
+ * 但类体里的那个是在组合 trait —— 删掉它会让类的行为直接消失（实测 `class C { use SomeTrait; }`
+ * 被误判成未使用 import，一键应用后类体变空）。只能靠字符级状态机算出类体边界。
+ */
+function classBodyRanges(text) {
+  const ranges = []
+  const re = /\b(?:class|trait|interface|enum)\s+[A-Za-z_]\w*/g
+  let match
+  while ((match = re.exec(text)) !== null) {
+    /* 从声明名往后找第一个 `{`，跳过字符串与注释 */
+    let cursor = match.index + match[0].length
+    let open = -1
+    while (cursor < text.length) {
+      const ch = text[cursor]
+      if (ch === '"' || ch === "'") {
+        cursor = skipQuoted(text, cursor)
+        continue
+      }
+      if (ch === '/' && text[cursor + 1] === '/') {
+        const end = text.indexOf('\n', cursor + 2)
+        cursor = end === -1 ? text.length : end
+        continue
+      }
+      if (ch === '/' && text[cursor + 1] === '*') {
+        const end = text.indexOf('*/', cursor + 2)
+        cursor = end === -1 ? text.length : end + 2
+        continue
+      }
+      if (ch === ';' || ch === '}') break
+      if (ch === '{') {
+        open = cursor
+        break
+      }
+      cursor += 1
+    }
+    if (open === -1) continue
+    const close = matchingBrace(text, open)
+    ranges.push([open, close === -1 ? text.length : close])
+    re.lastIndex = open + 1
+  }
+  return ranges
+}
+
+/** 从引号位置跳到字符串结束（不跨行，避免 PHP 段的 `'` 一路吃掉整个文件）。 */
+function skipQuoted(text, index) {
+  const quote = text[index]
+  let cursor = index + 1
+  while (cursor < text.length) {
+    const ch = text[cursor]
+    if (ch === '\\') {
+      cursor += 2
+      continue
+    }
+    if (ch === quote) return cursor + 1
+    if (ch === '\n') return cursor
+    cursor += 1
+  }
+  return text.length
+}
+
+/** 从 `{` 位置找配对 `}`，跳过字符串与注释。找不到返回 -1。 */
+function matchingBrace(text, openIndex) {
+  let depth = 0
+  let cursor = openIndex
+  while (cursor < text.length) {
+    const ch = text[cursor]
+    if (ch === '"' || ch === "'") {
+      cursor = skipQuoted(text, cursor)
+      continue
+    }
+    if (ch === '/' && text[cursor + 1] === '/') {
+      const end = text.indexOf('\n', cursor + 2)
+      cursor = end === -1 ? text.length : end
+      continue
+    }
+    if (ch === '/' && text[cursor + 1] === '*') {
+      const end = text.indexOf('*/', cursor + 2)
+      cursor = end === -1 ? text.length : end + 2
+      continue
+    }
+    if (ch === '{') depth += 1
+    else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return cursor
+    }
+    cursor += 1
+  }
+  return -1
+}
+
+/**
+ * 解析 use 语句：行号、起始偏移、别名、完全限定名。
+ *
+ * 只收**文件级 import**：落在 class/trait/interface/enum 体里的 `use X;` 是 trait 组合，
+ * 不是 import，绝不能作为「未使用」的候选。
+ */
+function parseUseStatements(text) {
+  const flags = commentedLines(text)
+  const starts = lineStartsOf(text)
+  const bodies = classBodyRanges(text)
+  const out = []
+  const re = /^[ \t]*use[ \t]+(?:function[ \t]+|const[ \t]+)?([A-Za-z_][\w\\]*)(?:[ \t]+as[ \t]+([A-Za-z_]\w*))?[ \t]*;/gm
+  let match
+  while ((match = re.exec(text)) !== null) {
+    const lineIndex = lineOfOffset(starts, match.index)
+    if (flags[lineIndex] === true) continue
+    if (match[1].includes('{')) continue
+    if (bodies.some(([open, close]) => match.index > open && match.index < close)) continue
+    const segments = match[1].split('\\').filter((part) => part !== '')
+    if (segments.length === 0) continue
+    const alias = match[2] !== undefined ? match[2] : segments[segments.length - 1]
+    out.push({ fqcn: match[1], alias, line: lineIndex + 1, startOffset: match.index, endOffset: match.index + match[0].length })
+  }
+  return out
+}
+
+function wordAt(content, line, column) {
+  const starts = lineStartsOf(content)
+  if (line < 1 || line > starts.length) return ''
+  const lineStart = starts[line - 1]
+  const lineEnd = line < starts.length ? starts[line] - 1 : content.length
+  const lineText = content.slice(lineStart, lineEnd)
+  let index = Math.min(Math.max(column - 1, 0), lineText.length)
+  const isWord = (ch) => /[A-Za-z0-9_\\]/.test(ch)
+  let start = index
+  let end = index
+  while (start > 0 && isWord(lineText[start - 1])) start -= 1
+  while (end < lineText.length && isWord(lineText[end])) end += 1
+  return lineText.slice(start, end).replace(/^\\/, '')
+}
+
+/* ── 三类快速修复 ── */
+
+function unusedUseStatements(content) {
+  const flags = commentedLines(content)
+  const lines = content.split('\n')
+  const unused = []
+  for (const statement of parseUseStatements(content)) {
+    const aliasPattern = new RegExp(`(?<![\\w\\\\])${statement.alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`)
+    let used = false
+    for (let index = 0; index < lines.length; index += 1) {
+      /* 跳过 use 语句自己所在的行；注释里出现也算「用过」（注解即使用的 Swoft/Laravel 写法） */
+      if (index + 1 === statement.line) continue
+      if (flags[index] === true) {
+        if (aliasPattern.test(lines[index])) { used = true; break }
+        continue
+      }
+      /* 去掉行内注释再判断，避免 `// 用 User 处理` 这种把 alias 保住 */
+      const code = lines[index].replace(/\/\/.*$/, '').replace(/#.*$/, '')
+      if (aliasPattern.test(code)) { used = true; break }
+    }
+    if (!used) unused.push(statement)
+  }
+  return unused
+}
+
+/**
+ * 未使用的 use 一次性给出**一个**操作（不是一个 use 一个操作）。
+ *
+ * 为什么合并：一个真实文件里常有十几个未使用的 use，逐个点要连点十几次，
+ * 而且删到一半时行号已经变了，后面的操作容易错位。合并成一个操作由 Monaco
+ * 一次性应用（多个 textEdit 内部按位置从后往前改），既快又不会串行错位。
+ */
+function removeUnusedUseActions(content) {
+  const unused = unusedUseStatements(content)
+  if (unused.length === 0) return []
+  /* 同一行可能同时有多个（极少见），按起始位置倒序删，避免前面的编辑影响后面的位置 */
+  const ordered = [...unused].sort((left, right) => right.startOffset - left.startOffset)
+  const names = unused.map((item) => item.alias)
+  const title = unused.length === 1
+    ? `删除未使用的 use：${names[0]}`
+    : `删除 ${unused.length} 个未使用的 use：${names.slice(0, 3).join('、')}${names.length > 3 ? ' 等' : ''}`
+  return [
+    {
+      id: 'remove-unused-use',
+      title,
+      kind: 'quickfix',
+      /* detail 让用户在灯泡菜单里一眼看到完整清单，不必先应用再后悔 */
+      detail: names.join(', '),
+      edits: ordered.map((item) => editOf(content, item.startOffset, item.endOffset, '')),
+    },
+  ]
+}
+
+async function addMissingUseActions(body, content) {
+  const word = wordAt(content, Number(body?.line), Number(body?.column))
+  if (word === '' || !/^[A-Z][A-Za-z0-9_]*$/.test(word)) return []
+  const project = body.__project
+  const imported = new Set(parseUseStatements(content).map((item) => item.alias))
+  if (imported.has(word)) return []
+  const index = await classIndex(project.root)
+  const found = index.get(word)
+  if (found === undefined) return []
+  /* 同命名空间不需要 use */
+  const namespace = /\bnamespace\s+([A-Za-z_][\w\\]*)\s*[;{]/.exec(content)?.[1] ?? ''
+  if (found.namespace === namespace) return []
+  const lines = content.split('\n')
+  const uses = parseUseStatements(content)
+  const insertAfter = uses.length > 0
+    ? uses[uses.length - 1].line
+    : (() => {
+      const namespaceLine = lines.findIndex((line) => /^\s*namespace\s+/.test(line))
+      return namespaceLine === -1 ? 1 : namespaceLine + 1
+    })()
+  return [{
+    id: 'add-missing-use',
+    title: `导入 ${found.fqcn}`,
+    kind: 'quickfix',
+    detail: found.path,
+    /* insertAtLineEnd 让客户端把插入点算在行尾：这里不填列号，避免 Infinity 被 JSON 序列化成 null */
+    edits: [{ line: insertAfter, endLineNumber: insertAfter, text: `\nuse ${found.fqcn};`, insertAtLineEnd: true }],
+  }]
+}
+
+/**
+ * 把字符串与注释的字符替换成空格（换行保留，长度不变）。
+ *
+ * 用途：拿正则扫代码时先扫掩码，命中的 offset 再回原文切片。裸正则会命中
+ * `"call new Foo()->bar()"` 和 `// new Foo()->bar()` 里的假表达式，把 quickfix
+ * 提供到字符串/注释上，用户一点就改坏内容。
+ */
+function maskNonCode(content) {
+  /* split('') 而不是 [...content]：必须按 UTF-16 码元切开，才能和原文偏移一一对应
+     （展开运算符按码点切，emoji 等代理对会让掩码与原文错位）。 */
+  const chars = content.split('')
+  const blank = (from, to) => {
+    for (let index = from; index < to && index < chars.length; index += 1) {
+      if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' '
+    }
+  }
+  let index = 0
+  const length = content.length
+  while (index < length) {
+    const ch = content[index]
+    const next = content[index + 1]
+    if (ch === '/' && next === '/') {
+      const end = content.indexOf('\n', index + 2)
+      const stop = end === -1 ? length : end
+      blank(index, stop)
+      index = stop
+      continue
+    }
+    if (ch === '#') {
+      const end = content.indexOf('\n', index + 1)
+      const stop = end === -1 ? length : end
+      blank(index, stop)
+      index = stop
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      const end = content.indexOf('*/', index + 2)
+      const stop = end === -1 ? length : end + 2
+      blank(index, stop)
+      index = stop
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      const stop = skipQuoted(content, index)
+      blank(index, stop)
+      index = stop
+      continue
+    }
+    index += 1
+  }
+  return chars.join('')
+}
+
+function wrapNewParensActions(absolute, content) {
+  const version = detectPhpVersion(absolute)
+  const major = Number(version.split('.')[0])
+  const minor = Number(version.split('.')[1])
+  /* 8.4 起 `new X()->m()` 合法，更低版本必须写成 `(new X())->m()` */
+  if (major > 8 || (major === 8 && minor >= 4)) return []
+  const actions = []
+  /* 先扫掩码：字符串与注释里的 `new Foo()->bar()` 不是可执行表达式，给出 quickfix
+     等于引导用户改坏内容（实测字符串和行注释都会命中）。offset 与原文一一对应。 */
+  const code = maskNonCode(content)
+  const re = /(?<!\()\bnew\s+([A-Za-z_\\][\w\\]*)\s*(\([^()]*\))?\s*->/g
+  let match
+  while ((match = re.exec(code)) !== null) {
+    /* 掩码与原文等长同偏移，命中位置在原文里就是真实表达式 */
+    const head = content.slice(match.index, match.index + match[0].length)
+    const callable = head.replace(/\s*->$/, '')
+    /* 已经有括号包住就不重复包（前面是 `(` 的情况已被负向前瞻挡掉） */
+    const start = match.index
+    const end = match.index + callable.length
+    actions.push({
+      id: 'wrap-new-parens',
+      title: `给 new 表达式加括号：(${callable.trim()})`,
+      kind: 'quickfix',
+      edits: [editOf(content, start, end, `(${callable.trim()})`)],
+    })
+    if (actions.length >= 20) break
+  }
+  return actions
+}
+
+/**
+ * @returns {Promise<{actions: Array<{id: string, title: string, kind: string, edits: object[]}>}>}
+ */
+export async function actions(body, env) {
+  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
+  const project = env.projects.ensure(body.root)
+  if (typeof body?.path !== 'string' || body.path === '') throw badRequest('path is required')
+  const absolute = resolve(project.root, body.path)
+  const rel = relative(project.root, absolute)
+  if (rel !== '' && (rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  const content = typeof body?.content === 'string' ? body.content : ''
+  const language = typeof body?.language === 'string' ? body.language : ''
+  if (!['php', 'phtml', 'ctp'].includes(String(body.path).split('.').pop()?.toLowerCase() ?? '')) {
+    return { actions: [] }
+  }
+  void language
+  const list = [
+    ...removeUnusedUseActions(content),
+    ...(await addMissingUseActions({ ...body, __project: project }, content)),
+    ...wrapNewParensActions(absolute, content),
+  ]
+  return { actions: list }
+}
+
+/* ── 代码折叠 ── */
+
+const BRACKETS = new Map([['{', '}'], ['[', ']'], ['(', ')']])
+
+/**
+ * 扫描大括号/方括号/圆括号配对，返回 [{ start, end }]（1 起行号，start 是开括号所在行）。
+ * 跳过字符串与注释，否则 `{` 出现在字符串里会算出离谱区间。
+ */
+function bracketRanges(content) {
+  const stack = []
+  const ranges = []
+  const starts = lineStartsOf(content)
+  let index = 0
+  let state = 'code'
+  const length = content.length
+  while (index < length) {
+    const ch = content[index]
+    const next = content[index + 1]
+    if (state === 'code') {
+      if (ch === '/' && next === '/') { state = 'line-comment'; index += 2; continue }
+      if (ch === '#') { state = 'line-comment'; index += 1; continue }
+      if (ch === '/' && next === '*') { state = 'block-comment'; index += 2; continue }
+      if (ch === "'") { state = 'single'; index += 1; continue }
+      if (ch === '"') { state = 'double'; index += 1; continue }
+      if (BRACKETS.has(ch)) {
+        stack.push({ ch, offset: index })
+      } else if (ch === '}' || ch === ']' || ch === ')') {
+        for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
+          const open = stack[depth]
+          if (BRACKETS.get(open.ch) !== ch) continue
+          const startLine = lineOfOffset(starts, open.offset) + 1
+          const endLine = lineOfOffset(starts, index) + 1
+          /* 只折叠跨行的；开括号独占一行时起点用它的下一行更贴合编辑器习惯，
+             但与 VS Code 一致按括号所在行算即可（客户端会再收一层）。 */
+          if (endLine > startLine) ranges.push({ start: startLine, end: endLine })
+          stack.length = depth
+          break
+        }
+      }
+      index += 1
+      continue
+    }
+    if (state === 'line-comment') {
+      if (ch === '\n') state = 'code'
+      index += 1
+      continue
+    }
+    if (state === 'block-comment') {
+      if (ch === '*' && next === '/') { state = 'code'; index += 2; continue }
+      index += 1
+      continue
+    }
+    if (state === 'single' || state === 'double') {
+      if (ch === '\\') { index += 2; continue }
+      if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"')) state = 'code'
+      index += 1
+      continue
+    }
+    index += 1
+  }
+  return ranges
+}
+
+/** 模板文件里的成对标签块：`<style>`/`<script>`/`<div>` 等，用标签栈配平。 */
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr', '!doctype'])
+
+function blockRanges(content, language) {
+  const ranges = []
+  if (!MARKUP_LANGUAGES.has(language) && language !== 'css') return ranges
+  const starts = lineStartsOf(content)
+  const stack = []
+  const re = /<(\/?)([A-Za-z][\w:-]*)([^>]*)>/g
+  let match
+  while ((match = re.exec(content)) !== null) {
+    const closing = match[1] === '/'
+    const tag = match[2].toLowerCase()
+    if (VOID_TAGS.has(tag)) continue
+    const selfClosing = /\/\s*$/.test(match[3])
+    if (!closing && !selfClosing) {
+      stack.push({ tag, offset: match.index })
+      continue
+    }
+    if (!closing) continue
+    for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
+      if (stack[depth].tag !== tag) continue
+      const startLine = lineOfOffset(starts, stack[depth].offset) + 1
+      const endLine = lineOfOffset(starts, match.index + match[0].length) + 1
+      if (endLine > startLine) ranges.push({ start: startLine, end: endLine })
+      stack.length = depth
+      break
+    }
+  }
+  return ranges
+}
+
+/** `<?php … ?>` 块本身也可以折。 */
+function phpBlockRanges(content) {
+  const ranges = []
+  const starts = lineStartsOf(content)
+  const re = /<\?(?!xml)[\s\S]*?\?>/gi
+  let match
+  while ((match = re.exec(content)) !== null) {
+    const startLine = lineOfOffset(starts, match.index) + 1
+    const endLine = lineOfOffset(starts, match.index + match[0].length) + 1
+    if (endLine > startLine) ranges.push({ start: startLine, end: endLine })
+  }
+  return ranges
+}
+
+/**
+ * 折叠区间上限。Monaco 自己的缩进折叠也在跑，这里只补充语法结构区间；
+ * 500 是因为早期实现会静默截断（700 个 if 的文件只回 500 个，用户折叠不到最后几个），
+ * 放宽到 2000 后普通文件不会触发，超大文件也不会把响应撑爆。
+ */
+const MAX_FOLDING_RANGES = 2000
+
+/**
+ * @returns {Promise<{ranges: Array<{start: number, end: number}>, truncated: boolean}>}
+ */
+export async function folding(body, env) {
+  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
+  const project = env.projects.ensure(body.root)
+  if (typeof body?.path !== 'string' || body.path === '') throw badRequest('path is required')
+  const absolute = resolve(project.root, body.path)
+  const rel = relative(project.root, absolute)
+  if (rel !== '' && (rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  const content = typeof body?.content === 'string' ? body.content : ''
+  const language = typeof body?.language === 'string' ? body.language : ''
+  const ranges = [...bracketRanges(content)]
+  if (MARKUP_LANGUAGES.has(language)) {
+    ranges.push(...blockRanges(content, language), ...phpBlockRanges(content))
+    /* 模板里的 CSS/JS 段也按各自的大括号算一遍（`<style>` 里的大括号已在 bracketRanges 覆盖，
+       这里只是保证段边界正确，不重复产出） */
+    void segmentsOf
+  }
+  /* 去重 + 按起点排序，起点相同的只留跨度最大的那个 */
+  const byStart = new Map()
+  for (const range of ranges) {
+    const existing = byStart.get(range.start)
+    if (existing === undefined || range.end > existing.end) byStart.set(range.start, range)
+  }
+  const list = [...byStart.values()].sort((a, b) => a.start - b.start || a.end - b.end)
+  return {
+    ranges: list.slice(0, MAX_FOLDING_RANGES),
+    /* 截断时告诉客户端，别让用户以为文件只有这么多可折叠结构 */
+    truncated: list.length > MAX_FOLDING_RANGES,
+    total: list.length,
+  }
+}

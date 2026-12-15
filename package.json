@@ -1,0 +1,89 @@
+{
+  "name": "dsh-ide-code",
+  "version": "1.9.9",
+  "description": "dsh-ide-code：一键把 DSH 主面板变成 VS Code 风格 IDE（Monaco 编辑器、文件树、Git、SSH、真实终端 + 右侧官方会话）",
+  "icon": "icon.svg",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "plugin",
+    "ide",
+    "vscode",
+    "monaco",
+    "cursor",
+    "ai",
+    "terminal",
+    "git"
+  ],
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.json",
+    "index.js",
+    "client.js",
+    "host",
+    "vendor",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "docs"
+  ],
+  "dependencies": {
+    "@prettier/plugin-php": "^0.26.0",
+    "diff": "^5.2.0",
+    "emmet": "^2.4.11",
+    "eslint": "^8.57.1",
+    "intelephense": "^1.18.5",
+    "prettier": "^3.10.1",
+    "prettier-plugin-svelte": "^4.2.0",
+    "pyright": "^1.1.414",
+    "typescript": "^5.9.3",
+    "vscode-css-languageservice": "^6.3.10",
+    "vscode-html-languageservice": "^5.6.2",
+    "ws": "^8.22.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "license": "MIT",
+  "author": "shensilu",
+  "contributors": [
+    "shensilu"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node scripts/selftest-client.mjs && node scripts/selftest-host.mjs && node scripts/test-editor.mjs",
+    "build:client": "node scripts/build-client.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/learnerssl/dsh-ide-code.git"
+  },
+  "homepage": "https://github.com/learnerssl/dsh-ide-code#readme",
+  "bugs": {
+    "url": "https://github.com/learnerssl/dsh-ide-code/issues"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  }
+}

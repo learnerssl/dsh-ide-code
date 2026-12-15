@@ -1,0 +1,2166 @@
+/**
+ * 50-panels：左侧面板 —— 资源管理器（文件树）、搜索、源代码管理（Git）、SSH 主机、问题。
+ * 纯展示 + 直接调用 Host API，状态自持；容器在 90-app.js。
+ */
+
+const IDE_EXPLORER_MOVE_TYPE = 'application/x-ide-explorer-move'
+
+/* ── 资源管理器 ────────────────────────────────────────────────────────── */
+G.Explorer = function Explorer(props) {
+  const t = G.useT()
+  const root = props.root
+  const [dirs, setDirs] = useState({})
+  const [expanded, setExpanded] = useState({})
+  const [selected, setSelected] = useState(() => (props.activePath ? { path: props.activePath, kind: 'file' } : null))
+  const [multi, setMulti] = useState([])
+  const [clipboard, setClipboard] = useState(null)
+  const [dragTarget, setDragTarget] = useState(null)
+  const internalDragRef = useRef(null)
+  const [menu, setMenu] = useState(null)
+  const [menuError, setMenuError] = useState('')
+  const [notice, setNotice] = useState('')
+  const containerRef = useRef(null)
+  /* 切工作区时旧请求可能后到：只认发起请求那一刻的 root，否则会把旧项目文件回填成「幽灵条目」 */
+  const rootRef = useRef(root)
+  rootRef.current = root
+  const flatRows = []
+  const kindByPathRef = useRef(new Map())
+  const problems = G.useProblems()
+  /* 目录里含改动的文件 → 目录也给个提示点 */
+  const changedDirs = useMemo(() => {
+    const set = new Set()
+    const statuses = props.gitStatuses
+    if (statuses !== null && typeof statuses === 'object') {
+      for (const path of Object.keys(statuses)) {
+        const parts = path.split('/')
+        parts.pop()
+        let dir = ''
+        for (const part of parts) {
+          if (part === '') continue
+          dir = dir === '' ? part : `${dir}/${part}`
+          set.add(dir)
+        }
+      }
+    }
+    return set
+  }, [props.gitStatuses])
+
+  const loadDir = useCallback(async (path) => {
+    // 已有内容时后台静默刷新：不要把整棵树换成 loading（否则每次保存都会闪一下）
+    const requestedRoot = root
+    setDirs((current) => {
+      const existing = current[path]
+      if (existing !== undefined && existing.status !== 'error' && Array.isArray(existing.entries) && existing.entries !== undefined) {
+        return { ...current, [path]: { ...existing, refreshing: true } }
+      }
+      return { ...current, [path]: { status: 'loading', entries: [] } }
+    })
+    try {
+      const value = await G.api('fs.list', { root, path })
+      if (rootRef.current !== requestedRoot) return
+      setDirs((current) => ({ ...current, [path]: { status: 'ready', entries: value.entries, truncated: value.truncated === true, total: value.total } }))
+    } catch (error) {
+      if (rootRef.current !== requestedRoot) return
+      setDirs((current) => ({ ...current, [path]: { status: 'error', entries: [], error: G.errorText(error) } }))
+    }
+  }, [root])
+
+  useEffect(() => {
+    if (!root) return
+    setDirs({})
+    setExpanded({})
+    void loadDir('')
+  }, [root, loadDir])
+
+  /* 刷新已加载过的所有目录（根 + 展开过的子目录），而不是只刷根目录：
+     用户在系统 Finder 里新建/改名/删除文件后，点刷新也能看到子目录里的变化。 */
+  const refreshAll = useCallback(() => {
+    const paths = Object.keys(dirsRef.current)
+    if (paths.length === 0) return
+    for (const path of paths) void loadDir(path)
+  }, [loadDir])
+
+  /* 从别的 App（Finder/终端）切回IDE编程时，自动刷新已加载目录，不需要手动点刷新。 */
+  useEffect(() => {
+    if (!root) return undefined
+    let timer = null
+    const scheduleRefresh = () => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = null
+        refreshAll()
+      }, 180)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') scheduleRefresh()
+    }
+    window.addEventListener('focus', scheduleRefresh)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      window.removeEventListener('focus', scheduleRefresh)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [root, refreshAll])
+
+  // 刷新令牌：重新读取已展开过的目录，保留展开状态
+  const dirsRef = useRef(dirs)
+  dirsRef.current = dirs
+  useEffect(() => {
+    if (!root || props.refreshToken === undefined) return
+    if (Object.keys(dirsRef.current).length === 0) return
+    for (const path of Object.keys(dirsRef.current)) void loadDir(path)
+  }, [props.refreshToken, root, loadDir])
+
+  useEffect(() => {
+    if (props.activePath) setSelected({ path: props.activePath, kind: 'file' })
+  }, [props.activePath])
+
+  useEffect(() => {
+    if (menu === null) return undefined
+    const close = () => setMenu(null)
+    window.addEventListener('mousedown', close)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [menu])
+
+  const toggleDir = (path) => {
+    setSelected({ path, kind: 'dir' })
+    setExpanded((current) => {
+      const next = { ...current, [path]: !current[path] }
+      return next
+    })
+    if (dirs[path] === undefined || dirs[path].status === 'error') void loadDir(path)
+  }
+
+  const selectedDir = () => {
+    if (selected === null) return ''
+    return selected.kind === 'dir' ? selected.path : projectDirOf(selected.path)
+  }
+
+  const selectedPaths = () => (multi.length > 0 ? multi.slice() : selected === null ? [] : [selected.path])
+
+  const copySelection = (paths) => {
+    if (!Array.isArray(paths) || paths.length === 0) return
+    const entries = paths.filter((path) => typeof path === 'string' && path !== '')
+    if (entries.length === 0) return
+    setClipboard({ entries })
+    setMenuError('')
+    /* 同时写入系统剪贴板（file URL / alias 列表）：另一个IDE编程实例或 Finder 可以直接粘贴 */
+    void G.api('fs.copyToSystemClipboard', { root, from: entries }).catch(() => {})
+  }
+
+  /* 内置剪贴板（IDE 内复制/剪切）优先；没有时读系统剪贴板里的文件/文件夹路径（Finder/资源管理器复制）。 */
+  const pasteInto = async (dir) => {
+    const target = typeof dir === 'string' ? dir : ''
+    if (clipboard !== null && clipboard.entries.length > 0) {
+      try {
+        await G.api('fs.copy', { root, from: clipboard.entries, to: target })
+        setMenuError('')
+        await loadDir(target)
+        await loadDir('')
+        props.onChanged?.()
+      } catch (error) {
+        setMenuError(G.errorText(error))
+      }
+      return
+    }
+    try {
+      const result = await G.api('fs.pasteClipboard', { root, to: target })
+      const copied = Array.isArray(result?.copied) ? result.copied : []
+      const failed = Array.isArray(result?.failed) ? result.failed : []
+      if (copied.length > 0) {
+        setMenuError('')
+        await loadDir(target)
+        await loadDir('')
+        props.onChanged?.()
+        showNotice(t('explorer.pasteDone').replace('{count}', String(copied.length)))
+      } else {
+        setMenuError(String(failed[0]?.error ?? t('explorer.pasteEmpty')))
+      }
+    } catch (error) {
+      if (error?.code === 'clipboard-empty') showNotice(t('explorer.pasteEmpty'))
+      else setMenuError(G.errorText(error))
+    }
+  }
+
+  /* 切到 Finder/资源管理器复制文件时 IDE 会失焦：清掉内置剪贴板，避免 Cmd+V 粘到旧的 IDE 内复制内容 */
+  useEffect(() => {
+    const clear = () => setClipboard(null)
+    window.addEventListener('blur', clear)
+    return () => window.removeEventListener('blur', clear)
+  }, [])
+
+  const selectRoot = () => {
+    containerRef.current?.focus?.()
+    setMulti([])
+    setSelected({ path: '', kind: 'dir' })
+  }
+
+  /** 内部拖拽目标目录：拖到文件行 = 其父目录；拖到文件夹/空白 = 文件夹/根目录。 */
+  const internalDropTargetDir = (target) => {
+    const row = target instanceof Element ? target.closest('[data-edrv-path]') : null
+    if (row === null) return ''
+    const path = row.getAttribute('data-edrv-path') ?? ''
+    const kind = row.getAttribute('data-kind')
+    return kind === 'dir' ? path : projectDirOf(path)
+  }
+
+  /** 把资源管理器里拖拽的条目移动到目标目录（根目录传 ''）。 */
+  const moveEntries = async (paths, targetDir) => {
+    const list = (Array.isArray(paths) ? paths : []).filter((path) => typeof path === 'string' && path !== '')
+    const movable = list.filter((path) => {
+      if (path === targetDir) return false
+      if (targetDir !== '' && targetDir.startsWith(`${path}/`)) return false
+      return true
+    })
+    if (movable.length === 0) return
+    showNotice(`正在移动 ${movable.length} 项…`)
+    const failed = []
+    let moved = 0
+    let last = null
+    for (const path of movable) {
+      const base = path.split('/').filter(Boolean).pop() ?? path
+      const nextPath = targetDir === '' ? base : `${targetDir}/${base}`
+      if (nextPath === path) continue
+      try {
+        await G.api('fs.rename', { root, path, nextPath })
+        moved += 1
+        last = { path: nextPath, kind: kindByPathRef.current.get(path) ?? 'file' }
+        /* [本地补丁] 上游没回传移动前的路径，App 侧的标签/编辑缓冲是按 path 索引的，
+           不通知就会留下一堆指向旧路径的死标签。 */
+        props.onMoved?.(path, nextPath)
+      } catch (error) {
+        failed.push(`${path}：${G.errorText(error)}`)
+      }
+    }
+    const dirsToRefresh = new Set(['', targetDir])
+    for (const path of movable) dirsToRefresh.add(projectDirOf(path))
+    for (const dir of dirsToRefresh) void loadDir(dir)
+    props.onChanged?.()
+    if (last !== null) {
+      setMulti([])
+      setSelected(last)
+      if (last.kind === 'dir') setExpanded((current) => ({ ...current, [last.path]: true }))
+    }
+    if (moved > 0) showNotice(`已移动 ${moved} 项${failed.length > 0 ? `，${failed.length} 项失败` : ''}`)
+    else if (failed.length > 0) showNotice(`移动失败：${failed[0]}`)
+  }
+
+  const noticeRef = useRef(0)
+  const showNotice = (text) => {
+    setNotice(text)
+    noticeRef.current += 1
+    const token = noticeRef.current
+    window.setTimeout(() => {
+      if (noticeRef.current === token) setNotice('')
+    }, 3200)
+  }
+
+  const readFileBase64 = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const text = String(reader.result ?? '')
+      const comma = text.indexOf(',')
+      resolve(comma >= 0 ? text.slice(comma + 1) : '')
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.readAsDataURL(file)
+  })
+
+  /** 把系统剪贴板 / Finder 拖入的文件写入目标目录。@returns 是否接管了这次事件 */
+  const uploadFiles = async (fileList, dir) => {
+    const files = Array.from(fileList ?? []).filter((file) => file !== null && typeof file === 'object' && typeof file.size === 'number')
+    if (files.length === 0) return false
+    const total = files.reduce((sum, file) => sum + (file.size || 0), 0)
+    if (total <= 0) {
+      showNotice('这个剪贴板项没有可读取的文件内容（文件夹暂不支持，请拖入文件）')
+      return true
+    }
+    /* 上限与 Host 一致：单个文件 40MB。请求体 64MB 是 base64 后的余量，客户端先拦免得白读一遍 */
+    if (total > 40 * 1024 * 1024) {
+      showNotice(`文件太大（${Math.round(total / 1024 / 1024)}MB），超过 40MB 上限`)
+      return true
+    }
+    const targetDir = typeof dir === 'string' ? dir : ''
+    showNotice(`正在写入 ${files.length} 个文件…`)
+    try {
+      const payload = []
+      for (const file of files) {
+        payload.push({ name: file.name !== '' ? file.name : 'file', data: await readFileBase64(file) })
+      }
+      const result = await G.api('fs.upload', { root, dir: targetDir, files: payload })
+      const written = Array.isArray(result?.written) ? result.written : []
+      await loadDir(targetDir)
+      await loadDir('')
+      props.onChanged?.()
+    } catch (error) {
+      showNotice(`粘贴失败：${G.errorText(error)}`)
+    }
+    return true
+  }
+
+  /** 拖放目标所在的目录（拖到文件行 → 其父目录；拖到文件夹行 → 该文件夹）。 */
+  const dropTargetDir = (target) => {
+    const element = target instanceof Element ? target.closest('[data-edrv-path]') : null
+    if (element === null) return selectedDir()
+    const path = element.getAttribute('data-edrv-path') ?? ''
+    if (path === '') return ''
+    const kind = element.getAttribute('data-kind')
+    return kind === 'dir' ? path : projectDirOf(path)
+  }
+
+  const revealPath = (path) => {
+    void G.api('fs.reveal', { root, path }).catch((error) => setMenuError(G.errorText(error)))
+  }
+
+  const rememberKind = (entry) => {
+    try {
+      kindByPathRef.current.set(entry.path, entry.kind)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const toggleMulti = (entry) => {
+    rememberKind(entry)
+    // ⌘/Ctrl+点击：把「当前单选的文件」也并入多选，再切换本次点击项
+    setMulti((current) => {
+      const base = current.length > 0
+        ? current
+        : selected !== null && selected.path !== entry.path && selected.path !== undefined
+          ? [selected.path]
+          : []
+      return base.includes(entry.path) ? base.filter((item) => item !== entry.path) : [...base, entry.path]
+    })
+    setSelected({ path: entry.path, kind: entry.kind })
+  }
+
+  const selectRangeTo = (entry) => {
+    for (const row of flatRows) kindByPathRef.current.set(row.path, row.kind)
+    if (selected === null) {
+      setMulti([entry.path])
+      return
+    }
+    const from = flatRows.findIndex((row) => row.path === selected.path)
+    const to = flatRows.findIndex((row) => row.path === entry.path)
+    if (from === -1 || to === -1) {
+      setMulti([entry.path])
+      return
+    }
+    const [start, end] = from <= to ? [from, to] : [to, from]
+    setMulti(flatRows.slice(start, end + 1).map((row) => row.path))
+  }
+
+  const openContextMenu = (event, entry) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const inside = multi.includes(entry.path)
+    const paths = inside && multi.length > 0 ? multi.slice() : [entry.path]
+    if (!(inside && multi.length > 1)) setMulti([entry.path])
+    setSelected({ path: entry.path, kind: entry.kind })
+    const entries = paths.map((path) => {
+      const remembered = kindByPathRef.current.get(path)
+      const row = flatRows.find((item) => item.path === path)
+      return { path, kind: remembered ?? (row === undefined ? 'file' : row.kind) }
+    })
+    kindByPathRef.current.set(entry.path, entry.kind)
+    const pos = clampMenuPosition(event.clientX, event.clientY, 240, 320)
+    setMenu({ x: pos.x, y: pos.y, path: entry.path, kind: entry.kind, entries })
+  }
+
+  const renderRows = (path, depth) => {
+    const state = dirs[path]
+    if (state === undefined) {
+      return [h('div', { key: `${path}:idle`, className: 'ide-hint', style: { padding: '4px 12px' } }, t('explorer.loading'))]
+    }
+    if (state.status === 'loading') {
+      return [h('div', { key: `${path}:loading`, className: 'ide-hint', style: { padding: '4px 12px', display: 'flex', gap: 8, alignItems: 'center' } }, h(G.Spinner), t('explorer.loading'))]
+    }
+    if (state.status === 'error') {
+      return [h('div', { key: `${path}:error`, className: 'ide-error-banner' }, state.error)]
+    }
+    if (state.entries.length === 0) {
+      return [h('div', { key: `${path}:empty`, className: 'ide-hint', style: { padding: '4px 12px' } }, t('explorer.empty'))]
+    }
+    const rows = []
+    for (const entry of state.entries) {
+      const isDir = entry.kind === 'dir'
+      const isExpanded = expanded[entry.path] === true
+      const status = props.gitStatuses?.[entry.path]
+      rows.push(
+        h(
+          'button',
+          {
+            key: entry.path,
+            type: 'button',
+            className: 'ide-tree-row',
+            'data-selected': multi.length > 0 ? (multi.includes(entry.path) ? '' : undefined) : selected !== null && selected.path === entry.path ? '' : undefined,
+            'data-kind': entry.kind,
+            'data-git-status': status !== undefined ? status : undefined,
+            /* 给 dsh-drag-ref 用：把资源管理器行变成可拖拽的 @ 引用来源 */
+            'data-edrv-path': entry.path,
+            'data-drop': isDir && dragTarget === entry.path ? '' : undefined,
+            draggable: true,
+            style: { paddingLeft: 8 + depth * 14 },
+            title: entry.path,
+            onClick: (event) => {
+              containerRef.current?.focus?.()
+              rememberKind(entry)
+              if (event.metaKey || event.ctrlKey) {
+                event.preventDefault()
+                toggleMulti(entry)
+                return
+              }
+              if (event.shiftKey) {
+                event.preventDefault()
+                selectRangeTo(entry)
+                return
+              }
+              setMulti([])
+              setSelected({ path: entry.path, kind: entry.kind })
+              if (isDir) toggleDir(entry.path)
+              else props.onOpenFile?.(entry.path, { preview: true })
+            },
+            onDoubleClick: () => {
+              if (!isDir) props.onOpenFile?.(entry.path, { preview: false })
+            },
+            onDragStart: (event) => {
+              const dragPaths = multi.length > 0 && multi.includes(entry.path) ? multi.slice() : [entry.path]
+              internalDragRef.current = dragPaths
+              try {
+                if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
+                  event.dataTransfer.effectAllowed = 'copyMove'
+                  event.dataTransfer.setData(IDE_EXPLORER_MOVE_TYPE, JSON.stringify({ paths: dragPaths }))
+                }
+              } catch {
+                /* ignore */
+              }
+            },
+            onDragEnd: () => {
+              internalDragRef.current = null
+              setDragTarget(null)
+            },
+            onContextMenu: (event) => openContextMenu(event, entry),
+          },
+          h(
+            'span',
+            { className: 'ide-tree-chevron' },
+            isDir ? h(G.Icon, { name: isExpanded ? 'chevron-down' : 'chevron-right', size: 12 }) : null,
+          ),
+          /* dsh-drag-ref 用非空的 .edrv-tree-chev 文本判断「这是文件夹」 */
+          isDir ? h('span', { className: 'edrv-tree-chev', style: { display: 'none' } }, '▸') : null,
+          h('span', { className: 'ide-tree-icon' }, h(G.Icon, { name: isDir ? (isExpanded ? 'folder-open' : 'folder') : 'file', size: 14 })),
+          h('span', { className: 'ide-tree-name' }, entry.name),
+          isDir && changedDirs.has(entry.path) ? h('span', { className: 'ide-tree-problem', 'data-level': 'dir', title: t('explorer.changedDir') }) : null,
+          !isDir && problems[entry.path] !== undefined
+            ? h('span', {
+                className: 'ide-tree-problem',
+                'data-level': problems[entry.path].errors > 0 ? undefined : 'warning',
+                title: `${problems[entry.path].errors} error(s), ${problems[entry.path].warnings} warning(s)`,
+              })
+            : null,
+          status ? h('span', { className: 'ide-tree-badge', title: status }, status) : null,
+        ),
+      )
+      if (isDir && isExpanded) rows.push(...renderRows(entry.path, depth + 1))
+    }
+    if (state.truncated === true) {
+      rows.push(h('div', { key: `${path}:truncated`, className: 'ide-hint', style: { padding: '4px 12px' } }, t('explorer.truncated').replace('{count}', String(state.total ?? state.entries.length))))
+    }
+    return rows
+  }
+
+  return h(
+    'div',
+    {
+      ref: containerRef,
+      style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, outline: 'none' },
+      tabIndex: 0,
+      onPaste: (event) => {
+        const files = event.clipboardData?.files
+        if (files !== undefined && files !== null && files.length > 0) {
+          event.preventDefault()
+          event.stopPropagation()
+          void uploadFiles(files, selectedDir())
+          return
+        }
+        /* 系统剪贴板里复制的是文件/文件夹时，Chromium 的 paste 事件拿不到 files，走 Host 读剪贴板路径 */
+        const types = event.clipboardData?.types
+        if (types !== undefined && types !== null && (Array.from(types).includes('Files') || Array.from(types).includes('text/uri-list'))) {
+          event.preventDefault()
+          event.stopPropagation()
+          void pasteInto(selectedDir())
+        }
+      },
+      onDragOver: (event) => {
+        const types = event.dataTransfer?.types
+        if (types === undefined || types === null) return
+        const list = Array.from(types)
+        if (list.includes(IDE_EXPLORER_MOVE_TYPE)) {
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.dataTransfer !== null && event.dataTransfer !== undefined) event.dataTransfer.dropEffect = 'move'
+          setDragTarget(internalDropTargetDir(event.target))
+          return
+        }
+        if (!list.includes('Files')) return
+        event.preventDefault()
+        event.stopPropagation()
+        event.dataTransfer.dropEffect = 'copy'
+      },
+      onDragLeave: (event) => {
+        if (event.currentTarget instanceof Node && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+        setDragTarget(null)
+      },
+      onDrop: (event) => {
+        const types = event.dataTransfer?.types
+        if (types !== undefined && types !== null && Array.from(types).includes(IDE_EXPLORER_MOVE_TYPE)) {
+          event.preventDefault()
+          event.stopPropagation()
+          const paths = internalDragRef.current
+          internalDragRef.current = null
+          const targetDir = internalDropTargetDir(event.target)
+          setDragTarget(null)
+          void moveEntries(paths, targetDir)
+          return
+        }
+        const files = event.dataTransfer?.files
+        if (files === undefined || files === null || files.length === 0) return
+        event.preventDefault()
+        event.stopPropagation()
+        void uploadFiles(files, dropTargetDir(event.target))
+      },
+      onClick: (event) => {
+        /* 点击资源管理器空白处：选中根目录，而不是保留上一次选中的文件/文件夹 */
+        if (!(event.target instanceof Element)) return
+        if (event.target.closest('[data-edrv-path]') !== null) return
+        if (event.target.closest('.ide-panel-head, button, input, textarea, [role="menu"]') !== null) return
+        selectRoot()
+      },
+      onKeyDown: (event) => {
+        if (event.key === 'Enter') {
+          if (G.isImeEnter(event)) return
+          if (selected === null || selected.path === '') return
+          event.preventDefault()
+          props.onRename?.(selected.path)
+          return
+        }
+        const mod = event.metaKey || event.ctrlKey
+        if (!mod || event.altKey) {
+          if (event.key === 'Delete' && selected !== null && selected.path !== '') {
+            event.preventDefault()
+            props.onDelete?.(selected.path)
+          }
+          return
+        }
+        const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
+        if (key === 'c') {
+          event.preventDefault()
+          copySelection(selectedPaths())
+        } else if (key === 'v') {
+          event.preventDefault()
+          void pasteInto(selectedDir())
+        } else if (key === 'backspace' || event.key === 'Delete') {
+          event.preventDefault()
+          if (selected !== null && selected.path !== '') props.onDelete?.(selected.path)
+        }
+      },
+    },
+    h(
+      'div',
+      { className: 'ide-panel-head' },
+      h('span', { className: 'ide-panel-head-title' }, t('activity.explorer')),
+      multi.length > 1 ? h('span', { className: 'ide-badge' }, String(multi.length)) : null,
+      h(G.IconButton, { title: t('explorer.newFile'), onClick: () => props.onNewFile?.(selectedDir()) }, h(G.Icon, { name: 'plus', size: 14 })),
+      h(G.IconButton, { title: t('explorer.newFolder'), onClick: () => props.onNewFolder?.(selectedDir()) }, h(G.Icon, { name: 'folder', size: 14 })),
+      h(G.IconButton, { title: t('explorer.refresh'), onClick: () => refreshAll() }, h(G.Icon, { name: 'refresh', size: 13 })),
+    ),
+    notice !== ''
+      ? h('div', { className: 'ide-explorer-notice', title: notice }, notice)
+      : null,
+    h(
+      'div',
+      {
+        className: 'ide-panel-body ide-scroll',
+        'data-drop-root': dragTarget === '' ? '' : undefined,
+        /* 58b-drag-ref 用这个属性判断「拖动发生在资源管理器内」，别当放错位置报错 */
+        'data-ide-explorer': '',
+        onContextMenu: (event) => {
+          try {
+            if (event.target !== null && event.target !== undefined && typeof event.target.closest === 'function' && event.target.closest('.ide-tree-row') !== null) return
+          } catch {
+            /* ignore */
+          }
+          if (!root) return
+          event.preventDefault()
+          event.stopPropagation()
+          setMulti([])
+          setSelected(null)
+          setMenu({ x: event.clientX, y: event.clientY, path: '', kind: 'dir', entries: [], blank: true })
+        },
+      },
+      menuError !== ''
+        ? h('div', { className: 'ide-error-banner' }, h(G.Icon, { name: 'warn', size: 13 }), h('span', { style: { flex: '1 1 auto' } }, menuError), h(G.IconButton, { title: t('common.close'), onClick: () => setMenuError('') }, h(G.Icon, { name: 'close', size: 11 })))
+        : null,
+      root ? h('div', { className: 'ide-tree' }, renderRows('', 0)) : h(G.Empty, { icon: 'folder', title: t('explorer.openProjectFirst') }),
+    ),
+    menu === null
+      ? null
+      : (() => {
+          if (menu.blank === true) {
+            const closeBlank = (fn) => () => {
+              setMenu(null)
+              fn()
+            }
+            return G.portal(h(
+              'div',
+              {
+                className: 'ide-menu',
+                style: { left: menu.x, top: menu.y, position: 'fixed', minWidth: 180 },
+                onMouseDown: (event) => event.stopPropagation(),
+              },
+              h(G.MenuItem, { icon: 'plus', label: t('explorer.newFile'), onClick: closeBlank(() => props.onNewFile?.('')) }),
+              h(G.MenuItem, { icon: 'folder', label: t('explorer.newFolder'), onClick: closeBlank(() => props.onNewFolder?.('')) }),
+              h(G.MenuItem, { icon: 'folder-open', label: t('explorer.paste'), onClick: closeBlank(() => void pasteInto('')) }),
+              h(G.MenuItem, { icon: 'refresh', label: t('explorer.refresh'), onClick: closeBlank(() => refreshAll()) }),
+              h(G.MenuItem, { icon: 'files', label: '全部折叠', onClick: closeBlank(() => setExpanded({})) }),
+              h(G.MenuItem, { icon: 'folder-open', label: t('explorer.revealInFinder'), onClick: closeBlank(() => revealPath('')) }),
+            ))
+          }
+          const entries = Array.isArray(menu.entries) && menu.entries.length > 0 ? menu.entries : [{ path: menu.path, kind: menu.kind }]
+          const files = entries.filter((item) => item.kind === 'file')
+          const single = entries.length === 1
+          const targetDir = entries.length === 1 && menu.kind === 'dir' ? menu.path : projectDirOf(menu.path)
+          const closeAnd = (fn) => () => {
+            setMenu(null)
+            fn()
+          }
+          return G.portal(h(
+            'div',
+            {
+              className: 'ide-menu',
+              style: { left: menu.x, top: menu.y, position: 'fixed' },
+              onMouseDown: (event) => event.stopPropagation(),
+            },
+            single && menu.kind === 'dir'
+              ? h(G.MenuItem, { icon: 'plus', label: t('explorer.newFile'), onClick: closeAnd(() => props.onNewFile?.(menu.path)) })
+              : null,
+            single && menu.kind === 'dir'
+              ? h(G.MenuItem, { icon: 'folder', label: t('explorer.newFolder'), onClick: closeAnd(() => props.onNewFolder?.(menu.path)) })
+              : null,
+            entries.length === 2 && files.length === 2 && files.every((item) => item.kind === 'file')
+              ? h(G.MenuItem, {
+                  icon: 'code',
+                  label: t('explorer.compareSelected'),
+                  onClick: closeAnd(() => props.onCompareFiles?.(files[0].path, files[1].path)),
+                })
+              : null,
+            h(G.MenuItem, { icon: 'files', label: t('explorer.copy'), onClick: closeAnd(() => copySelection(entries.map((item) => item.path))) }),
+            h(G.MenuItem, { icon: 'folder-open', label: t('explorer.paste'), onClick: closeAnd(() => void pasteInto(targetDir)) }),
+            single
+              ? h(G.MenuItem, { icon: 'folder-open', label: t('explorer.revealInFinder'), onClick: closeAnd(() => revealPath(menu.path)) })
+              : null,
+            single && menu.kind !== 'dir'
+              ? h(G.MenuItem, { icon: 'pencil', label: t('explorer.rename'), onClick: closeAnd(() => props.onRename?.(menu.path)) })
+              : null,
+            single
+              ? h(G.MenuItem, { icon: 'trash', label: t('explorer.delete'), danger: true, onClick: closeAnd(() => props.onDelete?.(menu.path)) })
+              : null,
+          ))
+        })(),
+  )
+}
+
+/** 菜单定位：保证不超出视口（右下角靠近边缘时向内收）。 */
+function clampMenuPosition(x, y, width, height) {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 900
+  return {
+    x: Math.max(8, Math.min(x, vw - width - 8)),
+    y: Math.max(8, Math.min(y, vh - height - 8)),
+  }
+}
+
+/** 选中路径所在目录（目录本身返回自身）。 */
+function projectDirOf(path) {
+  if (!path) return ''
+  const parts = path.split('/')
+  return parts.length > 1 ? parts.slice(0, -1).join('/') : ''
+}
+
+G.MenuItem = function MenuItem(props) {
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: 'ide-menu-item',
+      'data-danger': props.danger ? '' : undefined,
+      onMouseDown: (event) => event.stopPropagation(),
+      onClick: props.onClick,
+    },
+    props.icon ? h(G.Icon, { name: props.icon, size: 14 }) : null,
+    props.label,
+  )
+}
+
+/* ── 全局搜索（左侧「搜索」面板） ──────────────────────────────────────── */
+G.SearchPanel = function SearchPanel(props) {
+  const t = G.useT()
+  const root = props.root
+  const [query, setQuery] = useState('')
+  const [replacement, setReplacement] = useState('')
+  const [caseSensitive, setCaseSensitive] = useState(false)
+  const [regex, setRegex] = useState(false)
+  const [wholeWord, setWholeWord] = useState(false)
+  const [preserveCase, setPreserveCase] = useState(false)
+  const [includeText, setIncludeText] = useState('')
+  const [excludeText, setExcludeText] = useState('')
+  const [replaceOpen, setReplaceOpen] = useState(false)
+  const [status, setStatus] = useState('idle')
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
+  const [collapsed, setCollapsed] = useState({})
+  const [ignored, setIgnored] = useState(() => new Set())
+  const [confirming, setConfirming] = useState(null)
+  const [replacing, setReplacing] = useState(false)
+  const [replaceError, setReplaceError] = useState('')
+  const [tip, setTip] = useState(null)
+  const inputRef = useRef(null)
+  const requestRef = useRef(0)
+
+  const focusInput = useCallback(() => {
+    const node = inputRef.current
+    if (node === null || node === undefined) return
+    try {
+      node.focus()
+      if (typeof node.select === 'function') node.select()
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  const runSearch = useCallback(async (value) => {
+    const text = String(value ?? '').trim()
+    if (text === '' || typeof root !== 'string' || root === '') {
+      requestRef.current += 1
+      setResult(null)
+      setStatus('idle')
+      setError('')
+      return
+    }
+    const seq = requestRef.current + 1
+    requestRef.current = seq
+    setStatus('loading')
+    setError('')
+    try {
+      const found = await G.api('fs.search', {
+        root,
+        query: text,
+        options: {
+          caseSensitive,
+          regex,
+          wholeWord,
+          include: includeText,
+          exclude: excludeText,
+          maxFiles: 200,
+          maxMatches: 500,
+        },
+      })
+      if (seq !== requestRef.current) return
+      setResult(found)
+      setStatus('ready')
+    } catch (err) {
+      if (seq !== requestRef.current) return
+      setResult(null)
+      setError(G.errorText(err))
+      setStatus('error')
+    }
+  }, [root, caseSensitive, regex, wholeWord, includeText, excludeText])
+
+  /* 输入防抖搜索（回车立即搜索） */
+  useEffect(() => {
+    if (typeof root !== 'string' || root === '') return undefined
+    const text = query.trim()
+    if (text === '') {
+      requestRef.current += 1
+      setResult(null)
+      setStatus('idle')
+      setError('')
+      return undefined
+    }
+    const timer = window.setTimeout(() => { void runSearch(text) }, 320)
+    return () => window.clearTimeout(timer)
+  }, [query, runSearch, root])
+
+  /* 搜索条件变化后，之前「忽略的匹配」不再适用 */
+  useEffect(() => {
+    setIgnored(new Set())
+  }, [query, caseSensitive, regex, wholeWord, includeText, excludeText])
+
+  /* 快捷键/按钮打开搜索面板时聚焦输入框 */
+  useEffect(() => {
+    if (G.bus === null || G.bus === undefined || typeof G.bus.on !== 'function') return undefined
+    return G.bus.on('search:focus', focusInput)
+  }, [focusInput])
+
+  useEffect(() => {
+    if (props.active === true) focusInput()
+  }, [props.active, focusInput])
+
+  const matchKey = useCallback((path, match) => `${path}:${match.line}:${match.column}`, [])
+
+  /* 过滤掉用户手动「忽略」的匹配，并重新汇总数量 */
+  const view = useMemo(() => {
+    if (result === null) return null
+    const files = []
+    let total = 0
+    for (const file of result.files) {
+      const matches = file.matches.filter((match) => !ignored.has(matchKey(file.path, match)))
+      if (matches.length === 0) continue
+      files.push({ path: file.path, matches })
+      total += matches.length
+    }
+    return { ...result, files, total }
+  }, [result, ignored, matchKey])
+
+  const summary = (() => {
+    if (status === 'loading') return t('search.searching')
+    if (status === 'error' || view === null) return ''
+    if (view.total === 0) return view.truncated === true ? t('search.truncated') : t('search.noResult')
+    const base = t('search.summary', { count: view.total, files: view.files.length })
+    const skipped = Number(view.skippedLarge ?? 0) + Number(view.skippedBinary ?? 0)
+    const notes = [view.truncated === true ? t('search.truncated') : '', skipped > 0 ? t('search.skipped', { count: skipped }) : '']
+      .filter(Boolean)
+    return notes.length > 0 ? `${base} · ${notes.join(' · ')}` : base
+  })()
+
+  const highlight = (match) => {
+    const text = typeof match.text === 'string' ? match.text : ''
+    const start = Number.isFinite(match.start) ? match.start : -1
+    const end = Number.isFinite(match.end) ? match.end : -1
+    if (start < 0 || end <= start || start >= text.length) return [text]
+    const safeEnd = Math.min(end, text.length)
+    return [
+      text.slice(0, start),
+      h('mark', { key: 'hit', className: 'ide-search-hit' }, text.slice(start, safeEnd)),
+      text.slice(safeEnd),
+    ]
+  }
+
+  const applyReplace = useCallback(async (payload) => {
+    if (typeof root !== 'string' || root === '' || replacing) return
+    setReplacing(true)
+    setReplaceError('')
+    try {
+      await props.onBeforeReplace?.()
+      const value = await G.api('fs.replace', payload)
+      if (value?.stale === true) {
+        setReplaceError(t('search.stale'))
+        setIgnored(new Set())
+        await runSearch(query)
+        return
+      }
+      const files = Array.isArray(value?.replacedFiles) ? value.replacedFiles : []
+      await props.onFilesChanged?.(files)
+      setIgnored(new Set())
+      await runSearch(query)
+    } catch (err) {
+      setReplaceError(G.errorText(err))
+    } finally {
+      setReplacing(false)
+    }
+  }, [root, replacing, props.onBeforeReplace, props.onFilesChanged, t, runSearch, query])
+
+  const requestReplaceAll = () => {
+    if (view === null || view.total === 0 || replacing) return
+    setReplaceError('')
+    setConfirming({ count: view.total, files: view.files.length })
+  }
+  const doReplaceAll = () => {
+    const pending = confirming
+    setConfirming(null)
+    if (pending === null) return
+    void applyReplace({
+      root,
+      query: query.trim(),
+      replacement,
+      options: { caseSensitive, regex, wholeWord, preserveCase, include: includeText, exclude: excludeText },
+      /* 面板上被「忽略」的匹配不能被替换，否则确认数 ≠ 实际改动数 */
+      dismissed: [...ignored],
+    })
+  }
+  const replaceFile = (file) => {
+    if (replacing) return
+    void applyReplace({
+      root,
+      query: query.trim(),
+      replacement,
+      options: { caseSensitive, regex, wholeWord, preserveCase },
+      paths: [file.path],
+    })
+  }
+  const replaceOne = (path, match) => {
+    if (replacing) return
+    void applyReplace({
+      root,
+      query: query.trim(),
+      replacement,
+      options: { caseSensitive, regex, wholeWord, preserveCase },
+      target: { path, line: match.line, column: match.column },
+    })
+  }
+  const dismiss = (path, match) => {
+    setIgnored((current) => {
+      const next = new Set(current)
+      next.add(matchKey(path, match))
+      return next
+    })
+  }
+  const dismissFile = (file) => {
+    setIgnored((current) => {
+      const next = new Set(current)
+      for (const match of file.matches) next.add(matchKey(file.path, match))
+      return next
+    })
+  }
+  /* 悬停提示：鼠标进入时在图标下方显示一行说明（原生 title 在 WebView 里要等很久，体验差） */
+  const tipProps = (text) => ({
+    onMouseEnter: (event) => {
+      try {
+        const rect = event.currentTarget.getBoundingClientRect()
+        setTip({ text, left: Math.min(rect.left, window.innerWidth - 330), top: Math.min(rect.bottom + 6, window.innerHeight - 40) })
+      } catch {
+        /* ignore */
+      }
+    },
+    onMouseLeave: () => setTip(null),
+    onFocus: (event) => {
+      try {
+        const rect = event.currentTarget.getBoundingClientRect()
+        setTip({ text, left: Math.min(rect.left, window.innerWidth - 330), top: Math.min(rect.bottom + 6, window.innerHeight - 40) })
+      } catch {
+        /* ignore */
+      }
+    },
+    onBlur: () => setTip(null),
+  })
+  const openFirst = () => {
+    const file = view?.files?.[0]
+    const match = file?.matches?.[0]
+    if (file !== undefined && file !== null && match !== undefined && match !== null) {
+      props.onOpenFile?.(file.path, match.line, match.column)
+    }
+  }
+
+  const body = (() => {
+    if (typeof root !== 'string' || root === '') {
+      return h('div', { className: 'ide-hint', style: { padding: '10px 12px' } }, t('explorer.openProjectFirst'))
+    }
+    if (error !== '') {
+      return h('div', { className: 'ide-error-banner', style: { margin: '8px' } }, h(G.Icon, { name: 'warn', size: 12 }), h('span', null, `${t('search.error')}：${error}`))
+    }
+    if (status === 'idle') return h('div', { className: 'ide-hint', style: { padding: '10px 12px' } }, t('search.idle'))
+    if (status === 'loading') return h('div', { className: 'ide-hint', style: { padding: '10px 12px', display: 'flex', gap: 8, alignItems: 'center' } }, h(G.Spinner), t('search.searching'))
+    if (view === null || view.total === 0) {
+      const emptyText = view !== null && view.truncated === true ? t('search.truncated') : t('search.noResult')
+      return h('div', { className: 'ide-hint', style: { padding: '10px 12px' } }, emptyText)
+    }
+    return h(
+      'div',
+      { className: 'ide-search-results' },
+      ...view.files.map((file) => {
+        const isCollapsed = collapsed[file.path] === true
+        return h(
+          'div',
+          { key: file.path, className: 'ide-search-file' },
+          h(
+            'div',
+            {
+              className: 'ide-search-file-head',
+              role: 'button',
+              tabIndex: 0,
+              title: file.path,
+              onClick: () => setCollapsed((current) => ({ ...current, [file.path]: !isCollapsed })),
+              onKeyDown: (event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                setCollapsed((current) => ({ ...current, [file.path]: !isCollapsed }))
+              },
+            },
+            h(G.Icon, { name: isCollapsed ? 'chevron-right' : 'chevron-down', size: 11 }),
+            h('span', { className: 'ide-search-file-name' }, G.basename(file.path)),
+            h('span', { className: 'ide-search-file-dir' }, G.dirname(file.path)),
+            h('span', { className: 'ide-search-file-count' }, String(file.matches.length)),
+            replaceOpen
+              ? h(
+                  'span',
+                  {
+                    className: 'ide-search-file-replace',
+                    title: t('search.replaceThisFile'),
+                    role: 'button',
+                    ...tipProps(t('search.replaceThisFile')),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      event.preventDefault()
+                      replaceFile(file)
+                    },
+                  },
+                  h(G.Icon, { name: 'replace', size: 12 }),
+                )
+              : null,
+            h(
+              'span',
+              {
+                className: 'ide-search-file-dismiss',
+                title: t('search.dismissFile'),
+                role: 'button',
+                ...tipProps(t('search.dismissFile')),
+                onClick: (event) => {
+                  event.stopPropagation()
+                  event.preventDefault()
+                  dismissFile(file)
+                },
+              },
+              h(G.Icon, { name: 'close', size: 11 }),
+            ),
+          ),
+          isCollapsed
+            ? null
+            : file.matches.map((match, index) =>
+                h(
+                  'div',
+                  {
+                    key: `${file.path}:${match.line}:${match.column}:${index}`,
+                    className: 'ide-search-match',
+                    role: 'button',
+                    tabIndex: 0,
+                    title: `${file.path}:${match.line}:${match.column}`,
+                    onClick: () => props.onOpenFile?.(file.path, match.line, match.column),
+                    onKeyDown: (event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      props.onOpenFile?.(file.path, match.line, match.column)
+                    },
+                  },
+                  h('span', { className: 'ide-search-line' }, String(match.line)),
+                  h('span', { className: 'ide-search-text' }, ...highlight(match)),
+                  h(
+                    'span',
+                    { className: 'ide-search-match-actions' },
+                    replaceOpen
+                      ? h(
+                          'span',
+                          {
+                            className: 'ide-search-row-action',
+                            title: t('search.replaceOne'),
+                            role: 'button',
+                            ...tipProps(t('search.replaceOne')),
+                            onClick: (event) => {
+                              event.stopPropagation()
+                              event.preventDefault()
+                              replaceOne(file.path, match)
+                            },
+                          },
+                          h(G.Icon, { name: 'replace', size: 12 }),
+                        )
+                      : null,
+                    h(
+                      'span',
+                      {
+                        className: 'ide-search-row-action',
+                        title: t('search.dismiss'),
+                        role: 'button',
+                        ...tipProps(t('search.dismiss')),
+                        onClick: (event) => {
+                          event.stopPropagation()
+                          event.preventDefault()
+                          dismiss(file.path, match)
+                        },
+                      },
+                      h(G.Icon, { name: 'close', size: 11 }),
+                    ),
+                  ),
+                ),
+              ),
+        )
+      }),
+    )
+  })()
+
+  return h(
+    'div',
+    { className: 'ide-search-panel', style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } },
+    h('div', { className: 'ide-panel-head' }, h('span', { className: 'ide-panel-head-title' }, t('activity.search'))),
+    h(
+      'div',
+      { className: 'ide-search-bar' },
+      h(
+        'div',
+        { className: 'ide-search-input-wrap' },
+        h(G.Icon, { name: 'search', size: 13 }),
+        h('input', {
+          ref: inputRef,
+          className: 'ide-search-input',
+          type: 'text',
+          value: query,
+          placeholder: t('search.placeholder'),
+          spellCheck: false,
+          onChange: (event) => setQuery(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === 'Enter') {
+              if (G.isImeEnter(event)) return
+              event.preventDefault()
+              void runSearch(query)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              setQuery('')
+              inputRef.current?.blur?.()
+            }
+          },
+        }),
+        query === ''
+          ? null
+          : h(G.IconButton, { title: t('search.clear'), onClick: () => { setQuery(''); focusInput() } }, h(G.Icon, { name: 'close', size: 11 })),
+        h(
+          'span',
+          { style: { display: 'inline-flex' }, ...tipProps(t('search.replaceToggle')) },
+          h(G.IconButton, { title: t('search.replaceToggle'), onClick: () => setReplaceOpen((value) => !value) }, h(G.Icon, { name: replaceOpen ? 'chevron-up' : 'chevron-down', size: 12 })),
+        ),
+      ),
+      h(
+        'div',
+        { className: 'ide-search-toggles' },
+        h('button', {
+          type: 'button',
+          className: 'ide-search-toggle',
+          'data-active': caseSensitive ? '' : undefined,
+          title: t('search.caseSensitive'),
+          onClick: () => setCaseSensitive((value) => !value),
+        }, 'Aa'),
+        h('button', {
+          type: 'button',
+          className: 'ide-search-toggle',
+          'data-active': wholeWord ? '' : undefined,
+          title: t('search.wholeWord'),
+          onClick: () => setWholeWord((value) => !value),
+        }, 'ab'),
+        h('button', {
+          type: 'button',
+          className: 'ide-search-toggle',
+          'data-active': regex ? '' : undefined,
+          title: t('search.regex'),
+          onClick: () => setRegex((value) => !value),
+        }, '.*'),
+      ),
+      replaceOpen
+        ? h(
+            React.Fragment,
+            null,
+            h(
+              'div',
+              { className: 'ide-search-input-wrap ide-search-replace-row' },
+              h(G.Icon, { name: 'pencil', size: 12 }),
+              h('input', {
+                className: 'ide-search-input',
+                type: 'text',
+                value: replacement,
+                placeholder: t('search.replacePlaceholder'),
+                spellCheck: false,
+                onChange: (event) => setReplacement(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  requestReplaceAll()
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'ide-search-toggle',
+                'data-active': preserveCase ? '' : undefined,
+                title: t('search.preserveCase'),
+                ...tipProps(t('search.preserveCase')),
+                onClick: () => setPreserveCase((value) => !value),
+              }, 'AB'),
+            ),
+            h(
+              'div',
+              { className: 'ide-search-actions' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ide-search-action',
+                  'data-primary': '',
+                  disabled: replacing || view === null || view.total === 0,
+                  onClick: requestReplaceAll,
+                },
+                replacing ? t('search.replacing') : t('search.replaceAll'),
+              ),
+            ),
+          )
+        : null,
+      h(
+        'label',
+        { className: 'ide-search-filter' },
+        h('span', { className: 'ide-search-filter-label' }, t('search.include')),
+        h('input', {
+          className: 'ide-search-filter-input',
+          type: 'text',
+          value: includeText,
+          placeholder: t('search.includePlaceholder'),
+          spellCheck: false,
+          onChange: (event) => setIncludeText(event.target.value),
+        }),
+      ),
+      h(
+        'label',
+        { className: 'ide-search-filter' },
+        h('span', { className: 'ide-search-filter-label' }, t('search.exclude')),
+        h('input', {
+          className: 'ide-search-filter-input',
+          type: 'text',
+          value: excludeText,
+          placeholder: t('search.excludePlaceholder'),
+          spellCheck: false,
+          onChange: (event) => setExcludeText(event.target.value),
+        }),
+      ),
+      h(
+        'div',
+        { className: 'ide-search-summarybar' },
+        h('span', { className: 'ide-search-summary', title: summary }, summary),
+        view !== null && view.total > 0
+          ? h('button', { type: 'button', className: 'ide-search-link', onClick: openFirst }, t('search.openInEditor'))
+          : null,
+      ),
+      confirming !== null
+        ? h(
+            'div',
+            { className: 'ide-search-confirm' },
+            h('div', null, t('search.confirmReplace', { count: confirming.count, files: confirming.files })),
+            h(
+              'div',
+              { className: 'ide-search-confirm-actions' },
+              h('button', { type: 'button', className: 'ide-search-action', onClick: () => setConfirming(null) }, t('search.confirmNo')),
+              h('button', { type: 'button', className: 'ide-search-action', 'data-primary': '', onClick: doReplaceAll }, t('search.confirmYes')),
+            ),
+          )
+        : null,
+      replaceError !== '' ? h('div', { className: 'ide-search-error' }, `${t('search.replaceError')}：${replaceError}`) : null,
+    ),
+    h('div', { className: 'ide-panel-body ide-scroll' }, body),
+    tip !== null ? h('div', { className: 'ide-tip', style: { left: `${tip.left}px`, top: `${tip.top}px` } }, tip.text) : null,
+  )
+}
+
+/* ── 源代码管理（Git） ─────────────────────────────────────────────────── */
+G.GitRepoDetail = function GitRepoDetail(props) {
+  const t = G.useT()
+  const root = props.root
+  const repo = props.repo !== null && props.repo !== undefined ? props.repo : null
+  const repoParam = repo !== null && typeof repo.path === 'string' && repo.path !== '' ? repo.path : undefined
+  const changeWithRepo = (change) => (repoParam !== undefined && change !== null && typeof change === 'object' ? { ...change, repo: repoParam, repoRel: repo.rel ?? '' } : change)
+  const [status, setStatus] = useState(null)
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const [message, setMessage] = useState('')
+  const [discardArmed, setDiscardArmed] = useState(false)
+  const [headMenu, setHeadMenu] = useState(null)
+  const [rowMenu, setRowMenu] = useState(null)
+  const [conflict, setConflict] = useState(null)
+
+  /* 回调放 ref：避免父级每次重渲染都换 refresh 身份，导致刷新 effect 无限重置 → 一直「加载中」 */
+  const onStatusRef = useRef(props.onStatus)
+  onStatusRef.current = props.onStatus
+  const rootRef = useRef(root)
+  rootRef.current = root
+
+  const refresh = useCallback(async () => {
+    const target = rootRef.current
+    if (!target) {
+      setStatus(null)
+      return
+    }
+    setError('')
+    try {
+      const value = await G.api('git.status', { root: target, repo: repoParam })
+      setStatus(value)
+      try {
+        onStatusRef.current?.(repoParam !== undefined ? { ...value, repo: repoParam } : value)
+      } catch {
+        /* 通知失败不影响面板 */
+      }
+    } catch (err) {
+      setError(G.errorText(err))
+      // 失败也不要停在「加载中」：给一个空状态让错误可见
+      setStatus((current) => current ?? { isGit: true, branch: '', ahead: 0, behind: 0, changes: [] })
+    }
+  }, [repoParam])
+
+  /* 手动刷新：先 fetch 远端，再读 status（否则 behind 可能是 0） */
+  const refreshRemote = useCallback(async () => {
+    const target = rootRef.current
+    if (target) {
+      try { await G.api('git.fetch', { root: target, repo: repoParam }) } catch { /* 离线等失败不打扰 */ }
+    }
+    await refresh()
+  }, [refresh])
+
+  /* 项目变化：清空并重新拉取 */
+  useEffect(() => {
+    setStatus(null)
+    setMessage('')
+    void refresh()
+  }, [root, repoParam, refresh])
+
+  /* 外部刷新令牌：保留当前内容，仅后台刷新 */
+  useEffect(() => {
+    if (props.refreshToken === undefined) return
+    void refresh()
+  }, [props.refreshToken, refresh])
+
+  const act = async (fn) => {
+    setPending(true)
+    setError('')
+    try {
+      await fn()
+      await refresh()
+      props.onChanged?.()
+    } catch (err) {
+      setError(G.errorText(err))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  /* 推送 / 拉取：点 ↑/↓ 直接执行 */
+  const push = () => void act(async () => {
+    await G.api('git.push', { root, repo: repoParam })
+  })
+  const pull = () => void act(async () => {
+    await G.api('git.pull', { root, repo: repoParam })
+  })
+
+  /* 推送 / 拉取（新建分支还没有上游时也能直接发布：Host 会自动 -u <remote> <branch>） */
+  const pushBranch = () => void act(async () => {
+    await G.api('git.push', { root, repo: repoParam })
+  })
+  const pullBranch = () => void act(async () => {
+    await G.api('git.pull', { root, repo: repoParam })
+  })
+
+  /* 一键撤销所有未暂存改动：第一次点击进入「再点确认」，3 秒后自动取消 */
+  const discardAll = () => {
+    if (discardArmed !== true) {
+      setDiscardArmed(true)
+      window.setTimeout(() => setDiscardArmed(false), 3000)
+      return
+    }
+    setDiscardArmed(false)
+    void act(async () => {
+      await G.api('git.discardAll', { root, repo: repoParam })
+    })
+  }
+
+  const commitRef = useRef(null)
+  const messageRef = useRef(null)
+  const commit = () => {
+    if (root === null || pending) return
+    const text = typeof message === 'string' ? message.trim() : ''
+    if (text === '') {
+      setError(t('git.commitNeedsMessage'))
+      try {
+        messageRef.current?.focus()
+      } catch {
+        /* ignore */
+      }
+      return
+    }
+    if (changes.length === 0) {
+      setError(t('git.noChanges'))
+      return
+    }
+    void act(async () => {
+      /* 有已暂存改动时只提交暂存内容；一个都没暂存时才自动全部暂存再提交（快捷模式） */
+      if (staged.length === 0) {
+        const toStage = changes.filter((item) => item.staged !== true).map((item) => item.path)
+        if (toStage.length > 0) await G.api('git.stage', { root, repo: repoParam, paths: toStage })
+      }
+      await G.api('git.commit', { root, repo: repoParam, message: text })
+      setMessage('')
+    })
+  }
+  commitRef.current = commit
+
+  /* 快捷键 ⌘⇧↵ 触发提交（App 通过总线转发；面板保持挂载，隐藏时也能用） */
+  useEffect(() => {
+    if (G.bus === undefined || G.bus === null || typeof G.bus.on !== 'function') return undefined
+    return G.bus.on('git:commit', () => {
+      commitRef.current?.()
+    })
+  }, [])
+
+  /* 点击其它位置关闭菜单 */
+  useEffect(() => {
+    if (headMenu === null && rowMenu === null) return undefined
+    const close = () => {
+      setHeadMenu(null)
+      setRowMenu(null)
+    }
+    window.addEventListener('mousedown', close)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [headMenu, rowMenu])
+
+  /** 菜单项公共动作：执行后关闭菜单。 */
+  const menuAction = (fn) => () => {
+    setHeadMenu(null)
+    setRowMenu(null)
+    fn()
+  }
+
+  /**
+   * 解决冲突：把带冲突标记的文件按选择合并，写盘后自动暂存。
+   * 用 expectedRevision 走「读改写」的冲突检测，期间被 AI 或外部改过就报错而不是整篇覆盖。
+   */
+  const resolveConflict = (choice) => {
+    const target = conflict
+    if (target === null || target === undefined) return
+    void act(async () => {
+      /* git 给出的路径相对仓库根；工作区根下有多个仓库时要先拼回工作区相对路径，
+         否则多仓场景会读错文件（或直接读不到） */
+      const repoPath = typeof target.repo === 'string' ? target.repo.replace(/\\/g, '/').replace(/\/+$/u, '') : ''
+      const basePath = typeof root === 'string' ? root.replace(/\\/g, '/').replace(/\/+$/u, '') : ''
+      const filePath = repoPath !== '' && basePath !== '' && repoPath !== basePath && repoPath.startsWith(`${basePath}/`)
+        ? `${repoPath.slice(basePath.length + 1)}/${target.path}`
+        : target.path
+      const read = await G.api('fs.read', { root, path: filePath })
+      if (read.binary === true || read.tooLarge === true || read.notUtf8 === true) {
+        throw new Error(t('git.conflictNone'))
+      }
+      const merged = G.resolveConflictText(read.content, choice)
+      if (merged === null) throw new Error(t('git.conflictNone'))
+      await G.api('fs.write', { root, path: filePath, content: merged, expectedRevision: read.revision })
+      await G.api('git.stage', { root, repo: repoParam, paths: [target.path] })
+      /* 落盘与暂存都成功才关弹层：中途失败时让用户看清是哪个文件、能重试 */
+      setConflict(null)
+      setMessage(t('git.conflictDone'))
+      window.setTimeout(() => setMessage(''), 3200)
+    })
+  }
+
+  const copyText = (text) => {
+    try {
+      void navigator.clipboard?.writeText(text)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const changes = status?.changes ?? []
+  const staged = changes.filter((item) => item.staged)
+  const unstaged = changes.filter((item) => !item.staged)
+
+  return h(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+    h(
+      'div',
+      { className: 'ide-panel-head' },
+      h('span', { className: 'ide-panel-head-title' }, repo !== null && repo.rel ? repo.rel : t('activity.git')),
+      changes.length > 0 ? h('span', { className: 'ide-badge' }, String(changes.length)) : null,
+      unstaged.length > 0
+        ? h(G.IconButton, {
+            title: t('git.stageAll'),
+            disabled: pending,
+            onClick: () => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: unstaged.map((item) => item.path) }) }),
+          }, h(G.Icon, { name: 'plus', size: 13 }))
+        : null,
+      staged.length > 0
+        ? h(G.IconButton, {
+            title: t('git.unstageAll'),
+            disabled: pending,
+            onClick: () => void act(async () => { await G.api('git.unstage', { root, repo: repoParam, paths: staged.map((item) => item.path) }) }),
+          }, h(G.Icon, { name: 'minus', size: 13 }))
+        : null,
+      unstaged.length > 0
+        ? h(G.IconButton, {
+            title: discardArmed === true ? t('git.discardConfirm') : t('git.discardAll'),
+            disabled: pending,
+            onClick: discardAll,
+            style: { color: 'var(--dsw-alias-state-error-primary, #f85149)' },
+          }, h(G.Icon, { name: 'trash', size: 13 }))
+        : null,
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'ide-git-sync',
+          'data-active': (status?.ahead ?? 0) > 0 || status?.hasUpstream !== true ? '' : undefined,
+          disabled: pending,
+          title: status?.hasUpstream !== true
+            ? t('git.pushNoUpstream')
+            : `${t('git.push')} · ${t('git.aheadCount')} ${status?.ahead ?? 0} · ${t('git.behindCount')} ${status?.behind ?? 0}`,
+          onClick: pushBranch,
+        },
+        h(G.Icon, { name: 'arrow-up', size: 13 }),
+        h('span', { className: 'ide-git-sync-count' }, status?.hasUpstream === true ? String(status?.ahead ?? 0) : '↑'),
+      ),
+      status?.hasUpstream === true
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'ide-git-sync',
+              'data-active': (status?.behind ?? 0) > 0 ? '' : undefined,
+              disabled: pending,
+              title: `${t('git.pull')} · ${t('git.behindCount')} ${status?.behind ?? 0}`,
+              onClick: pullBranch,
+            },
+            h(G.Icon, { name: 'arrow-down', size: 13 }),
+            h('span', { className: 'ide-git-sync-count' }, String(status?.behind ?? 0)),
+          )
+        : null,
+      h(G.IconButton, { title: t('graph.open'), onClick: () => props.onOpenGraph?.(repo) }, h(G.Icon, { name: 'graph', size: 13 })),
+      h(G.IconButton, { title: t('git.refresh'), disabled: pending, onClick: () => void refreshRemote() }, h(G.Icon, { name: 'refresh', size: 13 })),
+      h(G.IconButton, {
+        title: t('git.more'),
+        onClick: (event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          setRowMenu(null)
+          setHeadMenu({ x: rect.right - 200, y: rect.bottom + 4 })
+        },
+      }, h('span', { style: { fontSize: 14, lineHeight: 1 } }, '⋯')),
+    ),
+    h(
+      'div',
+      { className: 'ide-panel-body ide-scroll', style: { display: 'flex', flexDirection: 'column' } },
+      error !== '' ? h('div', { className: 'ide-error-banner' }, G.Icon ? h(G.Icon, { name: 'warn', size: 13 }) : null, error) : null,
+      !root
+        ? h(G.Empty, { icon: 'git', title: t('explorer.openProjectFirst') })
+        : status === null
+          ? h(G.Empty, { title: t('common.loading') })
+          : status.isGit === false
+            ? h(G.Empty, { icon: 'git', title: t('git.noRepo'), hint: t('git.noRepoHint') })
+            : h(
+                'div',
+                { style: { padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 } },
+                h(
+                  'div',
+                  {
+                    className: 'ide-row',
+                    style: { color: 'var(--ide-text-dim)', fontSize: 11.5, cursor: 'pointer' },
+                    title: t('git.branchSwitchHint'),
+                    onClick: (event) => props.onOpenBranches?.(event, repo),
+                  },
+                  h(G.Icon, { name: 'branch', size: 13 }),
+                  h('span', { style: { color: 'var(--ide-text)', fontWeight: 600 } }, status.branch || '—'),
+                  status.ahead > 0
+                    ? h('button', {
+                        type: 'button',
+                        className: 'ide-sync',
+                        title: t('git.pushHint'),
+                        disabled: pending,
+                        onClick: (event) => { event.stopPropagation(); push() },
+                      }, `↑${status.ahead}`)
+                    : null,
+                  status.behind > 0
+                    ? h('button', {
+                        type: 'button',
+                        className: 'ide-sync',
+                        title: t('git.pullHint'),
+                        disabled: pending,
+                        onClick: (event) => { event.stopPropagation(); pull() },
+                      }, `↓${status.behind}`)
+                    : null,
+                ),
+                status?.hasUpstream !== true && status?.branch
+                  ? h('div', { className: 'ide-hint', style: { marginTop: 2 } }, t('git.noUpstreamHint'))
+                  : null,
+                changes.length === 0
+                  ? h(G.Empty, { icon: 'check', title: t('git.noChanges'), hint: '' })
+                  : null,
+                changes.length > 0
+                  ? h(
+                      'textarea',
+                      {
+                        ref: messageRef,
+                        className: 'ide-textarea',
+                        placeholder: t('git.commitPlaceholder'),
+                        value: message,
+                        rows: 2,
+                        onChange: (event) => setMessage(event.target.value),
+                        onKeyDown: (event) => {
+                          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                            event.preventDefault()
+                            commit()
+                          }
+                        },
+                      },
+                    )
+                  : null,
+                changes.length > 0 && (staged.length === 0 || unstaged.length > 0)
+                  ? h('div', { className: 'ide-hint' }, staged.length === 0 ? t('git.autoStageHint') : t('git.commitStagedOnlyHint'))
+                  : null,
+                changes.length > 0
+                  ? h(
+                      'div',
+                      { className: 'ide-row', style: { justifyContent: 'flex-end', alignItems: 'center', gap: 8 } },
+                      staged.length > 0 ? h('span', { className: 'ide-hint' }, `${t('git.staged')} (${staged.length})`) : null,
+                      h(G.Button, { disabled: pending || changes.length === 0, primary: true, onClick: commit }, pending ? h(G.Spinner) : null, t('git.commit')),
+                    )
+                  : null,
+                staged.length > 0 ? h('div', { className: 'ide-hint' }, `${t('git.staged')} (${staged.length})`) : null,
+                ...staged.map((change) =>
+                  h(G.GitChangeRow, {
+                    key: `s:${change.path}`,
+                    change,
+                    pending,
+                    staged: true,
+                    onResolve: change.conflict === true ? () => setConflict(changeWithRepo(change)) : undefined,
+                    onOpen: () => props.onOpenDiff?.(changeWithRepo(change)),
+                    onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange }),
+                    onAction: () => void act(async () => G.api('git.unstage', { root, repo: repoParam, paths: [change.path] })),
+                    actionLabel: t('git.unstage'),
+                    actionIcon: 'minus',
+                  }),
+                ),
+                unstaged.length > 0 ? h('div', { className: 'ide-hint' }, `${t('git.unstaged')} (${unstaged.length})`) : null,
+                ...unstaged.map((change) =>
+                  h(G.GitChangeRow, {
+                    key: `u:${change.path}`,
+                    change,
+                    pending,
+                    onResolve: change.conflict === true ? () => setConflict(changeWithRepo(change)) : undefined,
+                    onOpen: () => props.onOpenDiff?.(changeWithRepo(change)),
+                    onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange }),
+                    onRevert: () => {
+                      if (change.untracked === true
+                        && window.confirm(t('git.deleteUntrackedConfirm').replace('{path}', change.path)) !== true) return
+                      void act(async () => G.api('git.discard', { root, repo: repoParam, paths: [change.path] }))
+                    },
+                    revertLabel: change.untracked === true ? t('git.deleteUntrackedFile') : t('git.discardFile'),
+                    onAction: () => void act(async () => G.api('git.stage', { root, repo: repoParam, paths: [change.path] })),
+                    actionLabel: t('git.stage'),
+                    actionIcon: 'plus',
+                  }),
+                ),
+              ),
+    ),
+    conflict === null || conflict === undefined
+      ? null
+      : G.portal(h(
+          'div',
+          {
+            className: 'ide-branch-dialog-backdrop',
+            onMouseDown: (event) => {
+              if (event.target === event.currentTarget) setConflict(null)
+            },
+          },
+          h(
+            'div',
+            { className: 'ide-branch-dialog', style: { width: 'min(560px, 92vw)' }, onMouseDown: (event) => event.stopPropagation() },
+            h(
+              'div',
+              { className: 'ide-branch-dialog-head' },
+              h(G.Icon, { name: 'branch', size: 14 }),
+              h('span', { className: 'ide-panel-head-title' }, t('git.conflictTitle').replace('{path}', conflict.path)),
+            ),
+            h('div', { className: 'ide-hint', style: { padding: '4px 14px 10px' } }, t('git.conflictHint')),
+            h(
+              'div',
+              { className: 'ide-row', style: { gap: 8, padding: '0 14px 14px', justifyContent: 'flex-end', flexWrap: 'wrap' } },
+              h(G.Button, { disabled: pending, onClick: () => resolveConflict('ours') }, t('git.conflictUseOurs')),
+              h(G.Button, { disabled: pending, onClick: () => resolveConflict('theirs') }, t('git.conflictUseTheirs')),
+              h(G.Button, { disabled: pending, primary: true, onClick: () => resolveConflict('both') }, t('git.conflictUseBoth')),
+            ),
+          ),
+        )),
+    headMenu === null
+      ? null
+      : G.portal(h(
+          'div',
+          {
+            className: 'ide-menu',
+            style: { left: headMenu.x, top: headMenu.y, position: 'fixed', minWidth: 210 },
+            onMouseDown: (event) => event.stopPropagation(),
+          },
+          unstaged.length > 0
+            ? h(G.MenuItem, {
+                icon: 'plus',
+                label: t('git.stageAll'),
+                onClick: menuAction(() => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: unstaged.map((item) => item.path) }) })),
+              })
+            : null,
+          staged.length > 0
+            ? h(G.MenuItem, {
+                icon: 'minus',
+                label: t('git.unstageAll'),
+                onClick: menuAction(() => void act(async () => { await G.api('git.unstage', { root, repo: repoParam, paths: staged.map((item) => item.path) }) })),
+              })
+            : null,
+          unstaged.length > 0
+            ? h(G.MenuItem, {
+                icon: 'undo',
+                label: t('git.discardAll'),
+                danger: true,
+                onClick: menuAction(() => {
+                  if (window.confirm(t('git.discardAllConfirm')) !== true) return
+                  void act(async () => { await G.api('git.discardAll', { root, repo: repoParam }) })
+                }),
+              })
+            : null,
+          h(G.MenuItem, {
+            icon: 'arrow-left',
+            label: t('git.undoLastCommit'),
+            onClick: menuAction(() => void act(async () => { await G.api('git.undoLastCommit', { root, repo: repoParam }) })),
+          }),
+          h(G.MenuItem, {
+            icon: 'graph',
+            label: t('graph.open'),
+            onClick: menuAction(() => props.onOpenGraph?.(repo)),
+          }),
+        )),
+    rowMenu === null
+      ? null
+      : G.portal(h(
+          'div',
+          {
+            className: 'ide-menu',
+            style: { left: rowMenu.x, top: rowMenu.y, position: 'fixed', minWidth: 190 },
+            onMouseDown: (event) => event.stopPropagation(),
+          },
+          h(G.MenuItem, { icon: 'code', label: t('git.viewDiff'), onClick: menuAction(() => props.onOpenDiff?.(changeWithRepo(rowMenu.change))) }),
+          rowMenu.change.staged === true
+            ? h(G.MenuItem, {
+                icon: 'minus',
+                label: t('git.unstage'),
+                onClick: menuAction(() => void act(async () => { await G.api('git.unstage', { root, repo: repoParam, paths: [rowMenu.change.path] }) })),
+              })
+            : h(G.MenuItem, {
+                icon: 'plus',
+                label: t('git.stage'),
+                onClick: menuAction(() => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: [rowMenu.change.path] }) })),
+              }),
+          rowMenu.change.staged !== true
+            ? h(G.MenuItem, {
+                icon: 'undo',
+                label: rowMenu.change.untracked === true ? t('git.deleteUntrackedFile') : t('git.discardFile'),
+                danger: true,
+                onClick: menuAction(() => {
+                  const change = rowMenu.change
+                  if (change.untracked === true
+                    && window.confirm(t('git.deleteUntrackedConfirm').replace('{path}', change.path)) !== true) return
+                  void act(async () => { await G.api('git.discard', { root, repo: repoParam, paths: [change.path] }) })
+                }),
+              })
+            : null,
+          h(G.MenuItem, { icon: 'files', label: t('git.copyPath'), onClick: menuAction(() => copyText(rowMenu.change.path)) }),
+        )),
+  )
+}
+
+/* ── 源代码管理：工作区内所有 Git 仓库列表（根仓库 + 子目录仓库），逐仓库操作 ── */
+G.GitPanel = function GitPanel(props) {
+  const t = G.useT()
+  const workspaceRoot = props.root
+  const [repos, setRepos] = useState(null)
+  const [activePath, setActivePath] = useState(null)
+  const [summaries, setSummaries] = useState({})
+  const [repoError, setRepoError] = useState('')
+  const [reloadToken, setReloadToken] = useState(0)
+  const [summaryTick, setSummaryTick] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    setRepos(null)
+    if (!workspaceRoot) {
+      setRepos([])
+      return () => { cancelled = true }
+    }
+    void G.api('git.repos', { root: workspaceRoot })
+      .then((value) => {
+        if (cancelled) return
+        const list = Array.isArray(value?.repos) ? value.repos : []
+        setRepos(list)
+        setActivePath((current) => (list.some((item) => item.path === current) ? current : (list[0]?.path ?? null)))
+      })
+      .catch((error) => {
+        if (cancelled) return
+        /* 只有「未知的接口方法」才说明是旧 Host：其余（未授权/项目未打开/宿主报错）
+           要显示出来，不能悄悄退化成单仓库模式让人以为工作区只有一个仓库 */
+        if (!String(error?.message ?? '').includes('未知的接口方法')) {
+          setRepoError(G.errorText(error))
+          setRepos([])
+          return
+        }
+        setRepoError('')
+        const fallback = [{ path: workspaceRoot, rel: '', name: G.basename(workspaceRoot), isRoot: true }]
+        setRepos(fallback)
+        setActivePath(workspaceRoot)
+      })
+    return () => { cancelled = true }
+  }, [workspaceRoot, props.refreshToken, reloadToken])
+
+  useEffect(() => {
+    if (!workspaceRoot || repos === null || repos.length === 0) return undefined
+    let cancelled = false
+    void Promise.all(repos.map(async (repo) => {
+      try {
+        const status = await G.api('git.status', { root: workspaceRoot, repo: repo.path })
+        return [repo.path, status]
+      } catch (error) {
+        /* 失败不能记成 null 后显示 0 处改动：保留上一次的摘要，并提示原因 */
+        setRepoError(G.errorText(error))
+        return null
+      }
+    })).then((entries) => {
+      if (cancelled) return
+      setSummaries((current) => ({ ...current, ...Object.fromEntries(entries.filter((entry) => entry !== null)) }))
+    })
+    return () => { cancelled = true }
+  }, [workspaceRoot, repos, props.refreshToken, summaryTick])
+
+  /* 子目录仓库的变化不会被工作区根目录的轮询发现，面板打开时每 5s 刷新一次各仓库摘要 */
+  useEffect(() => {
+    if (!workspaceRoot) return undefined
+    const timer = window.setInterval(() => setSummaryTick((tick) => tick + 1), 5000)
+    return () => window.clearInterval(timer)
+  }, [workspaceRoot])
+
+  const handleStatus = (value) => {
+    const repoPath = typeof value?.repo === 'string' ? value.repo : null
+    if (repoPath !== null) setSummaries((current) => ({ ...current, [repoPath]: value }))
+    let forwarded = value
+    if (repoPath !== null && Array.isArray(value?.changes)) {
+      const repo = repos?.find((item) => item.path === repoPath)
+      if (repo !== undefined && repo.rel !== '') {
+        forwarded = { ...value, changes: value.changes.map((change) => ({ ...change, path: `${repo.rel}/${change.path}` })) }
+      }
+    }
+    props.onStatus?.(forwarded)
+  }
+
+  const activeRepo = repos !== null && activePath !== null
+    ? repos.find((item) => item.path === activePath) ?? null
+    : null
+  const showList = repos !== null && repos.length > 1
+  const repoErrorBanner = repoError === ''
+    ? null
+    : h(
+        'div',
+        { className: 'ide-error-banner', style: { margin: '6px 8px' } },
+        h(G.Icon, { name: 'warn', size: 12 }),
+        h('span', { style: { flex: '1 1 auto' } }, repoError),
+        h(G.IconButton, { title: t('common.close'), onClick: () => setRepoError('') }, h(G.Icon, { name: 'close', size: 11 })),
+      )
+  const detailProps = {
+    root: workspaceRoot,
+    refreshToken: props.refreshToken,
+    onStatus: handleStatus,
+    onOpenFile: props.onOpenFile,
+    onOpenDiff: props.onOpenDiff,
+    onOpenBranches: props.onOpenBranches,
+    onOpenGraph: props.onOpenGraph,
+    onChanged: props.onChanged,
+  }
+
+  return h(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+    repoErrorBanner,
+    showList
+      ? h(
+          'div',
+          { className: 'ide-git-repos' },
+          h(
+            'div',
+            { className: 'ide-git-repos-head' },
+            h('span', null, `${t('git.repos')} (${repos.length})`),
+            h(G.IconButton, {
+              title: t('git.refresh'),
+              onClick: () => setReloadToken((token) => token + 1),
+            }, h(G.Icon, { name: 'refresh', size: 12 })),
+          ),
+          h(
+            'div',
+            { className: 'ide-git-repos-list ide-scroll' },
+            ...repos.map((repo) => {
+              const summary = summaries[repo.path]
+              const changeCount = Array.isArray(summary?.changes) ? summary.changes.length : 0
+              const ahead = Number(summary?.ahead ?? 0)
+              const behind = Number(summary?.behind ?? 0)
+              return h(
+                'button',
+                {
+                  key: repo.path,
+                  type: 'button',
+                  className: 'ide-git-repo-row',
+                  'data-active': repo.path === activePath ? '' : undefined,
+                  title: repo.path,
+                  onClick: () => setActivePath(repo.path),
+                },
+                h(G.Icon, { name: 'git', size: 13 }),
+                h(
+                  'span',
+                  { className: 'ide-git-repo-meta' },
+                  h('span', { className: 'ide-git-repo-name' }, repo.rel === '' ? t('git.workspaceRoot') : repo.rel),
+                  h('span', { className: 'ide-git-repo-branch' }, summary?.branch || '—'),
+                ),
+                changeCount > 0 ? h('span', { className: 'ide-badge' }, String(changeCount)) : null,
+                ahead > 0 ? h('span', { className: 'ide-git-repo-sync' }, `↑${ahead}`) : null,
+                behind > 0 ? h('span', { className: 'ide-git-repo-sync' }, `↓${behind}`) : null,
+              )
+            }),
+          ),
+        )
+      : null,
+    h(
+      'div',
+      { style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } },
+      repos === null
+        ? h('div', { className: 'ide-panel-body' }, h(G.Empty, { title: t('common.loading') }))
+        : h(G.GitRepoDetail, {
+            key: activeRepo !== null ? activeRepo.path : 'root',
+            ...detailProps,
+            repo: activeRepo,
+          }),
+    ),
+  )
+}
+
+G.GitChangeRow = function GitChangeRow(props) {
+  const t = G.useT()
+  const change = props.change
+  /* 未跟踪文件在 git porcelain 里是 ??，面板里显示成更直观的 U（Untracked）；
+     冲突单独显示 C（Conflict），比 M/A/D 更能说明「这里需要人处理」 */
+  const displayStatus = change.conflict === true
+    ? 'C'
+    : change.untracked === true || change.status === '??'
+      ? 'U'
+      : change.status
+  return h(
+    'div',
+    {
+      className: 'ide-git-change',
+      title: `${change.path}（点击查看改动对比）`,
+      onClick: () => props.onOpen?.(),
+      onContextMenu: (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        props.onContextMenu?.(event, change)
+      },
+      style: { cursor: 'pointer' },
+    },
+    h('span', { className: 'ide-git-status', 'data-kind': displayStatus }, displayStatus),
+    h('span', { className: 'ide-git-path', style: { flex: '1 1 auto' } }, change.path),
+    typeof props.onResolve === 'function'
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'ide-iconbtn',
+            title: `${t('git.resolveConflict')}${change.path === undefined ? '' : `: ${change.path}`}`,
+            disabled: props.pending,
+            onClick: (event) => {
+              event.stopPropagation()
+              props.onResolve?.()
+            },
+          },
+          h(G.Icon, { name: 'branch', size: 13 }),
+        )
+      : null,
+    props.staged !== true && typeof props.onRevert === 'function'
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'ide-iconbtn',
+            title: props.revertLabel ?? '还原该文件的改动',
+            disabled: props.pending,
+            onClick: (event) => {
+              event.stopPropagation()
+              props.onRevert?.()
+            },
+          },
+          h(G.Icon, { name: 'undo', size: 13 }),
+        )
+      : null,
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'ide-iconbtn',
+        title: props.actionLabel,
+        disabled: props.pending,
+        onClick: (event) => {
+          event.stopPropagation()
+          props.onAction?.()
+        },
+      },
+      h(G.Icon, { name: props.actionIcon, size: 13 }),
+    ),
+  )
+}
+
+/* ── SSH 主机 ──────────────────────────────────────────────────────────── */
+G.SshPanel = function SshPanel(props) {
+  const t = G.useT()
+  const [state, setState] = useState({ status: 'loading', hosts: [], error: '', configPath: '' })
+
+  const refresh = useCallback(async () => {
+    setState((current) => ({ ...current, status: 'loading', error: '' }))
+    try {
+      const value = await G.api('ssh.hosts', {})
+      setState({ status: 'ready', hosts: value.hosts ?? [], error: '', configPath: value.configPath ?? '' })
+    } catch (error) {
+      setState({ status: 'error', hosts: [], error: G.errorText(error), configPath: '' })
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh, props.refreshToken])
+
+  return h(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+    h(
+      'div',
+      { className: 'ide-panel-head' },
+      h('span', { className: 'ide-panel-head-title' }, t('ssh.hosts')),
+      h(G.IconButton, { title: t('ssh.refresh'), onClick: () => void refresh() }, h(G.Icon, { name: 'refresh', size: 13 })),
+    ),
+    h(
+      'div',
+      { className: 'ide-panel-body ide-scroll' },
+      state.error !== '' ? h('div', { className: 'ide-error-banner' }, state.error) : null,
+      state.status === 'loading'
+        ? h(G.Empty, { title: t('common.loading') })
+        : state.hosts.length === 0
+          ? h(G.Empty, { icon: 'server', title: t('ssh.noHosts'), hint: t('ssh.configHint') })
+          : h(
+              'div',
+              { style: { padding: '6px 6px', display: 'flex', flexDirection: 'column', gap: 1 } },
+              ...state.hosts.map((host) =>
+                h(
+                  'div',
+                  { key: host.alias, className: 'ide-ssh-host', title: t('ssh.connectHint'), onClick: () => props.onConnect?.(host.alias) },
+                  h(G.Icon, { name: 'server', size: 14 }),
+                  h('span', { className: 'ide-ssh-alias' }, host.alias),
+                  h('span', { className: 'ide-ssh-hostname' }, [host.user ? `${host.user}@` : '', host.host !== host.alias ? host.host : '', host.port ? `:${host.port}` : ''].join('')),
+                  h(G.Icon, { name: 'arrow-right', size: 13 }),
+                ),
+              ),
+            ),
+      state.configPath ? h('div', { className: 'ide-hint', style: { padding: '8px 10px' } }, state.configPath) : null,
+    ),
+  )
+}
+
+/* ── 问题面板 ──────────────────────────────────────────────────────────── */
+/* 数据源是编辑器侧 publishProblems 写入的 G.problemsStore（按 path 分组，
+   带 items 明细）。面板只读，不自己跑诊断——诊断流水在 20-editor.js。 */
+G.ProblemsPanel = function ProblemsPanel(props) {
+  const t = G.useT()
+  const problems = G.useProblems()
+  const onOpenFile = props?.onOpenFile
+
+  const groups = useMemo(() => {
+    const list = []
+    for (const [path, entry] of Object.entries(problems ?? {})) {
+      if (entry === null || entry === undefined) continue
+      const items = Array.isArray(entry.items) ? entry.items : []
+      if (items.length === 0 && (entry.errors ?? 0) + (entry.warnings ?? 0) === 0) continue
+      list.push({
+        path,
+        errors: Math.max(0, Number(entry.errors) || 0),
+        warnings: Math.max(0, Number(entry.warnings) || 0),
+        items: items.slice().sort((a, b) => (a.line - b.line) || (a.column - b.column)),
+      })
+    }
+    /* 先按错误数、再按路径排序：有错的文件永远在最上面 */
+    list.sort((a, b) => (b.errors - a.errors) || (b.warnings - a.warnings) || a.path.localeCompare(b.path))
+    return list
+  }, [problems])
+
+  const totals = useMemo(() => {
+    let errors = 0
+    let warnings = 0
+    for (const group of groups) {
+      errors += group.errors
+      warnings += group.warnings
+    }
+    return { errors, warnings }
+  }, [groups])
+
+  const openAt = (path, item) => {
+    try {
+      onOpenFile?.(path, Number(item?.line) || 1, Number(item?.column) || 1)
+    } catch {
+      /* 面板跳转失败不该炸整个左栏 */
+    }
+  }
+
+  return h(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+    h(
+      'div',
+      { className: 'ide-panel-head' },
+      h('span', { className: 'ide-panel-head-title' }, t('problems.title')),
+      totals.errors > 0 ? h('span', { className: 'ide-problems-count', style: { color: '#e5534b' } }, String(totals.errors)) : null,
+      totals.warnings > 0 ? h('span', { className: 'ide-problems-count', style: { color: '#d29922' } }, String(totals.warnings)) : null,
+      props?.onFixAll !== undefined
+        ? h(G.IconButton, { title: t('problems.fix'), onClick: () => props.onFixAll() }, h(G.Icon, { name: 'sparkles', size: 13 }))
+        : null,
+    ),
+    h(
+      'div',
+      { className: 'ide-panel-body ide-scroll', style: { flex: '1 1 auto', minHeight: 0, overflow: 'auto' } },
+      groups.length === 0
+        ? h(G.Empty, { icon: 'check', title: t('problems.empty'), hint: t('problems.emptyHint') })
+        : groups.map((group) =>
+            h(
+              'div',
+              { key: group.path, className: 'ide-problems-file' },
+              h(
+                'div',
+                { className: 'ide-problems-file-head', title: group.path },
+                h(G.Icon, { name: 'file', size: 12 }),
+                h('span', { className: 'ide-problems-file-name' }, G.basename(group.path)),
+                h('span', { className: 'ide-problems-file-dir' }, G.dirname(group.path)),
+              ),
+              group.items.map((item, index) =>
+                h(
+                  'div',
+                  {
+                    key: `${group.path}:${item.line}:${item.column}:${index}`,
+                    className: 'ide-problems-item',
+                    role: 'button',
+                    tabIndex: 0,
+                    title: `${group.path}:${item.line}:${item.column}`,
+                    onClick: () => openAt(group.path, item),
+                    onKeyDown: (event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      openAt(group.path, item)
+                    },
+                  },
+                  h(G.Icon, { name: item.severity === 1 ? 'warn' : (item.severity === 0 ? 'warn' : 'info'), size: 12 }),
+                  h('span', { className: 'ide-problems-line' }, String(item.line)),
+                  h('span', { className: 'ide-problems-message' }, String(item.message ?? '')),
+                ),
+              ),
+            ),
+          ),
+    ),
+  )
+}

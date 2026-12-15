@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "title": {
+    "en": "IDE Code",
+    "zh": "IDE 编程"
+  },
+  "description": {
+    "en": "dsh-ide-code plugin index.",
+    "zh": "dsh-ide-code 插件索引。"
+  },
+  "metadata": {
+    "categories": {
+      "dev": {
+        "title": {
+          "en": "Development & Runtime",
+          "zh": "开发与运行时"
+        }
+      }
+    },
+    "labels": {},
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "dsh-ide-code",
+      "title": {
+        "en": "IDE Code",
+        "zh": "IDE 编程"
+      },
+      "description": {
+        "en": "Turn the DSH main panel into a Monaco workbench with file tree, Git, SSH and a real terminal; the official conversation stays docked on the right.",
+        "zh": "把 DSH 主面板变成 Monaco 工作台：左侧文件树、Git、SSH 与真实终端，右侧保留官方会话。"
+      },
+      "author": "learnerssl",
+      "icon": "docs/icon-180.png",
+      "homepage": "https://github.com/learnerssl/dsh-ide-code",
+      "repository": {
+        "url": "https://github.com/learnerssl/dsh-ide-code"
+      },
+      "metadata": {
+        "category": "dev",
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "ide",
+          "monaco",
+          "terminal",
+          "git"
+        ],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "1.9.9",
+          "publishTimestamp": 1797315357,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1"
+          }
+        }
+      ]
+    }
+  ],
+  "version": "1.9.9"
+}

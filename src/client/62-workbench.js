@@ -1,0 +1,327 @@
+/**
+ * 62-workbench：通用弹出选择器（⌘P 快速打开 / ⌘⇧P 命令面板 / 任务运行器共用），
+ * 以及冲突文本合并、任务清单解析这类「无 UI 的纯函数」。
+ *
+ * 三层选择器只差数据来源与选中后的动作，所以 UI 与键盘行为共用一份；
+ * 数据加载留给 App（它知道项目根与权限），这里只负责过滤与呈现。
+ */
+
+/**
+ * 模糊打分：query 的字符必须在 text 里按顺序出现（子序列匹配），
+ * 连续命中、词首命中加分，跳过字符扣分。返回 0 表示不匹配。
+ *
+ * 不做 fzf 那套排名算法——文件路径的匹配信号已经够用，复杂度不值得。
+ */
+G.fuzzyScore = function fuzzyScore(query, text) {
+  const needle = String(query ?? '').toLowerCase()
+  const haystack = String(text ?? '').toLowerCase()
+  if (needle === '') return 1
+  if (haystack === '') return 0
+  let score = 0
+  let from = 0
+  let lastMatch = -2
+  for (const character of needle) {
+    const found = haystack.indexOf(character, from)
+    if (found === -1) return 0
+    score += 1
+    if (found === lastMatch + 1) score += 4
+    const previous = found === 0 ? '' : haystack[found - 1]
+    if (found === 0 || previous === '/' || previous === '.' || previous === '-' || previous === '_') score += 6
+    score -= Math.min(found - from, 4)
+    lastMatch = found
+    from = found + 1
+  }
+  return Math.max(1, score)
+}
+
+/** 按模式过滤候选项：fuzzy 看 label 与 detail，text 只做包含匹配。 */
+G.pickerFilter = function pickerFilter(items, query, mode) {
+  const list = Array.isArray(items) ? items : []
+  const needle = String(query ?? '').trim().toLowerCase()
+  if (needle === '') return list.slice(0, 300)
+  const scored = []
+  for (const item of list) {
+    if (item === null || item === undefined) continue
+    const label = String(item.label ?? '')
+    const detail = String(item.detail ?? '')
+    let score = 0
+    if (mode === 'fuzzy') {
+      score = Math.max(G.fuzzyScore(needle, label), G.fuzzyScore(needle, detail) * 0.9)
+      /* 输入带路径片段（src/main.js、views/home）时，整条相对路径比 basename 更可信 */
+      const full = String(item.id ?? '').toLowerCase()
+      if (full !== '' && needle.includes('/')) {
+        if (full.includes(needle)) score = Math.max(score, 40 + (full.startsWith(needle) ? 10 : 0))
+        else {
+          let cursor = 0
+          let ordered = true
+          for (const part of needle.split('/').filter((piece) => piece !== '')) {
+            const at = full.indexOf(part, cursor)
+            if (at < 0) {
+              ordered = false
+              break
+            }
+            cursor = at + part.length
+          }
+          if (ordered) score = Math.max(score, 25)
+        }
+      }
+    } else if (label.toLowerCase().includes(needle)) {
+      score = 10
+    } else if (detail.toLowerCase().includes(needle)) {
+      score = 5
+    }
+    if (score > 0) scored.push({ item, score })
+  }
+  scored.sort((left, right) => right.score - left.score)
+  return scored.slice(0, 300).map((entry) => entry.item)
+}
+
+/**
+ * 合并一段带冲突标记的文本。
+ * choice: 'ours' | 'theirs' | 'both'（both = 先我的后对方的）。
+ * 没有冲突标记时返回 null（调用方据此提示「没有冲突」）；
+ * 标记不完整（例如文件被截断）也返回 null，绝不写回半截内容。
+ */
+G.resolveConflictText = function resolveConflictText(text, choice) {
+  const source = String(text ?? '')
+  if (!/^<{7}( |$)/mu.test(source)) return null
+  const out = []
+  let ours = []
+  let theirs = []
+  let mode = 'text'
+  for (const line of source.split('\n')) {
+    if (/^<{7}( |$)/u.test(line)) {
+      mode = 'ours'
+      ours = []
+      theirs = []
+      continue
+    }
+    if (mode !== 'text' && /^\|{7}( |$)/u.test(line)) {
+      mode = 'base'
+      continue
+    }
+    /* 分隔线与 `<<<<<<<`/`=======` 配对：diff3 里 `|||||||` 之后也有 `=======`，
+       所以从 ours 或 base 任一状态都要切到 theirs（只认 ours 会把对方的整段丢掉） */
+    if ((mode === 'ours' || mode === 'base') && /^={7}\s*$/u.test(line)) {
+      mode = 'theirs'
+      continue
+    }
+    /* diff3 的基线段只用来展示，合并时一律丢弃 */
+    if (mode !== 'text' && /^>{7}( |$)/u.test(line)) {
+      if (choice === 'theirs') out.push(...theirs)
+      else if (choice === 'ours') out.push(...ours)
+      else out.push(...ours, ...theirs)
+      mode = 'text'
+      continue
+    }
+    if (mode === 'ours') ours.push(line)
+    else if (mode === 'theirs') theirs.push(line)
+    else if (mode !== 'base') out.push(line)
+  }
+  if (mode !== 'text') return null
+  return out.join('\n')
+}
+
+/**
+ * 从 package.json / composer.json 的文本里收集可运行脚本。
+ * 只列已有脚本、不猜命令：npm 走 `npm run x`（pnpm / yarn 项目同样可跑），
+ * composer 走 `composer run-script x`（script 为数组时也由 composer 自己展开）。
+ */
+G.taskItemsFromManifests = function taskItemsFromManifests(packageText, composerText) {
+  const items = []
+  const pushScripts = (scripts, prefix) => {
+    if (scripts === null || typeof scripts !== 'object' || Array.isArray(scripts)) return
+    for (const name of Object.keys(scripts).sort()) {
+      const value = scripts[name]
+      const runnable = typeof value === 'string' || Array.isArray(value)
+      if (!runnable) continue
+      items.push({ id: `${prefix} ${name}`, label: `${prefix === 'npm run' ? 'npm' : 'composer'} · ${name}`, detail: Array.isArray(value) ? value.join(' && ') : String(value) })
+    }
+  }
+  try {
+    const pkg = String(packageText ?? '').trim() === '' ? null : JSON.parse(packageText)
+    if (pkg !== null && typeof pkg === 'object') pushScripts(pkg.scripts, 'npm run')
+  } catch {
+    /* 包描述文件损坏时跳过，不影响 composer 那一半 */
+  }
+  try {
+    const composer = String(composerText ?? '').trim() === '' ? null : JSON.parse(composerText)
+    if (composer !== null && typeof composer === 'object') pushScripts(composer.scripts, 'composer run-script')
+  } catch {
+    /* 同上 */
+  }
+  return items
+}
+
+/**
+ * 终端一行文本里可点击的「文件:行[:列]」。
+ * 只认带扩展名的路径（排除 12:30 这类时间戳），URL 一律跳过。
+ */
+G.ideTermLinksIn = function ideTermLinksIn(text) {
+  const original = String(text ?? '')
+  /* 先把 URL 等长替换成空格：去掉 `://` 后它的 host/path 与真实路径无法区分 */
+  const source = original.replace(/[a-z][\w+.-]*:\/\/\S+/giu, (value) => ' '.repeat(value.length))
+  const out = []
+  /* 路径段允许点号，否则 src/foo.test.js:3、views/home.blade.php:12 只会截到最后一个点后 */
+  const pattern = /((?:\/)?(?:[\w@+.~-]+\/)*[\w@+.~-]+\.[A-Za-z][\w]{0,11}):(\d{1,6})(?::(\d{1,4}))?/gu
+  let match
+  while ((match = pattern.exec(source)) !== null) {
+    out.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      path: match[1],
+      line: Number(match[2]),
+      column: match[3] === undefined ? 1 : Number(match[3]),
+    })
+  }
+  return out
+}
+
+/** 把终端/日志里的路径换算成项目内相对路径（绝对路径在项目内时也换算）。 */
+G.ideTermRelativePath = function ideTermRelativePath(root, raw) {
+  const path = String(raw ?? '').replace(/\\/g, '/')
+  if (typeof root !== 'string' || root === '') return path.replace(/^\.\//, '')
+  const base = root.replace(/\\/g, '/').replace(/\/+$/u, '')
+  if (path === base) return '.'
+  if (path.startsWith(`${base}/`)) return path.slice(base.length + 1)
+  return path.replace(/^\.\//, '')
+}
+
+/**
+ * 通用选择器：遮罩 + 输入框 + 键盘可导航的候选列表。
+ * items 由调用方准备好，选中后回调 onPick(item)，关闭回调 onClose()。
+ */
+G.PickerOverlay = function PickerOverlay(props) {
+  const t = G.useT()
+  const [query, setQuery] = useState('')
+  const [index, setIndex] = useState(0)
+  const listRef = useRef(null)
+  const items = Array.isArray(props.items) ? props.items : []
+  const mode = props.mode === 'fuzzy' ? 'fuzzy' : 'text'
+  const filtered = useMemo(() => G.pickerFilter(items, query, mode), [items, query, mode])
+  const active = filtered.length === 0 ? -1 : Math.min(Math.max(index, 0), filtered.length - 1)
+
+  useEffect(() => {
+    setIndex(0)
+  }, [query])
+
+  useEffect(() => {
+    const host = listRef.current
+    if (host === null || active < 0) return
+    const row = typeof host.querySelector === 'function' ? host.querySelector(`[data-index="${active}"]`) : null
+    if (row !== null && typeof row.scrollIntoView === 'function') {
+      try {
+        row.scrollIntoView({ block: 'nearest' })
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [active])
+
+  const pick = (item) => {
+    if (item === undefined || item === null) return
+    props.onPick?.(item)
+  }
+
+  const onKeyDown = (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setIndex(filtered.length === 0 ? 0 : (active + 1) % filtered.length)
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setIndex(filtered.length === 0 ? 0 : (active - 1 + filtered.length) % filtered.length)
+      return
+    }
+    if (event.key === 'Enter') {
+      if (G.isImeEnter(event)) return
+      event.preventDefault()
+      pick(filtered[active])
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      props.onClose?.()
+    }
+  }
+
+  return h(
+    'div',
+    {
+      className: 'ide-branch-dialog-backdrop',
+      style: { alignItems: 'flex-start', paddingTop: '12vh' },
+      onMouseDown: (event) => {
+        if (event.target === event.currentTarget) props.onClose?.()
+      },
+    },
+    h(
+      'div',
+      {
+        className: 'ide-branch-dialog',
+        style: { width: 'min(640px, 92vw)', maxHeight: '64vh', display: 'flex', flexDirection: 'column' },
+        onMouseDown: (event) => event.stopPropagation(),
+      },
+      h(
+        'div',
+        { className: 'ide-branch-dialog-head' },
+        h('span', { className: 'ide-panel-head-title' }, props.title ?? ''),
+        h('div', { style: { flex: '1 1 auto' } }),
+        h(
+          'span',
+          { className: 'ide-hint' },
+          filtered.length === 0 ? '' : `${active + 1}/${filtered.length}`,
+        ),
+      ),
+      h('input', {
+        className: 'ide-input',
+        autoFocus: true,
+        spellCheck: false,
+        placeholder: props.placeholder ?? '',
+        value: query,
+        onInput: (event) => setQuery(event.target.value),
+        onKeyDown,
+        style: { margin: '8px 12px 6px' },
+      }),
+      props.loading === true
+        ? h('div', { className: 'ide-hint', style: { padding: '10px 14px' } }, t('quickOpen.loading'))
+        : null,
+      filtered.length === 0 && props.loading !== true
+        ? h('div', { className: 'ide-hint', style: { padding: '10px 14px' } }, props.emptyText ?? '')
+        : null,
+      h(
+        'div',
+        { ref: listRef, style: { overflowY: 'auto', padding: '0 6px 8px' } },
+        ...filtered.map((item, itemIndex) =>
+          h(
+            'div',
+            {
+              key: item.id ?? `${itemIndex}`,
+              'data-index': itemIndex,
+              'data-active': itemIndex === active ? 'true' : undefined,
+              onClick: () => pick(item),
+              onMouseEnter: () => setIndex(itemIndex),
+              style: {
+                display: 'flex',
+                alignItems: 'baseline',
+                gap: 10,
+                padding: '5px 9px',
+                borderRadius: 5,
+                cursor: 'pointer',
+                background: itemIndex === active ? 'var(--ide-row-active, rgba(120,140,255,.16))' : 'transparent',
+              },
+            },
+            h('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.label),
+            item.detail === undefined || item.detail === ''
+              ? null
+              : h('span', { className: 'ide-hint', style: { flex: '0 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, String(item.detail)),
+            item.hint === undefined || item.hint === ''
+              ? null
+              : h('span', { className: 'ide-hint', style: { flex: '0 0 auto' } }, String(item.hint)),
+          ),
+        ),
+      ),
+    ),
+  )
+}
