@@ -69,7 +69,8 @@
     "noHosts": "No hosts in ~/.ssh/config",
     "connect": "Connect",
     "connectHint": "Click a host to run ssh in the terminal",
-    "configHint": "Add Host entries in ~/.ssh/config, then refresh"
+    "configHint": "Add Host entries in ~/.ssh/config, then refresh",
+    "notAvailable": "No ssh client found: on Windows install the OpenSSH Client optional feature, then refresh"
   },
   "terminal": {
     "new": "New terminal",

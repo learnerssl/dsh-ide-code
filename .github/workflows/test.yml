@@ -1,0 +1,25 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows 是插件声称支持但本机验证不了的平台，必须进矩阵
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      # 终端相关的自测不在 npm test 链里，单独跑一遍
+      - run: node scripts/selftest-terminal.mjs
+      - run: node scripts/selftest-host.mjs

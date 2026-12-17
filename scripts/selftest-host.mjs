@@ -16,6 +16,7 @@ import * as dev from '../host/dev.js'
 import * as fs from '../host/fs.js'
 import * as git from '../host/git.js'
 import * as lsp from '../host/lsp.js'
+import * as openWith from '../host/open-with.js'
 import * as project from '../host/project.js'
 import { ProjectRegistry } from '../host/context.js'
 import * as ssh from '../host/ssh.js'
@@ -1870,6 +1871,12 @@ try {
   console.log('ssh / assets / placeholders')
   const sshHosts = await call(router, 'ssh.hosts')
   check('ssh.hosts shape', Array.isArray(sshHosts.hosts))
+  check('ssh.hosts 报告 ssh 可用性', typeof sshHosts.available === 'boolean', String(sshHosts.available))
+  /* Windows 文件关联打开：命令行必须带 %1 与带引号的脚本路径 */
+  const winCommand = openWith.windowsOpenCommand('C:\\Users\\x\\IdeCodeOpen\\open.ps1')
+  check('windows open-with 命令行含 %1 与脚本', winCommand.includes('"%1"') && winCommand.includes('-File "C:\\Users\\x\\IdeCodeOpen\\open.ps1"'), winCommand)
+  /* PowerShell 5 的 Set-Content -Encoding UTF8 会写 BOM，导致 pending 首行不是绝对路径 */
+  check('windows open-with 脚本不用 Set-Content', openWith.windowsOpenScript().includes('WriteAllLines') && !openWith.windowsOpenScript().includes('Set-Content'))
   const monaco = await router.assets.find((item) => item.prefix === 'monaco').resolver('loader.js')
   check('monaco loader asset resolves', monaco !== undefined && monaco.type.includes('javascript'), JSON.stringify(monaco))
   const xterm = await router.assets.find((item) => item.prefix === 'xterm').resolver('xterm.js')

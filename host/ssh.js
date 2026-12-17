@@ -1,9 +1,39 @@
 /**
  * SSH：读取 ~/.ssh/config 主机列表，供左侧 SSH 面板一键连接（连接在终端里执行 ssh <alias>）。
  */
+import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+
+/** Windows 的 OpenSSH 是可选功能，装在 System32\OpenSSH 但未必进 PATH。 */
+const WIN_SSH = 'C:\\Windows\\System32\\OpenSSH\\ssh.exe'
+
+/**
+ * 找到可用的 ssh 客户端；找不到返回空串。
+ * 连接靠终端里执行 `ssh <alias>`，所以这里只做存在性探测，给客户端提示用。
+ */
+export async function findSshBinary(options = {}) {
+  const {
+    platform = process.platform,
+    candidates = platform === 'win32' ? ['ssh', WIN_SSH] : ['ssh'],
+    exec = (file) => run(file, ['-V'], { timeout: 5000, maxBuffer: 1024 * 1024 }),
+  } = options
+  for (const candidate of candidates) {
+    try {
+      await exec(candidate)
+      return candidate
+    } catch (error) {
+      /* ENOENT = 该路径没有；其它错误（比如非零退出码）说明文件存在，仍算可用 */
+      if (error?.code === 'ENOENT') continue
+      return candidate
+    }
+  }
+  return ''
+}
 
 /** 解析 ssh_config 的 Host 块（忽略通配 Host *）。 */
 export function parseSshConfig(text) {
@@ -49,6 +79,7 @@ export function register(router) {
     } catch {
       text = ''
     }
-    return { hosts: parseSshConfig(text), configPath }
+    const binary = await findSshBinary()
+    return { hosts: parseSshConfig(text), configPath, available: binary !== '', binary }
   })
 }

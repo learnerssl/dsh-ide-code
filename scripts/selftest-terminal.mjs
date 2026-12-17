@@ -21,6 +21,7 @@ import {
   resolveShellPath,
   tailByBytes,
   terminalTitleFor,
+  terminalShellArgs,
   TERMINAL_TYPE,
 } from '../host/terminal-pty.js'
 
@@ -169,6 +170,11 @@ console.log('terminal-pty 纯函数')
   const title = terminalTitleFor('/bin/zsh')
   check('terminalTitleFor zsh', title === 'zsh', title)
   check('terminalTitleFor windows', terminalTitleFor('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe') === 'powershell')
+  /* Windows 的 shell 可能是 cmd.exe（COMSPEC 回落），此时不能带 PowerShell 的 -NoLogo */
+  check('terminalShellArgs posix', JSON.stringify(terminalShellArgs('darwin', '/bin/zsh')) === '["-l"]')
+  check('terminalShellArgs win cmd', terminalShellArgs('win32', 'C:\\Windows\\System32\\cmd.exe').length === 0)
+  check('terminalShellArgs win powershell', terminalShellArgs('win32', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')[0] === '-NoLogo')
+  check('terminalShellArgs win pwsh7', terminalShellArgs('win32', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe')[0] === '-NoLogo')
   check('tailByBytes trims to limit', Buffer.byteLength(tailByBytes('你好世界hello', 10), 'utf8') <= 10)
   check('tailByBytes keeps short text', tailByBytes('abc', 10) === 'abc')
 

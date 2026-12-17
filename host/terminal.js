@@ -401,7 +401,7 @@ export function register(router, env) {
     let handle
     try {
       handle = await subprocess.spawnTerminal({
-        argv: [shellPath, ...terminalShellArgs()],
+        argv: [shellPath, ...terminalShellArgs(process.platform, shellPath)],
         cwd: project.root,
         env: (() => {
           const env = filteredEnvironment(process.env)
@@ -486,7 +486,7 @@ export function register(router, env) {
       let handle
       try {
         handle = await subprocess.spawnTerminal({
-          argv: [shellPath, ...terminalShellArgs()],
+          argv: [shellPath, ...terminalShellArgs(process.platform, shellPath)],
           cwd,
           env: filteredEnvironment(process.env),
           rows: 24,

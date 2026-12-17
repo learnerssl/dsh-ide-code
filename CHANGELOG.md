@@ -1,5 +1,17 @@
 # 更新日志
 
+## 1.10.0（2026-12-17）
+
+### 新增
+
+- **Windows 文件关联打开**：插件加载时在 `%LOCALAPPDATA%\IdeCodeOpen` 写一个 PowerShell 启动脚本，并向 HKCU 注册右键菜单项「IDE编程」（用户级注册表，无需管理员权限，不抢默认打开方式）。点击后写 pending 再 `Start-Process 'dsh://open'`，与 macOS 共用 `open.watch` / `open.ack` 流程；`open.ensure` / `open.status` / `open.uninstall` 均支持 Windows。
+- **SSH 可用性提示**：`ssh.hosts` 额外返回 `available` / `binary`（Windows 会额外探测 `C:\Windows\System32\OpenSSH\ssh.exe`）；SSH 面板在找不到 ssh 客户端时直接提示装 OpenSSH 客户端，而不是等连接失败。
+- **跨平台 CI**：新增 `.github/workflows/test.yml`，在 macos-latest 与 windows-latest 上跑 selftest。
+
+### 修复
+
+- **Windows 终端起不来（cmd.exe 收到 `-NoLogo`）**：`terminalShellArgs` 从「按平台」改成「按 shell 名」派生参数——POSIX `-l`，PowerShell/pwsh `-NoLogo`，cmd.exe 不加参数。Windows 上 `resolveShellPath` 会回落到 `COMSPEC`（通常 cmd.exe），旧逻辑必然给它传 PowerShell 的开关。
+
 ## 1.9.9（2026-12-15）
 
 ### 变更

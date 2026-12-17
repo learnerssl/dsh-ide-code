@@ -2013,15 +2013,15 @@ G.GitChangeRow = function GitChangeRow(props) {
 /* ── SSH 主机 ──────────────────────────────────────────────────────────── */
 G.SshPanel = function SshPanel(props) {
   const t = G.useT()
-  const [state, setState] = useState({ status: 'loading', hosts: [], error: '', configPath: '' })
+  const [state, setState] = useState({ status: 'loading', hosts: [], error: '', configPath: '', available: true })
 
   const refresh = useCallback(async () => {
     setState((current) => ({ ...current, status: 'loading', error: '' }))
     try {
       const value = await G.api('ssh.hosts', {})
-      setState({ status: 'ready', hosts: value.hosts ?? [], error: '', configPath: value.configPath ?? '' })
+      setState({ status: 'ready', hosts: value.hosts ?? [], error: '', configPath: value.configPath ?? '', available: value.available !== false })
     } catch (error) {
-      setState({ status: 'error', hosts: [], error: G.errorText(error), configPath: '' })
+      setState({ status: 'error', hosts: [], error: G.errorText(error), configPath: '', available: true })
     }
   }, [])
 
@@ -2042,6 +2042,7 @@ G.SshPanel = function SshPanel(props) {
       'div',
       { className: 'ide-panel-body ide-scroll' },
       state.error !== '' ? h('div', { className: 'ide-error-banner' }, state.error) : null,
+      state.status === 'ready' && state.available === false ? h('div', { className: 'ide-error-banner' }, t('ssh.notAvailable')) : null,
       state.status === 'loading'
         ? h(G.Empty, { title: t('common.loading') })
         : state.hosts.length === 0

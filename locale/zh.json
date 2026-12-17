@@ -69,7 +69,8 @@
     "noHosts": "~/.ssh/config 中没有主机配置",
     "connect": "连接",
     "connectHint": "点击主机将在终端中执行 ssh 连接",
-    "configHint": "在 ~/.ssh/config 中添加 Host 配置后刷新"
+    "configHint": "在 ~/.ssh/config 中添加 Host 配置后刷新",
+    "notAvailable": "系统里找不到 ssh 客户端：Windows 可在「设置 → 可选功能」安装 OpenSSH 客户端后再刷新"
   },
   "terminal": {
     "new": "新建终端",

@@ -6,7 +6,9 @@
  *
  * macOS 实现：在 ~/Applications 生成一个极薄的 .app 包装（AppleScript applet），
  * 注册 LaunchServices 文档类型；不修改 DSH 本体、不需要管理员权限。
- * Windows/Linux 的实现留待后续补充（当前 route 返回 supported:false）。
+ * Windows 实现：在 %LOCALAPPDATA%\IdeCodeOpen 生成一个 PowerShell 启动脚本，向
+ * HKCU\Software\Classes\*\shell 写一个右键菜单项（用户级注册表，不需要管理员权限，
+ * 不抢默认打开方式）；Linux 仍返回 supported:false。
  */
 import { execFile } from 'node:child_process'
 import { access, cp, mkdir, readFile, realpath, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -32,6 +34,12 @@ const PENDING_FILE = join(PENDING_DIR, 'ide-open-pending.txt')
 const OPENER_ID = 'com.ide-code.opener'
 const OPENER_NAME = 'IDE编程'
 const OPENER_APP = join(homedir(), 'Applications', 'IdeCodeOpen.app')
+const WIN_LAUNCHER_DIR = join(process.env.LOCALAPPDATA || homedir(), 'IdeCodeOpen')
+const WIN_SCRIPT = join(WIN_LAUNCHER_DIR, 'open.ps1')
+const WIN_VERB_KEY = 'HKCU\\Software\\Classes\\*\\shell\\IdeCodeOpen'
+
+/** 「系统打开」只在 macOS / Windows 上有实现。 */
+const platformSupported = () => process.platform === 'darwin' || process.platform === 'win32'
 
 /** 注册到「打开方式」的文件扩展名：常见的编程/文本/HTML/Markdown。 */
 export const OPEN_WITH_EXTENSIONS = [
@@ -177,6 +185,90 @@ async function ensureMacOpener() {
   return installPromise
 }
 
+/**
+ * Windows 打开器脚本：Explorer 把被点文件的路径作为参数传进来，写进 pending 并唤起 DSH。
+ * 用 [IO.File]::WriteAllLines 而不是 Set-Content -Encoding UTF8 —— 后者（PowerShell 5）会写 BOM，
+ * readPending 里 isAbsolute 会因首行带 BOM 而判为无效。
+ */
+export function windowsOpenScript() {
+  return [
+    'param([string]$Path)',
+    "$dir = Join-Path $env:USERPROFILE '.dsh'",
+    'New-Item -ItemType Directory -Force -Path $dir | Out-Null',
+    "$file = Join-Path $dir 'ide-open-pending.txt'",
+    'if ([string]::IsNullOrWhiteSpace($Path)) { exit 0 }',
+    '[IO.File]::WriteAllLines($file, @($Path))',
+    "Start-Process 'dsh://open'",
+  ].join('\r\n')
+}
+
+/** 注册表里记录的命令行：`%1` 是 Explorer 传进来的文件路径。 */
+export function windowsOpenCommand(scriptPath = WIN_SCRIPT) {
+  return `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${scriptPath}" "%1"`
+}
+
+/** 现有注册项里的版本号；空串表示没注册过。 */
+async function winOpenerVersion() {
+  try {
+    const { stdout } = await run(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+        `$v = (Get-ItemProperty -Path '${WIN_VERB_KEY}' -ErrorAction SilentlyContinue).IdeCodeVersion; if ($v) { [string]$v } else { '' }`],
+      { timeout: 10000, maxBuffer: 1024 * 1024 },
+    )
+    return stdout.trim()
+  } catch {
+    /* 没有 powershell.exe（极端精简版 Windows）当未注册处理 */
+    return ''
+  }
+}
+
+/** 确保 Windows 右键打开项已安装/更新（幂等，用户级注册表）。 */
+async function ensureWinOpener() {
+  if (process.platform !== 'win32') return { supported: false, installed: false, reason: '仅 Windows 使用该实现' }
+  if (installPromise !== null) return installPromise
+  installPromise = (async () => {
+    const scriptExists = await exists(WIN_SCRIPT)
+    const currentVersion = await winOpenerVersion()
+    if (scriptExists !== true || currentVersion !== PLUGIN_VERSION) {
+      await mkdir(WIN_LAUNCHER_DIR, { recursive: true })
+      await writeFile(WIN_SCRIPT, windowsOpenScript(), 'utf8')
+      const script = [
+        `$key = '${WIN_VERB_KEY}'`,
+        'New-Item -Force -Path $key | Out-Null',
+        `Set-ItemProperty -Path $key -Name '(default)' -Value '${OPENER_NAME}'`,
+        "Set-ItemProperty -Path $key -Name 'IdeCodeVersion' -Value $env:IDE_OPEN_VERSION",
+        "New-Item -Force -Path (Join-Path $key 'command') | Out-Null",
+        "Set-ItemProperty -Path (Join-Path $key 'command') -Name '(default)' -Value $env:IDE_OPEN_COMMAND",
+      ].join('; ')
+      await run(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+        {
+          timeout: 20000,
+          maxBuffer: 4 * 1024 * 1024,
+          env: { ...process.env, IDE_OPEN_VERSION: PLUGIN_VERSION, IDE_OPEN_COMMAND: windowsOpenCommand(WIN_SCRIPT) },
+        },
+      )
+    }
+    return { supported: true, installed: true, appPath: WIN_SCRIPT, version: PLUGIN_VERSION, extensions: OPEN_WITH_EXTENSIONS.length }
+  })().finally(() => {
+    installPromise = null
+  })
+  return installPromise
+}
+
+/** 删除 Windows 右键打开项与启动脚本。 */
+async function uninstallWinOpener() {
+  await run(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+      `Remove-Item -Path '${WIN_VERB_KEY}' -Recurse -Force -ErrorAction SilentlyContinue`],
+    { timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
+  ).catch(() => undefined)
+  await rm(WIN_LAUNCHER_DIR, { recursive: true, force: true }).catch(() => undefined)
+}
+
 /** 读取 pending 打开请求；不删除，等客户端处理成功后 open.ack 再删（避免启动竞态丢请求）。 */
 async function readPending() {
   if (!(await exists(PENDING_FILE))) return { token: '', entries: [] }
@@ -219,7 +311,7 @@ async function ackPending(token) {
 
 export function register(router) {
   router.method('open.pending', async () => {
-    if (process.platform !== 'darwin') return { supported: false, token: '', entries: [] }
+    if (!platformSupported()) return { supported: false, token: '', entries: [] }
     const pending = await readPending()
     if (pending.entries.length > 0) {
       try { debugLog(`open-pending entries=${pending.entries.length} token=${pending.token} paths=${pending.entries.map((entry) => entry.path).join('|')}`) } catch { /* ignore */ }
@@ -227,7 +319,7 @@ export function register(router) {
     return { supported: true, ...pending }
   })
   router.method('open.ack', async (body) => {
-    if (process.platform !== 'darwin') return { ok: false }
+    if (!platformSupported()) return { ok: false }
     const result = await ackPending(typeof body?.token === 'string' ? body.token : '')
     try { debugLog(`open-ack token=${String(body?.token ?? '')} ok=${result.ok === true} reason=${result.reason ?? ''}`) } catch { /* ignore */ }
     return result
@@ -236,7 +328,7 @@ export function register(router) {
   router.stream('open.watch', async (body, context = {}) => {
     const send = typeof context.send === 'function' ? context.send : () => {}
     const signal = context.signal
-    if (process.platform !== 'darwin') {
+    if (!platformSupported()) {
       try { send({ type: 'unsupported' }) } catch { /* ignore */ }
       return
     }
@@ -300,11 +392,21 @@ export function register(router) {
   })
 
   router.method('open.ensure', async () => {
-    if (process.platform !== 'darwin') return { supported: false, installed: false, reason: '目前仅支持 macOS' }
-    return ensureMacOpener()
+    if (process.platform === 'darwin') return ensureMacOpener()
+    if (process.platform === 'win32') return ensureWinOpener()
+    return { supported: false, installed: false, reason: '目前仅支持 macOS 与 Windows' }
   })
   router.method('open.status', async () => {
-    if (process.platform !== 'darwin') return { supported: false, installed: false }
+    if (!platformSupported()) return { supported: false, installed: false }
+    if (process.platform === 'win32') {
+      return {
+        supported: true,
+        installed: (await winOpenerVersion()) !== '',
+        appPath: WIN_SCRIPT,
+        pendingPath: PENDING_FILE,
+        extensions: OPEN_WITH_EXTENSIONS.length,
+      }
+    }
     return {
       supported: true,
       installed: await exists(OPENER_APP),
@@ -314,7 +416,11 @@ export function register(router) {
     }
   })
   router.method('open.uninstall', async () => {
-    if (process.platform !== 'darwin') return { ok: false, reason: '目前仅支持 macOS' }
+    if (process.platform === 'win32') {
+      await uninstallWinOpener()
+      return { ok: true }
+    }
+    if (process.platform !== 'darwin') return { ok: false, reason: '目前仅支持 macOS 与 Windows' }
     await lsregister(OPENER_APP, true)
     await rm(OPENER_APP, { recursive: true, force: true })
     return { ok: true }

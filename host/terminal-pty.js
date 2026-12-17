@@ -224,9 +224,15 @@ export async function resolveShellPath(options = {}) {
   return platform === 'darwin' ? '/bin/zsh' : '/bin/bash'
 }
 
-/** 登录 shell 的参数：POSIX 用 `-l`，Windows 关闭 logo。 */
-export function terminalShellArgs(platform = process.platform) {
-  return platform === 'win32' ? ['-NoLogo'] : ['-l']
+/**
+ * 登录 shell 的参数：POSIX 用 `-l`。
+ *
+ * Windows 上 shell 可能是 PowerShell 也可能是 cmd.exe（`resolveShellPath` 回落到 `COMSPEC`），
+ * `-NoLogo` 只有 PowerShell 认；给 cmd.exe 传它会让终端起不来。所以按 shell 名派生而不是按平台。
+ */
+export function terminalShellArgs(platform = process.platform, shell = '') {
+  if (platform !== 'win32') return ['-l']
+  return /^(powershell|pwsh)$/i.test(terminalTitleFor(shell)) ? ['-NoLogo'] : []
 }
 
 /** 终端标签标题：shell 可执行文件名（兼容 PATH 分隔符差异，去掉 .exe）。 */

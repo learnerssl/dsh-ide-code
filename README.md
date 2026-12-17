@@ -59,7 +59,8 @@ cd dsh-ide-code && npm install --omit=dev
 
 ### 入口与工作区
 
-- **系统「打开方式」（macOS，安装插件自动注册）**：插件首次加载会在 `~/Applications` 生成并注册一个「IDE编程」打开器（Host 监听打开请求并通过 SSE 推送，不做文件轮询）；之后右键 `.md` / `.php` / `.html` / `.txt` / 常见代码文件 →「打开方式」会出现「IDE编程」，点击自动唤起 DSH、进入经典IDE编程 IDE，并把工作区设为文件所在目录、打开该文件。系统默认打开方式仍需你在 Finder 里手动确认一次；Windows/Linux 版本后续补。
+- **系统「打开方式」（macOS / Windows，安装插件自动注册）**：插件首次加载会在 `~/Applications` 生成并注册一个「IDE编程」打开器（Host 监听打开请求并通过 SSE 推送，不做文件轮询）；之后右键 `.md` / `.php` / `.html` / `.txt` / 常见代码文件 →「打开方式」会出现「IDE编程」，点击自动唤起 DSH、进入经典IDE编程 IDE，并把工作区设为文件所在目录、打开该文件。系统默认打开方式仍需你在 Finder / 资源管理器里手动确认一次。
+  - Windows：在 `%LOCALAPPDATA%\IdeCodeOpen` 生成 PowerShell 启动脚本，并向当前用户注册表写入右键菜单项「IDE编程」（`HKCU\Software\Classes\*\shell`，不需要管理员权限、不改默认打开方式）；`dsh://` 协议唤起 DSH，与 macOS 走同一套 pending 流程。Linux 仍不支持。
 - 工作区行的 **「…」菜单** 里有「IDE编程」（第二项），点它进入 IDE；
 - **经典界面聊天右上角工具区多了「IDE编程」文本入口**（在头像菜单左侧的空位，和「智能体团队」同款 link 样式）：点击直接进入 IDE，并打开当前聊天所在的工作区，不用先打开工作区菜单；
 - 从哪个工作区点进来，就打开哪个工作区的IDE编程；
