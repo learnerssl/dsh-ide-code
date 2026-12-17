@@ -396,6 +396,16 @@ const DICT_ZH = {
   'editor.tooLarge': '文件过大，无法打开',
   'editor.notUtf8': '非 UTF-8 编码，已按只读处理',
   'editor.notUtf8Hint': '这个文件可能是 GBK 或 UTF-16 编码。直接以 UTF-8 保存会把中文写成乱码，所以这里不加载内容。需要编辑请先转码为 UTF-8。',
+  'editor.settingsLabel': '编辑器显示',
+  'editor.settingsTitle': '编辑器显示设置',
+  'editor.settingsBody': '只改这台机器上的编辑器显示，不写项目文件；改完立即生效。',
+  'editor.settingsFontSize': '字号（10–24）',
+  'editor.settingsWordWrap': '自动换行',
+  'editor.settingsWrapOn': '开',
+  'editor.settingsWrapOff': '关',
+  'editor.settingsTabSize': 'Tab 宽度',
+  'editor.settingsTabAuto': '自动（按语言与文件内容探测）',
+  'editor.settingsFontInvalid': '字号需要是 10 到 24 之间的整数',
   'editor.loading': '加载编辑器…',
   'editor.save': '保存',
   'editor.pipelineBlocked': '自检发现 {count} 处错误，已阻止保存：第 {line} 行 {message}',
@@ -786,6 +796,16 @@ const DICT_EN = {
   'editor.tooLarge': 'File too large to open',
   'editor.notUtf8': 'Not UTF-8 encoded, opened read-only',
   'editor.notUtf8Hint': 'This file may be GBK or UTF-16. Saving it back as UTF-8 would corrupt the text, so its content is not loaded. Convert it to UTF-8 to edit it.',
+  'editor.settingsLabel': 'Editor display',
+  'editor.settingsTitle': 'Editor display settings',
+  'editor.settingsBody': 'Affects editor display on this machine only; nothing is written to project files. Takes effect immediately.',
+  'editor.settingsFontSize': 'Font size (10–24)',
+  'editor.settingsWordWrap': 'Word wrap',
+  'editor.settingsWrapOn': 'On',
+  'editor.settingsWrapOff': 'Off',
+  'editor.settingsTabSize': 'Tab width',
+  'editor.settingsTabAuto': 'Auto (from language and file content)',
+  'editor.settingsFontInvalid': 'Font size must be an integer between 10 and 24',
   'editor.loading': 'Loading editor…',
   'editor.save': 'Save',
   'editor.pipelineBlocked': 'Self-check found {count} error(s); save blocked: line {line} {message}',
@@ -1381,6 +1401,57 @@ G.useProblems = function useProblems() {
    三段各自独立开关，默认「整理开 / 自检开 / 快修关（尚未实现）」。 */
 const IDE_PIPELINE_KEY = 'ide-code:save-pipeline:v1'
 const IDE_PIPELINE_PREVIEW_KEY = 'ide-code:save-pipeline:previewed:v1'
+const IDE_EDITOR_PREFS_KEY = 'ide-code:editor-prefs:v1'
+
+/**
+ * 编辑器显示偏好：字号 / 自动换行 / Tab 宽度。
+ * tabSize 为 null 表示「自动」——沿用原来的行为（按语言默认 + 文件内容探测）；
+ * 显式给了 2/4/8 才强制，探测随之关掉。
+ */
+G.editorPrefs = {
+  normalize(raw) {
+    const sizeRaw = raw?.fontSize
+    const size = sizeRaw === undefined || sizeRaw === null || sizeRaw === '' ? NaN : Number(sizeRaw)
+    const tabRaw = raw?.tabSize
+    return {
+      fontSize: Number.isFinite(size) ? Math.min(24, Math.max(10, Math.round(size))) : 13,
+      wordWrap: raw?.wordWrap === true,
+      tabSize: tabRaw === 2 || tabRaw === 4 || tabRaw === 8 ? tabRaw : null,
+    }
+  },
+  read() {
+    try {
+      const raw = localStorage.getItem(IDE_EDITOR_PREFS_KEY)
+      return G.editorPrefs.normalize(raw === null || raw === '' ? null : JSON.parse(raw))
+    } catch {
+      return G.editorPrefs.normalize(null)
+    }
+  },
+  write(next) {
+    const prefs = G.editorPrefs.normalize(next)
+    try {
+      localStorage.setItem(IDE_EDITOR_PREFS_KEY, JSON.stringify(prefs))
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    return prefs
+  },
+  /** 换算成 Monaco updateOptions 片段：字号变了要同步 lineHeight，否则行距不跟。 */
+  toOptions(prefs) {
+    const p = G.editorPrefs.normalize(prefs)
+    const options = {
+      fontSize: p.fontSize,
+      lineHeight: Math.round(p.fontSize * 1.55),
+      wordWrap: p.wordWrap === true ? 'on' : 'off',
+    }
+    if (p.tabSize !== null) {
+      options.tabSize = p.tabSize
+      options.insertSpaces = true
+      options.detectIndentation = false
+    }
+    return options
+  },
+}
 const IDE_PIPELINE_PREVIEW_LIMITS_KEY = 'ide-code:save-pipeline:limits:v1'
 /* 整理会改动这么多行以上的文件，第一次先让用户看一眼再落盘：
    老项目没按 Prettier 排过，首次保存能把整篇重排成上千行 diff，淹掉真实改动。

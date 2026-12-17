@@ -1373,6 +1373,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     try {
       // 按语言给默认缩进（Go/Java 等 4 空格、Makefile 用 Tab），已有文件由 detectIndentation 自动跟随
       if (typeof G.indentForLanguage === 'function') model.updateOptions(G.indentForLanguage(language))
+      /* 用户显式设了 Tab 宽度就压过语言默认：否则设置面板改了也只对下次新建的 model 生效 */
+      const forcedTab = G.editorPrefs.read().tabSize
+      if (forcedTab !== null) model.updateOptions({ tabSize: forcedTab, insertSpaces: true })
     } catch {
       /* ignore */
     }
@@ -1439,6 +1442,37 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     }
   }
 
+  /* 活着的编辑器实例：显示设置改完要立即套到已经打开的编辑器，不然得重开文件才生效 */
+  const ideEditorInstances = new Set()
+
+  /**
+   * 写偏好并实时应用：编辑器走 updateOptions，Tab 宽度还要落到 model 上
+   * （model 的缩进独立于编辑器实例，只改实例的话当前文件还是旧缩进）。
+   */
+  function ideApplyEditorPrefs(next) {
+    const prefs = G.editorPrefs.write(next)
+    const patch = G.editorPrefs.toOptions(prefs)
+    for (const instance of ideEditorInstances) {
+      try {
+        instance.updateOptions(patch)
+      } catch {
+        /* 已销毁的实例留着也无害 */
+      }
+    }
+    const monaco = ideReadyMonaco()
+    if (monaco !== null && typeof monaco.editor?.getModels === 'function') {
+      for (const model of monaco.editor.getModels()) {
+        try {
+          if (prefs.tabSize !== null) model.updateOptions({ tabSize: prefs.tabSize, insertSpaces: true })
+          else if (typeof G.indentForLanguage === 'function') model.updateOptions(G.indentForLanguage(typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''))
+        } catch {
+          /* 语言未知时保持原缩进 */
+        }
+      }
+    }
+    return prefs
+  }
+
   /** Monaco 编辑器选项：关闭 minimap / overview ruler，automaticLayout 跟随容器尺寸。 */
   function ideEditorOptions(theme) {
     return {
@@ -1455,8 +1489,6 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       cursorBlinking: 'smooth',
       /* 滚动相关的额外渲染关掉：sticky scroll / 常驻 overview ruler 已单独处理 */
       stickyScroll: { enabled: false },
-      fontSize: 13,
-      lineHeight: 20,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
       autoIndent: 'full',
       autoClosingBrackets: 'languageDefined',
@@ -1465,7 +1497,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       detectIndentation: true,
       tabSize: 2,
       insertSpaces: true,
-      wordWrap: 'off',
+      /* 用户偏好放在最后覆盖上面三个默认值（字号/换行总会带，Tab 宽度只在显式设定时带） */
+      ...G.editorPrefs.toOptions(),
       renderWhitespace: 'selection',
       fixedOverflowWidgets: true,
       padding: { top: 8, bottom: 8 },
@@ -2413,6 +2446,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         if (editor !== null) {
           const current = editor
           editor = null
+          ideEditorInstances.delete(current)
           try {
             current.dispose()
           } catch (error) {
@@ -2464,6 +2498,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             const instance = monaco.editor.create(host, ideEditorOptions(propsRef.current.theme))
             editor = instance
             editorRef.current = instance
+            ideEditorInstances.add(instance)
             ideBindSelectAllOccurrences(monaco, instance)
             ideBindFormatDocument(monaco, instance)
             ideBindEmmet(monaco, instance)
@@ -3484,6 +3519,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     useEffect(() => {
       const disposeDiff = () => {
         if (diffEditorRef.current !== null) {
+          ideEditorInstances.delete(diffEditorRef.current)
           try {
             diffEditorRef.current.dispose()
           } catch {
@@ -3548,11 +3584,12 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           overviewRulerLanes: 1,
           overviewRulerBorder: false,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
-          fontSize: 12.5,
-          lineHeight: 1.15,
+          /* diff 视图跟随同一份显示偏好，改字号后左右两栏不会跟主编辑器不一致 */
+          ...G.editorPrefs.toOptions(),
           scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
         })
         instance.setModel({ original: originalModel, modified: modifiedModel })
+        ideEditorInstances.add(instance)
         try { ideBindSelectAllOccurrences(monaco, instance.getModifiedEditor()) } catch { /* ignore */ }
       } catch (error) {
         try {
@@ -4057,6 +4094,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     )
   }
   /* EditorPane 只在 props 真正变化时重渲染（光标移动不再穿透到 Monaco 外层）。 */
+  G.applyEditorPrefs = ideApplyEditorPrefs
   G.EditorPane = typeof React.memo === 'function' ? React.memo(IdeEditorPaneComponent) : IdeEditorPaneComponent
 
   /* 纯函数/加载状态测试钩子：供 scripts/test-editor.mjs 在无浏览器环境下校验

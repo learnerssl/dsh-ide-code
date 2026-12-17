@@ -328,6 +328,8 @@ G.IdeApp = function IdeApp(props) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   /* 保存流水线两个开关（整理 / 自检）：状态栏可点，偏好存 localStorage */
   const [pipelinePrefs, setPipelinePrefs] = useState(() => (typeof G.savePipeline?.read === 'function' ? G.savePipeline.read() : { format: true, lint: true }))
+  /* 编辑器显示偏好（字号 / 自动换行 / Tab 宽度）：状态栏点开弹层修改，存 localStorage */
+  const [editorPrefs, setEditorPrefs] = useState(() => (typeof G.editorPrefs?.read === 'function' ? G.editorPrefs.read() : { fontSize: 13, wordWrap: false, tabSize: null }))
   const [definitionPicker, setDefinitionPicker] = useState(null)
   /* ⌘P / ⌘⇧P / ⌥⇧T 共用的选择器状态：{ kind, items, loading } */
   const [picker, setPicker] = useState(null)
@@ -2107,6 +2109,15 @@ G.IdeApp = function IdeApp(props) {
           throw new Error(t('editor.pipelineLimitsInvalid'))
         }
         G.savePipeline.writePreviewPrefs({ lines: Math.round(lines), ratio: ratio / 100 })
+      } else if (modal.type === 'editorSettings') {
+        const fontSize = Number(modal.fontSize)
+        if (!Number.isInteger(fontSize) || fontSize < 10 || fontSize > 24) throw new Error(t('editor.settingsFontInvalid'))
+        const next = G.applyEditorPrefs({
+          fontSize,
+          wordWrap: modal.wordWrap === true,
+          tabSize: modal.tabSize === 'auto' ? null : Number(modal.tabSize),
+        })
+        setEditorPrefs(next)
       }
       setModal(null)
     } catch (error) {
@@ -3357,6 +3368,23 @@ G.IdeApp = function IdeApp(props) {
           )
         : null,
       h(G.StatusCursor, { activePath, fallbackLineCount: lineCount }),
+      /* 显示设置入口：字号一眼可见，点开改字号/换行/Tab 宽度 */
+      h('button', {
+        type: 'button',
+        className: 'ide-status-item',
+        title: t('editor.settingsLabel'),
+        style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px' },
+        onClick: () => {
+          const prefs = typeof G.editorPrefs?.read === 'function' ? G.editorPrefs.read() : editorPrefs
+          setEditorPrefs(prefs)
+          setModal({
+            type: 'editorSettings',
+            fontSize: String(prefs.fontSize),
+            wordWrap: prefs.wordWrap === true,
+            tabSize: prefs.tabSize === null ? 'auto' : String(prefs.tabSize),
+          })
+        },
+      }, `Aa ${editorPrefs.fontSize}`),
       activeTab !== null && activeTab.dirty === true ? h('span', { className: 'ide-status-item', style: { color: 'var(--ide-accent)' } }, t('status.dirty')) : null,
       activeTab !== null && activeTab.dirty !== true ? h('span', { className: 'ide-status-item' }, G.Icon ? h(G.Icon, { name: 'check', size: 11 }) : null, t('status.saved')) : null,
       h('button', {
@@ -4013,6 +4041,48 @@ G.IdeApp = function IdeApp(props) {
               cancel()
             },
           }, t('editor.pipelineLimitsReset')),
+        ),
+      })
+    }
+    if (modal.type === 'editorSettings') {
+      /* 三个值要一起改，复用 pipelineLimits 的自搭表单写法 */
+      return h(G.Modal, {
+        title: t('editor.settingsTitle'),
+        description: t('editor.settingsBody'),
+        initialValue: '',
+        submitLabel: t('common.confirm'),
+        onCancel: cancel,
+        onSubmit: () => void submitModal(''),
+        pending: modalPending,
+        error: modalError,
+        children: () => h('div', { style: { display: 'grid', gap: '6px' } },
+          h('div', { className: 'ide-hint' }, t('editor.settingsFontSize')),
+          h('input', {
+            className: 'ide-input',
+            type: 'number',
+            min: 10,
+            max: 24,
+            value: modal.fontSize,
+            onChange: (event) => setModal({ ...modal, fontSize: event.target.value }),
+          }),
+          h('div', { className: 'ide-hint' }, t('editor.settingsWordWrap')),
+          h('select', {
+            className: 'ide-input',
+            value: modal.wordWrap === true ? 'on' : 'off',
+            onChange: (event) => setModal({ ...modal, wordWrap: event.target.value === 'on' }),
+          },
+          h('option', { value: 'off' }, t('editor.settingsWrapOff')),
+          h('option', { value: 'on' }, t('editor.settingsWrapOn'))),
+          h('div', { className: 'ide-hint' }, t('editor.settingsTabSize')),
+          h('select', {
+            className: 'ide-input',
+            value: modal.tabSize,
+            onChange: (event) => setModal({ ...modal, tabSize: event.target.value }),
+          },
+          h('option', { value: 'auto' }, t('editor.settingsTabAuto')),
+          h('option', { value: '2' }, '2'),
+          h('option', { value: '4' }, '4'),
+          h('option', { value: '8' }, '8')),
         ),
       })
     }

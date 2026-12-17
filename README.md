@@ -71,6 +71,7 @@ cd dsh-ide-code && npm install --omit=dev
 - Monaco 编辑器（离线随包分发，无需联网下载）；Monaco 自带 81 种语言全部映射（ABAP、Apex、Clojure、Elixir、F#、GraphQL、HCL/Terraform、Julia、Objective-C、Pascal、Perl、Protobuf、R、RST、Scheme、Solidity、SystemVerilog/Verilog、Tcl、TypeSpec、VB、WGSL、Bicep、Batch、CoffeeScript、Cypher、DAX、Logstash/ECL、MIPS、Power Query、Q#、Redis、SPARQL、Structured Text、Modula-3、ATS、Pony 系列等）；
 - **HTML 模板语法高亮**：EJS / Eta、ERB、Nunjucks / Jinja2（`.njk/.nunjucks/.jinja/.jinja2/.j2`）、Blade（`.blade.php`）、Haml、Slim，以及 Monaco 内置的 Handlebars / Mustache / Pug / Twig / Liquid / Razor / FreeMarker；扩展名自动识别；
 - 多标签、按扩展名语法高亮、面包屑、状态栏（分支 / 行列 / 保存状态）；
+- **编辑器显示设置（状态栏 `Aa NN`）**：字号（10–24）、自动换行、Tab 宽度（自动 / 2 / 4 / 8）在状态栏点开就能改，偏好存本机 localStorage、不写项目文件；保存后立即套到已打开的编辑器与 Git diff 视图，Tab 宽度同时写回 Monaco model（当前文件马上按新缩进重排，不用关标签）。选「自动」时保持原来的行为：按语言默认缩进 + 文件内容探测；
 - **JS/TS 实时诊断**：JS 用项目自己的 **ESLint**（自动读取 `.eslintrc.*` / `eslint.config.js` / package.json 的 eslintConfig，`globals` 里声明的全局变量不会误报；没有配置时用内置默认规则 `no-undef`）；TS 用 Host TypeScript 编译器兜底；Monaco 的自动缩进/括号引号自动闭合保持开启；
 - **PHP 语法诊断**：`.php` / `.phtml` / `.ctp` 编辑停手 650ms 后在 Host 侧跑 `php -l`，语法错误按行标红并计入状态栏问题数。本机通常没有 PHP，实际走 Docker（默认镜像 `php:8.1-cli`，可用环境变量 `IDE_PHP_IMAGE` 换版本）；Docker 不可用时静默降级为「无 PHP 诊断」，不弹错也不误报；
 - **PHP 语义层（intelephense）**：在上面语法检查之外，`.php` 还接了 intelephense 的免费档——**跳转定义（含 Cmd+点击 / F12）、悬停签名与 docblock、`(`/`,` 触发的参数提示、成员补全（`->` / `::` / `$` 触发）、查找引用（Shift+F12）、文档符号大纲、语义诊断**（未定义方法/类/变量按行标红，与语法错误同一个标记通道）。首次打开项目会整库建索引（140 个文件约 0.9 秒），索引期间定义查询会等它完成（上限 8 秒）；索引缓存在插件目录 `.ide-lsp/`，不写进用户项目。免费档**不含** F2 重命名、折叠、code actions、inlay hints、跳实现（intelephense 的 Premium 功能，未授权）；
@@ -163,6 +164,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.11.0**：状态栏新增编辑器显示设置（字号 / 自动换行 / Tab 宽度），改完实时生效并记住；Git 面板无上游时的推送按钮不再渲染成「↑↑」。
 - **1.9.9**：发布前文档与版本清理，包内只保留当前版本内容。
 - **1.9.8**：界面内的品牌徽标（标题栏、侧边栏、空状态）同步为 `icon.svg` 的冷色终端窗口版本；`selftest-client` 新增徽标同步断言。
 - **1.9.7**：搜索新增整词匹配（中文同样有效）；被跳过的二进制/超 2 MB 文件不再静默，结果栏照实显示「另有 N 个文件未搜索」；删掉客户端从未调用的 `git.log` 死路由。

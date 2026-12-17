@@ -280,6 +280,35 @@ test('编辑器选项：automaticLayout 开、minimap 关、ruler 开（查找�
   assert.equal(G.EditorPane.internals.editorOptions('light').theme, 'vs')
 })
 
+test('编辑器显示偏好：字号夹在 10–24，非法 Tab 宽度回落自动', () => {
+  const { normalize } = G.editorPrefs
+  assert.deepEqual(normalize({ fontSize: '99', wordWrap: true, tabSize: 3 }), { fontSize: 24, wordWrap: true, tabSize: null })
+  assert.deepEqual(normalize({ fontSize: 'x' }), { fontSize: 13, wordWrap: false, tabSize: null })
+  assert.deepEqual(normalize({ fontSize: 8, tabSize: 4 }), { fontSize: 10, wordWrap: false, tabSize: 4 })
+  assert.deepEqual(normalize(null), { fontSize: 13, wordWrap: false, tabSize: null })
+})
+
+test('编辑器显示偏好换算成 Monaco 选项：换行开、强制 Tab 宽度关掉探测、行距跟字号', () => {
+  const { toOptions } = G.editorPrefs
+  const wrapped = toOptions({ fontSize: 13, wordWrap: true, tabSize: null })
+  assert.equal(wrapped.wordWrap, 'on')
+  assert.equal(wrapped.lineHeight, 20, '13px 时行距仍是原来的 20')
+  assert.equal(wrapped.detectIndentation, undefined, '自动 Tab 不动探测开关')
+  const forced = toOptions({ fontSize: 16, wordWrap: false, tabSize: 4 })
+  assert.equal(forced.tabSize, 4)
+  assert.equal(forced.insertSpaces, true)
+  assert.equal(forced.detectIndentation, false)
+  assert.equal(forced.lineHeight, Math.round(16 * 1.55))
+})
+
+test('默认偏好下编辑器选项保持原样：13px / 不换行 / Tab 自动探测', () => {
+  const options = G.EditorPane.internals.editorOptions('dark')
+  assert.equal(options.fontSize, 13)
+  assert.equal(options.wordWrap, 'off')
+  assert.equal(options.detectIndentation, true)
+  assert.equal(options.tabSize, 2)
+})
+
 test('F2 重命名：PHP 属性访问与声明两种 `$` 口径都要改到', () => {
   const { renameEdits, applyRenames } = G.EditorPane.internals
   /* intelephense 的实测行为：`private $value` 的区间含 `$`（13-19），
