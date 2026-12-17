@@ -1511,7 +1511,10 @@ G.GitRepoDetail = function GitRepoDetail(props) {
           onClick: pushBranch,
         },
         h(G.Icon, { name: 'arrow-up', size: 13 }),
-        h('span', { className: 'ide-git-sync-count' }, status?.hasUpstream === true ? String(status?.ahead ?? 0) : '↑'),
+        /* 无上游时只留图标：同位置再写一个 ↑ 会渲染成「↑↑」，看着像坏图标 */
+        status?.hasUpstream === true
+          ? h('span', { className: 'ide-git-sync-count' }, String(status?.ahead ?? 0))
+          : null,
       ),
       status?.hasUpstream === true
         ? h(
