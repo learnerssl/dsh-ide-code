@@ -33,19 +33,27 @@ function isUtf8(bytes) {
   }
 }
 
-/** 把路径移进临时回收站，返回可撤销的 id。跨卷（EXDEV，例如 /tmp 挂在 tmpfs）退化为复制后删除。 */
+/**
+ * 跨卷移动：rename 在目标与来源不同卷时抛 EXDEV（Linux 的 /tmp 挂在 tmpfs、Windows 上项目在
+ * D: 而 TEMP 在 C: 都属此列），退化为复制后删除。删除与撤销删除都要走这条，否则 Windows 上
+ * 「删了想撤销」只会在同一个盘里能用。
+ */
+async function moveAcrossDevices(from, to) {
+  try {
+    await rename(from, to)
+  } catch (error) {
+    if (error === null || typeof error !== 'object' || error.code !== 'EXDEV') throw error
+    await cp(from, to, { recursive: true, verbatimSymlinks: true })
+    await rm(from, { recursive: true, force: true })
+  }
+}
+
+/** 把路径移进临时回收站，返回可撤销的 id。 */
 export async function moveToTrash(absolute) {
   const id = randomUUID()
   const trashDir = join(tmpdir(), 'ide-code-trash')
   await mkdir(trashDir, { recursive: true })
-  const target = join(trashDir, id)
-  try {
-    await rename(absolute, target)
-  } catch (error) {
-    if (error === null || typeof error !== 'object' || error.code !== 'EXDEV') throw error
-    await cp(absolute, target, { recursive: true, verbatimSymlinks: true })
-    await rm(absolute, { recursive: true, force: true })
-  }
+  await moveAcrossDevices(absolute, join(trashDir, id))
   return id
 }
 
@@ -1529,7 +1537,7 @@ export function register(router, env) {
     const target = await resolveProjectPath(root, body.path, { create: true })
     const exists = await access(target).then(() => true, () => false)
     if (exists) throw new ApiError('target-exists', '原位置已存在同名文件，无法撤销', 409)
-    await rename(source, target)
+    await moveAcrossDevices(source, target)
     return { ok: true, path: relativePath(root, target) }
   })
 

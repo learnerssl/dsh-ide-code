@@ -551,6 +551,14 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('terminal link ignores urls', G.ideTermLinksIn('https://example.com/a.php:1').length === 0)
   const multiDot = G.ideTermLinksIn('at src/views/home.blade.php:12:3')
   check('terminal link keeps multi-dot filename', multiDot.length === 1 && multiDot[0].path === 'src/views/home.blade.php' && multiDot[0].line === 12 && multiDot[0].column === 3)
+  /* Windows 侧回归：反斜杠相对路径、`C:\` 与 `C:/` 盘符绝对路径都要可点 */
+  const winRel = G.ideTermLinksIn('at src\\app\\foo.php:7')
+  check('terminal link accepts backslash relative path', winRel.length === 1 && winRel[0].path === 'src\\app\\foo.php' && winRel[0].line === 7)
+  const winAbs = G.ideTermLinksIn('Error at C:\\Users\\x\\bar.js:4:2 and C:/Users/x/baz.md:9')
+  check('terminal link accepts drive-letter absolute paths', winAbs.length === 2
+    && winAbs[0].path === 'C:\\Users\\x\\bar.js' && winAbs[0].column === 2
+    && winAbs[1].path === 'C:/Users/x/baz.md' && winAbs[1].column === 1)
+  check('terminal link still ignores windows timestamps', G.ideTermLinksIn('started 12:30:44 C:\\dir').length === 0)
   const pathQuery = G.pickerFilter([{ id: 'src/main.js', label: 'main.js', detail: 'src' }, { id: 'src/other.js', label: 'other.js', detail: 'src' }], 'src/main.js', 'fuzzy')
   check('picker matches path query', pathQuery.length === 1 && pathQuery[0].id === 'src/main.js')
   check('terminal relative path strips root', G.ideTermRelativePath('/repo', '/repo/src/a.ts') === 'src/a.ts')

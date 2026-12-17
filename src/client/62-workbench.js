@@ -162,8 +162,10 @@ G.ideTermLinksIn = function ideTermLinksIn(text) {
   /* 先把 URL 等长替换成空格：去掉 `://` 后它的 host/path 与真实路径无法区分 */
   const source = original.replace(/[a-z][\w+.-]*:\/\/\S+/giu, (value) => ' '.repeat(value.length))
   const out = []
-  /* 路径段允许点号，否则 src/foo.test.js:3、views/home.blade.php:12 只会截到最后一个点后 */
-  const pattern = /((?:\/)?(?:[\w@+.~-]+\/)*[\w@+.~-]+\.[A-Za-z][\w]{0,11}):(\d{1,6})(?::(\d{1,4}))?/gu
+  /* 路径段允许点号，否则 src/foo.test.js:3、views/home.blade.php:12 只会截到最后一个点后。
+     分隔符同时认 `/` 与 `\`，并允许 `C:\` / `C:/` 这样的盘符前缀：Windows 上多数工具打印
+     反斜杠绝对路径，只认 `/` 会把整行漏成不可点。 */
+  const pattern = /((?:[A-Za-z]:[\\/]|[\\/])?(?:[\w@+.~-]+[\\/])*[\w@+.~-]+\.[A-Za-z][\w]{0,11}):(\d{1,6})(?::(\d{1,4}))?/gu
   let match
   while ((match = pattern.exec(source)) !== null) {
     out.push({
