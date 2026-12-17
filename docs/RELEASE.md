@@ -15,7 +15,7 @@
 3. **验证**：
    ```sh
    npm run build:client                     # 重建 client.js（改了 src/client/* 才需要）
-   npm test                                 # 145 / 374 / 93 三套
+   npm test                                 # 148 / 377 / 96 三套
    npm pack                                 # 产出 dsh-ide-code-<version>.tgz
    ```
 4. **本地先验装**（可选但推荐）：把 `~/.dsh/profiles/desktop/package.json` 里 `dsh-ide-code` 的 `file:` 指向新 tgz，然后 `pnpm install`，核对 `node_modules/dsh-ide-code/package.json` 的版本。
@@ -38,6 +38,6 @@
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-- `npm test` 三套全绿（当前 145 / 374 / 93）；
+- `npm test` 三套全绿（当前 148 / 377 / 96）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/`；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。
