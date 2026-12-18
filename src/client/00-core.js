@@ -399,6 +399,8 @@ const DICT_ZH = {
   'editor.binary': '二进制文件，无法以文本编辑',
   'editor.previewHint': '{width} × {height} 像素 · {size} · 点击查看原始大小',
   'editor.previewUnavailable': '无法预览这个文件（可能已被移动或删除）',
+  'editor.markdownPreview': '预览',
+  'editor.markdownSource': '源码',
   'editor.previewPdf': '在下方打开 PDF；需要编辑请用外部程序',
   'editor.tooLarge': '文件过大，无法打开',
   'editor.notUtf8': '非 UTF-8 编码，已按只读处理',
@@ -817,6 +819,8 @@ const DICT_EN = {
   'editor.binary': 'Binary file cannot be edited as text',
   'editor.previewHint': '{width} × {height} px · {size} · click for actual size',
   'editor.previewUnavailable': 'This file cannot be previewed (it may have been moved or deleted)',
+  'editor.markdownPreview': 'Preview',
+  'editor.markdownSource': 'Source',
   'editor.previewPdf': 'PDF opened below; use an external app to edit it',
   'editor.tooLarge': 'File too large to open',
   'editor.notUtf8': 'Not UTF-8 encoded, opened read-only',
@@ -1099,16 +1103,13 @@ G.previewKindOf = function previewKindOf(path) {
   if (ext === 'pdf') return 'pdf'
   return null
 }
-/** 项目内资源的绝对 URL（含项目根与版本号，避免同一路径改了内容还命中旧缓存）。 */
+/** 项目内资源的站内相对 URL（含项目根与版本号，避免同一路径改了内容还命中旧缓存）。
+ *  不能拼成 G.serverBase() 的绝对地址：桌面壳页在 dsh-app://，http://127.0.0.1 的直连
+ *  请求不带桌面私有 cookie 会 401；相对地址才走主进程的 dsh-app 协议转发。 */
 G.projectAssetUrl = function projectAssetUrl(root, path, revision) {
   const params = new URLSearchParams({ root: String(root ?? '') })
   if (typeof revision === 'string' && revision !== '') params.set('v', revision.slice(0, 8))
-  const target = `${G.asset('project')}/${String(path ?? '').split('/').map(encodeURIComponent).join('/')}?${params.toString()}`
-  try {
-    return new URL(target, G.serverBase()).href
-  } catch {
-    return target
-  }
+  return `${G.asset('project')}/${String(path ?? '').split('/').map(encodeURIComponent).join('/')}?${params.toString()}`
 }
 /** 解析真实 Host 的 HTTP 基址：桌面壳页面在 dsh-app://，需用 __DSH_TRANSPORT__.streamBaseUrl。 */
 G.serverBase = function serverBase() {
@@ -2240,6 +2241,30 @@ html[data-ide] [role="dialog"] {
   background:linear-gradient(90deg, var(--liang-mask-strong, transparent) 0%, var(--liang-mask-soft, transparent) 38%, transparent 66%),
              linear-gradient(var(--liang-mask-base, transparent), var(--liang-mask-base, transparent))}
 .ide-shell{position:relative;z-index:1;flex:1 1 auto;display:flex;flex-direction:column;height:100%;min-height:0;width:100%;min-width:0}
+.ide-markdown-toggle{position:absolute;top:8px;right:12px;z-index:6;display:inline-flex;align-items:center;gap:5px;
+  padding:4px 10px;border:1px solid var(--ide-border);border-radius:6px;background:var(--ide-layer);color:var(--ide-text);
+  font:inherit;font-size:12px;line-height:18px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18)}
+.ide-markdown-toggle:hover{background:var(--ide-hover);border-color:var(--ide-border-strong)}
+.ide-markdown-preview{position:absolute;inset:0;overflow:auto;background:var(--ide-bg)}
+.ide-markdown-body{max-width:900px;margin:0 auto;padding:40px 32px 64px;color:var(--ide-text);font-size:14px;line-height:1.7;word-wrap:break-word}
+.ide-markdown-body h1,.ide-markdown-body h2,.ide-markdown-body h3,.ide-markdown-body h4,.ide-markdown-body h5,.ide-markdown-body h6{margin:1.3em 0 .55em;line-height:1.3;font-weight:650}
+.ide-markdown-body h1{font-size:1.8em;padding-bottom:.25em;border-bottom:1px solid var(--ide-border)}
+.ide-markdown-body h2{font-size:1.4em;padding-bottom:.2em;border-bottom:1px solid var(--ide-border)}
+.ide-markdown-body h3{font-size:1.18em}.ide-markdown-body h4{font-size:1.05em}
+.ide-markdown-body p{margin:.65em 0}
+.ide-markdown-body a{color:var(--ide-accent);text-decoration:underline;text-underline-offset:2px}
+.ide-markdown-body code{padding:.12em .35em;border-radius:4px;background:var(--ide-layer2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em}
+.ide-markdown-body pre{margin:.8em 0;padding:12px 14px;overflow:auto;border:1px solid var(--ide-border);border-radius:6px;background:var(--ide-layer)}
+.ide-markdown-body pre code{padding:0;background:transparent;font-size:12.5px;line-height:1.55}
+.ide-markdown-body blockquote{margin:.8em 0;padding:.15em 0 .15em 1em;border-left:3px solid var(--ide-border-strong);color:var(--ide-text-dim)}
+.ide-markdown-body ul,.ide-markdown-body ol{margin:.5em 0;padding-left:1.7em}
+.ide-markdown-body li{margin:.25em 0}.ide-markdown-body li>p{margin:.25em 0}
+.ide-markdown-body img{max-width:100%;height:auto;border-radius:4px;vertical-align:middle}
+.ide-markdown-body table{margin:.8em 0;border-collapse:collapse;display:block;max-width:100%;overflow:auto}
+.ide-markdown-body th,.ide-markdown-body td{padding:6px 12px;border:1px solid var(--ide-border);text-align:left}
+.ide-markdown-body th{background:var(--ide-layer);font-weight:600}
+.ide-markdown-body hr{margin:1.2em 0;border:0;border-top:1px solid var(--ide-border)}
+.ide-markdown-body input[type=checkbox]{margin:0 .35em 0 -.1em;vertical-align:middle}
 html[data-windows-titlebar] .ide-overlay-root{padding-top:var(--dsh-windows-titlebar-height,0px)}
 .ide-root{--ide-accent:#c0392b;--ide-accent-soft:color-mix(in srgb, var(--ide-accent) 16%, transparent);
   --ide-bg:var(--ide-solid-bg, var(--dsw-alias-bg-base));--ide-layer:var(--ide-solid-layer, var(--dsw-alias-bg-layer-1));--ide-layer2:var(--ide-solid-layer2, var(--dsw-alias-bg-layer-2));

@@ -582,6 +582,40 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('preview kind: no extension is null', G.previewKindOf('LICENSE') === null)
   const assetUrl = G.projectAssetUrl('/tmp/proj', 'docs/图 1.png', 'abcdef1234567890')
   check('project asset url encodes path spaces', assetUrl.includes('docs/%E5%9B%BE%201.png'), assetUrl)
+  check('project asset url stays origin-relative', assetUrl.startsWith('/ide-code/asset/project/') && !/^[a-z]+:\/\//i.test(assetUrl), assetUrl)
+  const savedTransport = globalThis.__DSH_TRANSPORT__
+  globalThis.__DSH_TRANSPORT__ = { streamBaseUrl: 'http://127.0.0.1:63410' }
+  const desktopAssetUrl = G.projectAssetUrl('/tmp/proj', 'docs/a.png', 'abcdef1234567890')
+  check('desktop asset url routes through dsh-app instead of direct host', desktopAssetUrl.startsWith('/ide-code/asset/project/'), desktopAssetUrl)
+  if (savedTransport === undefined) delete globalThis.__DSH_TRANSPORT__
+  else globalThis.__DSH_TRANSPORT__ = savedTransport
+  /* Markdown 安全渲染：常用块级/行内语法可用，原始 HTML 与危险协议不得执行。 */
+  const mdHtml = G.markdown.render([
+    '# 标题',
+    '',
+    '**粗体**、`a < b` 与 [链接](https://example.com)',
+    '[跳转](#标题)',
+    '',
+    '- [x] 完成',
+    '- 项目',
+    '',
+    '```js',
+    'const x = "<script>"',
+    '```',
+    '',
+    '![图](../assets/图 1.png)',
+    '',
+    '[危险](javascript:alert(1))',
+    '[协议相对](//evil.example/x)',
+    '<img src=x onerror=alert(1)>',
+  ].join('\n'), { resolveImage: (src) => G.markdown.resolveImage('/tmp/proj', 'docs/readme.md', src, '') })
+  check('markdown renders headings and lists', mdHtml.includes('<h1 id="标题">标题</h1>') && mdHtml.includes('<ul>') && mdHtml.includes('type="checkbox"'), mdHtml)
+  check('markdown fragment links stay in page', mdHtml.includes('<a href="#标题">跳转</a>'), mdHtml)
+  check('markdown escapes code and raw html', mdHtml.includes('const x = &quot;&lt;script&gt;&quot;') && !mdHtml.includes('<img src=x'), mdHtml)
+  check('markdown allows safe links and resolves relative images', mdHtml.includes('href="https://example.com"') && mdHtml.includes('/ide-code/asset/project/assets/%E5%9B%BE%201.png'), mdHtml)
+  check('markdown drops javascript urls', !/href="javascript:/i.test(mdHtml) && !/<a[^>]*alert/.test(mdHtml), mdHtml)
+  check('markdown drops protocol-relative urls', !mdHtml.includes('evil.example'), mdHtml)
+  check('markdown image path cannot escape project root', G.markdown.resolveImage('/tmp/proj', 'docs/readme.md', '../../etc/passwd', '') === null)
   /* 工作区会话持久化：只存普通标签、过滤虚拟标签/越界/重复、限 40 个，光标只在指向当前标签时保留 */
   const builtSession = G.workspaceSession.build([
     { path: 'src\\a.ts', kind: undefined },

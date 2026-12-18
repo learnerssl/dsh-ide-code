@@ -2015,6 +2015,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
        fs.read 对这类文件只回 binary 标记，正文交给 /ide-code/asset/project 流式读取。 */
     const previewKind = activeTab === null || activeIsDiff ? null : G.previewKindOf(activeTab.path)
     const previewUrl = previewKind === null ? null : G.projectAssetUrl(root, activeTab.path, activeTab.revision)
+    const markdownActive = activeTab !== null && !activeIsDiff && activeTab.binary !== true && G.markdown.isMarkdownPath(activeTab.path)
     const editableActiveTab =
       activeTab !== null && activeTab.kind !== 'diff' && activeTab.binary !== true && activeTab.tooLarge !== true ? activeTab : null
 
@@ -2071,6 +2072,15 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     /* 图片预览：加载完成后的原始尺寸与「1:1 查看」开关；PDF 不需要。 */
     const [imageMeta, setImageMeta] = useState(null)
     const [imageZoom, setImageZoom] = useState(false)
+    /* Markdown 预览：只覆盖显示层，源码与 Monaco 模型保持原样，切回源码不丢编辑状态。 */
+    const [markdownPreview, setMarkdownPreview] = useState(false)
+    const markdownPreviewEnabled = markdownActive && markdownPreview
+    const markdownHtml = useMemo(() => {
+      if (!markdownPreviewEnabled) return ''
+      return G.markdown.render(activeTab?.content ?? '', {
+        resolveImage: (src) => G.markdown.resolveImage(root, activeTab?.path ?? '', src, activeTab?.revision),
+      })
+    }, [markdownPreviewEnabled, activeTab?.content, activeTab?.path, activeTab?.revision, root])
     const extrasRef = useRef(null)
 
     useEffect(() => {
@@ -2078,6 +2088,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     }, [props])
     useEffect(() => {
       activePathRef.current = activePath
+    }, [activePath])
+    useEffect(() => {
+      setMarkdownPreview(false)
     }, [activePath])
     useEffect(() => {
       statusRef.current = status
@@ -4002,6 +4015,16 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         ),
       )
     }
+    if (markdownPreviewEnabled && status !== 'error') {
+      previewPane = h(
+        'div',
+        {
+          className: 'ide-markdown-preview ide-scroll',
+          style: { background: props.backdropMode === true ? 'transparent' : 'var(--ide-bg)' },
+        },
+        h('div', { className: 'ide-markdown-body', dangerouslySetInnerHTML: { __html: markdownHtml } }),
+      )
+    }
 
     return h(
       'div',
@@ -4043,7 +4066,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         h('div', {
           ref: hostRef,
           className: 'ide-monaco-host',
-          style: { position: 'absolute', inset: 0, display: status === 'error' || activeIsDiff ? 'none' : 'block' },
+          style: { position: 'absolute', inset: 0, display: status === 'error' || activeIsDiff || markdownPreviewEnabled ? 'none' : 'block' },
         }),
         activeIsDiff && status !== 'error'
           ? h(
@@ -4109,6 +4132,15 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               h(G.Spinner),
               h('span', null, G.t('editor.loading')),
             )
+          : null,
+        markdownActive && status !== 'error'
+          ? h('button', {
+              type: 'button',
+              className: 'ide-markdown-toggle',
+              title: markdownPreview ? G.t('editor.markdownSource') : G.t('editor.markdownPreview'),
+              'aria-pressed': markdownPreview,
+              onClick: () => setMarkdownPreview((current) => !current),
+            }, markdownPreview ? G.t('editor.markdownSource') : G.t('editor.markdownPreview'))
           : null,
       ),
     )
