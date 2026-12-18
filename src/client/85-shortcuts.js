@@ -621,6 +621,8 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
           window.sessionStorage.setItem('ide-shortcut-selftest-v2', '1')
           window.setTimeout(() => {
             try {
+              /* 定时器触发时可能已退出 IDE：别执行原生 session.search。 */
+              if (G.mode.get() !== true) return
               const command = commands !== null && commands !== undefined && typeof commands.get === 'function' ? commands.get('session.search') : undefined
               if (command === undefined || command === null) return
               const result = command.resolve({ region: 'page', modal: null, target: null })

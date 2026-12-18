@@ -13,6 +13,19 @@ import { moveToTrash } from './fs.js'
 const run = promisify(execFile)
 const MAX_BUFFER = 32 * 1024 * 1024
 
+/** 路径是否位于 root 内（Windows 盘符/斜杠/大小写可能不一致，统一 resolve 后比较）。 */
+function within(root, target) {
+  const rel = relative(root, target)
+  return rel === '' || rel === '.' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/** 仓库相对路径：拒绝绝对路径、驱动器名、反斜杠、空段与 `..` 段；文件名里的 `..` 合法。 */
+function isGitPath(path) {
+  if (typeof path !== 'string' || path === '' || path.includes('\0') || path.includes('\\')) return false
+  if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return false
+  return !path.split('/').some((part) => part === '..')
+}
+
 async function git(root, args, timeout = 30_000) {
   try {
     const { stdout } = await run('git', ['-C', root, ...args], {
@@ -157,12 +170,9 @@ function parseStatusZ(text) {
     if (line.length < 4) continue
     const x = line[0]
     const y = line[1]
-    let path = line.slice(3)
-    if (x === 'R' || x === 'C') {
-      index += 1
-      const next = parts[index]
-      if (typeof next === 'string' && next !== '') path = next
-    }
+    const path = line.slice(3)
+    /* rename/copy 追加一个 NUL 项的旧路径：只跳过，当前 entry 的路径已是新路径。 */
+    if (x === 'R' || x === 'C') index += 1
     const staged = x !== ' ' && x !== '?'
     const untracked = x === '?' && y === '?'
     let status = 'M'
@@ -301,10 +311,10 @@ async function repoContext(env, body) {
   const requested = typeof body?.repo === 'string' ? body.repo.trim() : ''
   if (requested !== '') {
     const candidate = resolve(isAbsolute(requested) ? requested : join(base, requested))
-    if (candidate !== base && !candidate.startsWith(base + sep)) throw badRequest('repo 不在当前工作区内')
+    if (!within(base, candidate)) throw badRequest('repo 不在当前工作区内')
     const toplevel = (await git(candidate, ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
     root = toplevel !== '' ? resolve(toplevel) : candidate
-    if (root !== base && !root.startsWith(base + sep)) throw badRequest('repo 不在当前工作区内')
+    if (!within(base, root)) throw badRequest('repo 不在当前工作区内')
   }
   const inside = (await git(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')).trim() === 'true'
   if (inside && root === base) project.isGit = true
@@ -412,7 +422,7 @@ export function register(router, env) {
   router.method('git.show', async (body, context = {}) => {
     const { root } = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
-    if (path === '' || path.startsWith('/') || path.includes('..')) throw badRequest('path is invalid')
+    if (!isGitPath(path)) throw badRequest('path is invalid')
     const rev = body.rev === 'head' ? 'HEAD:' : ':'
     let text = ''
     let missing = false
@@ -432,7 +442,7 @@ export function register(router, env) {
   /** 撤销指定文件的未暂存改动；未跟踪的新文件没有 HEAD 版本，直接删除文件。 */
   router.method('git.discard', async (body) => {
     const { root } = await repoContext(env, body)
-    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => typeof item === 'string' && item !== '' && !item.includes('..') && !item.startsWith('/')) : []
+    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
     if (paths.length === 0) throw badRequest('paths is required')
     const removed = []
     const tracked = []
@@ -445,7 +455,7 @@ export function register(router, env) {
       /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进回收站而不是直接删除，
          误点「还原」以后还能从系统临时目录捞回来 */
       const target = resolve(root, path)
-      if (target !== root && !target.startsWith(root + sep)) throw badRequest('path is invalid')
+      if (target === root || !within(root, target)) throw badRequest('path is invalid')
       await moveToTrash(target)
       removed.push(path)
     }
@@ -481,9 +491,9 @@ export function register(router, env) {
     const removed = []
     const untracked = (await git(root, ['ls-files', '--others', '--exclude-standard', '-z']).catch(() => '')).split('\u0000')
     for (const path of untracked) {
-      if (path === '' || path.includes('..') || path.startsWith('/')) continue
+      if (!isGitPath(path)) continue
       const target = resolve(root, path)
-      if (target === root || !target.startsWith(root + sep)) continue
+      if (target === root || !within(root, target)) continue
       await moveToTrash(target)
       removed.push(path)
     }
@@ -517,7 +527,7 @@ export function register(router, env) {
   router.method('git.stageHunk', async (body) => {
     const { root } = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
-    if (path === '' || path.includes('\0') || path.startsWith('/') || /^[A-Za-z]:/.test(path) || path.includes('\\') || path.split('/').some((part) => part === '..')) throw badRequest('path is invalid')
+    if (!isGitPath(path)) throw badRequest('path is invalid')
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
     const staged = body.staged === true
@@ -542,7 +552,7 @@ export function register(router, env) {
   router.method('git.discardHunk', async (body) => {
     const { root } = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
-    if (path === '' || path.includes('\0') || path.startsWith('/') || /^[A-Za-z]:/.test(path) || path.includes('\\') || path.split('/').some((part) => part === '..')) throw badRequest('path is invalid')
+    if (!isGitPath(path)) throw badRequest('path is invalid')
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
     const bytes = await gitSpawn(root, [...diffArgs(false), '--', path], Buffer.alloc(0))
@@ -565,15 +575,16 @@ export function register(router, env) {
     if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw badRequest('hash is invalid')
     const metaText = await git(root, ['show', '-s', '--format=%H%x1f%h%x1f%an%x1f%ar%x1f%P%x1f%s', hash], 60_000)
     const meta = metaText.trim().split('\u001f')
-    const filesText = await git(root, ['show', '--name-status', '--format=', '--no-renames', hash], 60_000)
-    const files = filesText
-      .split('\n')
-      .filter((line) => line.trim() !== '')
-      .map((line) => {
-        const [status = 'M', ...rest] = line.split('\t')
-        return { status: status[0] ?? 'M', path: rest.join('\t') }
-      })
-      .filter((row) => row.path !== '')
+    /* -z 输出不转义非 ASCII 路径：每项 `status\0path\0`（--no-renames 保证固定两项）。 */
+    const filesText = await git(root, ['show', '--name-status', '-z', '--format=', '--no-renames', hash], 60_000)
+    const parts = filesText.split('\u0000')
+    const files = []
+    for (let index = 0; index + 1 < parts.length; index += 2) {
+      const status = parts[index]
+      const path = parts[index + 1]
+      if (!status || !path) continue
+      files.push({ status: status[0] ?? 'M', path })
+    }
     return {
       files,
       commit: {
@@ -592,7 +603,7 @@ export function register(router, env) {
     const { root } = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
     const hash = typeof body.hash === 'string' ? body.hash.trim() : ''
-    if (path === '' || path.startsWith('/') || path.includes('..')) throw badRequest('path is invalid')
+    if (!isGitPath(path)) throw badRequest('path is invalid')
     if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw badRequest('hash is invalid')
     const ref = `${hash}${body.parent === true ? '^' : ''}:${path}`
     let text = ''
@@ -647,9 +658,9 @@ export function register(router, env) {
     const wsPath = typeof body.path === 'string' ? body.path.trim() : ''
     if (wsPath === '') throw badRequest('path is required')
     const abs = resolve(join(project.root, wsPath))
-    if (abs !== project.root && !abs.startsWith(project.root + sep)) throw badRequest('path 不在当前工作区内')
+    if (abs === project.root || !within(project.root, abs)) throw badRequest('path 不在当前工作区内')
     const toplevel = (await git(dirname(abs), ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
-    const root = toplevel !== '' && (toplevel === project.root || toplevel.startsWith(project.root + sep)) ? resolve(toplevel) : project.root
+    const root = toplevel !== '' && within(project.root, resolve(toplevel)) ? resolve(toplevel) : project.root
     const gitPath = relative(root, abs).split(sep).join('/')
     if (gitPath === '' || gitPath.startsWith('../')) return { commits: [], error: 'path 不在该仓库内' }
     const start = Number.isInteger(body.start) && body.start > 0 ? body.start : 1

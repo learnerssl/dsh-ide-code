@@ -1471,19 +1471,50 @@ G.IdeApp = function IdeApp(props) {
     }
     for (const path of pending) {
       try {
-        await saveFile(path)
+        /* 保存失败（冲突/写盘错误）必须中止替换，否则后面会拿磁盘旧内容覆盖未保存输入 */
+        if ((await saveFile(path)) !== true) return false
       } catch {
-        /* 单个保存失败不阻断替换 */
+        return false
       }
     }
+    return true
   }, [saveFile])
 
   /* 搜索面板替换完成后：刷新目录/Git，并把已打开标签同步成磁盘最新内容 */
+  const moveOpenPaths = useCallback((from, to) => {
+    const buffers = editorBuffersRef.current
+    for (const key of Array.from(buffers.keys())) {
+      if (key === from) {
+        const value = buffers.get(key)
+        buffers.delete(key)
+        buffers.set(to, value)
+      } else if (key.startsWith(`${from}/`)) {
+        const value = buffers.get(key)
+        buffers.delete(key)
+        buffers.set(to + key.slice(from.length), value)
+      }
+    }
+    setTabs((current) => current.map((tab) => {
+      if (tab === null || typeof tab.path !== 'string') return tab
+      if (tab.path === from) return { ...tab, path: to }
+      if (tab.path.startsWith(`${from}/`)) return { ...tab, path: to + tab.path.slice(from.length) }
+      return tab
+    }))
+    setActivePath((currentPath) => {
+      if (currentPath === null) return currentPath
+      if (currentPath === from) return to
+      if (currentPath.startsWith(`${from}/`)) return to + currentPath.slice(from.length)
+      return currentPath
+    })
+  }, [])
+
   const onSearchFilesChanged = useCallback(async (paths) => {
     if (project !== null && Array.isArray(paths) && paths.length > 0) {
       for (const path of paths.slice(0, 30)) {
         const tab = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
         if (tab === undefined) continue
+        /* 仍有未保存编辑的标签不能被替换结果覆盖（例如保存失败后未中止的场景）。 */
+        if (editorBuffersRef.current.has(path) || tab.dirty === true) continue
         try {
           const doc = await G.api('fs.read', { root: project.root, path })
           editorBuffersRef.current.delete(path)
@@ -2399,13 +2430,14 @@ G.IdeApp = function IdeApp(props) {
         const target = G.joinPath(G.dirname(modal.path), value.trim())
         await G.api('fs.rename', { root: project.root, path: modal.path, nextPath: target })
         afterTreeChange()
-        setTabs((current) => current.map((tab) => (tab.path === modal.path ? { ...tab, path: target } : tab)))
-        if (activePath === modal.path) setActivePath(target)
+        moveOpenPaths(modal.path, target)
       } else if (modal.type === 'delete') {
         if (project === null) throw new Error(t('explorer.openProjectFirst'))
         await G.api('fs.delete', { root: project.root, path: modal.path })
-        setTabs((current) => current.filter((tab) => tab.path !== modal.path && !tab.path.startsWith(`${modal.path}/`)))
-        if (activePath === modal.path) setActivePath(null)
+        /* 目录删除：连带清掉子孙标签、缓冲与 activePath，避免标签指向不存在路径。 */
+        for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, modal.path)) editorBuffersRef.current.delete(bufferPath)
+        setTabs((current) => current.filter((tab) => tab !== null && tab.path !== modal.path && !tab.path.startsWith(`${modal.path}/`)))
+        setActivePath((current) => current === null || !(current === modal.path || current.startsWith(`${modal.path}/`)) ? current : null)
         afterTreeChange()
       } else if (modal.type === 'closeTab') {
         closeTab(modal.path)
@@ -3092,12 +3124,22 @@ G.IdeApp = function IdeApp(props) {
       /* 输入框不在场（例如会话面板被收起）时退回剪贴板，别让快捷键看起来没反应 */
       if (inserted !== true) {
         try {
-          void navigator.clipboard?.writeText(reference)
+          if (navigator.clipboard === undefined || typeof navigator.clipboard.writeText !== 'function') {
+            setBanner(t('ref.copyFailed'))
+            return
+          }
+          navigator.clipboard.writeText(reference).then(
+            () => setBanner(t('ref.copied')),
+            () => setBanner(t('ref.copyFailed')),
+          )
+          window.setTimeout(() => { setBanner('') }, 2400)
+          return
         } catch {
-          /* ignore */
+          setBanner(t('ref.copyFailed'))
+          return
         }
       }
-      setBanner(inserted === true ? t('ref.inserted') : t('ref.copied'))
+      setBanner(t('ref.inserted'))
       window.setTimeout(() => { setBanner('') }, 2400)
     },
   }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, languagePresentation, project, t])
@@ -3214,34 +3256,7 @@ G.IdeApp = function IdeApp(props) {
         onNewFolder: (dir) => setModal({ type: 'newFolder', dir: dir ?? '' }),
         onRename: (path) => setModal({ type: 'rename', path }),
         onDelete: (path) => void deleteEntry(path),
-        /* 树内拖放移动成功后，把已打开的标签/当前文件跟着改路径（Monaco model 按 path 索引） */
-        onMoved: (from, to) => {
-          /* 未保存的编辑缓冲按路径索引，也要跟着搬，否则移动后缓冲与标签对不上 */
-          const buffers = editorBuffersRef.current
-          for (const key of Array.from(buffers.keys())) {
-            if (key === from) {
-              const value = buffers.get(key)
-              buffers.delete(key)
-              buffers.set(to, value)
-            } else if (key.startsWith(`${from}/`)) {
-              const value = buffers.get(key)
-              buffers.delete(key)
-              buffers.set(to + key.slice(from.length), value)
-            }
-          }
-          setTabs((current) => current.map((tab) => {
-            if (tab === null || typeof tab.path !== 'string') return tab
-            if (tab.path === from) return { ...tab, path: to }
-            if (tab.path.startsWith(`${from}/`)) return { ...tab, path: to + tab.path.slice(from.length) }
-            return tab
-          }))
-          setActivePath((currentPath) => {
-            if (currentPath === null) return currentPath
-            if (currentPath === from) return to
-            if (currentPath.startsWith(`${from}/`)) return to + currentPath.slice(from.length)
-            return currentPath
-          })
-        },
+        onMoved: moveOpenPaths,
       })),
     h('div', { key: 'search', style: { display: ui.view === 'search' ? 'flex' : 'none', flex: '1 1 auto', minHeight: 0, flexDirection: 'column' } },
       h(G.SearchPanel, {

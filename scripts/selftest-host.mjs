@@ -20,6 +20,7 @@ import * as openWith from '../host/open-with.js'
 import * as project from '../host/project.js'
 import { ProjectRegistry } from '../host/context.js'
 import * as ssh from '../host/ssh.js'
+import { quoteCmdToken } from '../host/process-utils.js'
 import * as terminal from '../host/terminal.js'
 import { resolveShellPath, terminalShellArgs, terminalTitleFor } from '../host/terminal-pty.js'
 
@@ -252,6 +253,7 @@ try {
     ['a.r', 'r'], ['a.rst', 'restructuredtext'], ['a.sol', 'sol'], ['a.sv', 'systemverilog'],
     ['a.tcl', 'tcl'], ['a.tsp', 'typespec'], ['a.vb', 'vb'], ['a.wgsl', 'wgsl'],
     ['.babelrc', 'json'], ['.gitconfig', 'ini'],
+    ['environment.js', 'javascript'], ['.env.local', 'plaintext'],
   ]
   for (const [file, expected] of languageCases) check(`languageOf ${file} -> ${expected}`, fs.languageOf(file) === expected, fs.languageOf(file))
   console.log('fs.mtimes')
@@ -432,6 +434,10 @@ try {
   /* blade 必须原样返回：html parser 会重排 @if/@foreach，风险大于收益 */
   const formatBlade = await call(router, 'format.document', { root, path: 'src/format-sample.blade.php', content: '<div>@if(1)x@endif</div>' })
   check('format.document 不动 blade 模板', formatBlade.content === '<div>@if(1)x@endif</div>', JSON.stringify(formatBlade.content))
+  const bladePhp = '<div><?php $x=array(1,2); ?></div>'
+  const bladePhpDoc = await call(router, 'format.document', { root, path: 'src/format-sample.blade.php', content: bladePhp })
+  const bladePhpRange = await call(router, 'format.range', { root, path: 'src/format-sample.blade.php', content: bladePhp, rangeStart: 0, rangeEnd: bladePhp.length })
+  check('format 不动含 PHP 的 blade 模板', bladePhpDoc.content === bladePhp && bladePhpRange.content === bladePhp, JSON.stringify(bladePhpDoc.content))
   await call(router, 'fs.delete', { root, path: 'src/format-sample.php' }).catch(() => {})
 
   console.log('code.tsDefinition')
@@ -556,6 +562,28 @@ try {
   check('git.show HEAD content', headShow.text === 'const answer = 42\n', JSON.stringify(headShow.text))
   const indexShow = await call(router, 'git.show', { root, path: 'src/main.ts', rev: 'index' })
   check('git.show index content', indexShow.text === 'const answer = 42\n', JSON.stringify(indexShow.text))
+
+  /* 真实 git 回归：含 `..` 的合法文件名、中文路径提交详情、rename 取新路径 */
+  await call(router, 'fs.create', { root, path: 'src/a..b.txt', kind: 'file' })
+  await call(router, 'fs.write', { root, path: 'src/a..b.txt', content: 'dots\n' })
+  await call(router, 'fs.create', { root, path: 'src/中文 文档.txt', kind: 'file' })
+  await call(router, 'fs.write', { root, path: 'src/中文 文档.txt', content: '汉字\n' })
+  await call(router, 'git.stage', { root, paths: ['src/a..b.txt', 'src/中文 文档.txt'] })
+  await call(router, 'git.commit', { root, message: 'feat: unicode and dots' })
+  const dotsShow = await call(router, 'git.show', { root, path: 'src/a..b.txt', rev: 'head' })
+  check('git.show accepts filename containing ..', dotsShow.text === 'dots\n' && dotsShow.missing === false, JSON.stringify(dotsShow))
+  const dotsCommit = (await call(router, 'git.graph', { root })).commits[0]
+  const commitFiles = await call(router, 'git.commitFiles', { root, hash: dotsCommit.hash })
+  check('git.commitFiles keeps non-ASCII paths unquoted', commitFiles.files.some((row) => row.path === 'src/中文 文档.txt') && commitFiles.files.some((row) => row.path === 'src/a..b.txt'), JSON.stringify(commitFiles.files))
+  execFileSync('git', ['mv', 'src/a..b.txt', 'src/renamed-dots.txt'], { cwd: projectDir })
+  const renamedStatus = await call(router, 'git.status', { root })
+  check('git.status reports renamed new path', renamedStatus.changes.some((change) => change.path === 'src/renamed-dots.txt' && change.status === 'R'), JSON.stringify(renamedStatus.changes))
+  await call(router, 'git.discardAll', { root }).catch(() => {})
+  /* discardAll 也必须接受含 `..` 的未跟踪文件名 */
+  await call(router, 'fs.create', { root, path: 'src/untracked..dots.txt', kind: 'file' })
+  await call(router, 'fs.write', { root, path: 'src/untracked..dots.txt', content: 'x\n' })
+  const dotsDiscardAll = await call(router, 'git.discardAll', { root })
+  check('git.discardAll removes filename containing ..', dotsDiscardAll.removed.includes('src/untracked..dots.txt'), JSON.stringify(dotsDiscardAll.removed))
 
   console.log('git.lineHistory')
   const noHistory = await call(router, 'git.lineHistory', { root, path: 'src/main.ts', start: 1, end: 1 })
@@ -838,6 +866,9 @@ try {
   const skipIgnored = await call(router, 'fs.replace', { root, query: 'foo', replacement: 'x', paths: ['replace.txt'], dismissed: ['replace.txt:1:1'] })
   const skipIgnoredDoc = await call(router, 'fs.read', { root, path: 'replace.txt' })
   check('replace skips dismissed match', skipIgnored.replacedCount === 1 && skipIgnoredDoc.content === 'foo x\n', JSON.stringify(skipIgnoredDoc.content))
+  const skipIgnoredSingle = await call(router, 'fs.replace', { root, query: 'foo', replacement: 'y', target: { path: 'replace.txt', line: 1, column: 1 }, dismissed: ['replace.txt:1:1'] })
+  const skipIgnoredSingleDoc = await call(router, 'fs.read', { root, path: 'replace.txt' })
+  check('single replace skips dismissed target', skipIgnoredSingle.replacedCount === 0 && skipIgnoredSingle.stale === true && skipIgnoredSingleDoc.content === 'foo x\n', JSON.stringify(skipIgnoredSingle))
   /* 非 UTF-8 文件不替换，避免整篇按 utf8 写回变乱码 */
   writeFileSync(join(root, 'gbk.txt'), Buffer.from([0x61, 0xc4, 0xe3, 0x0a]))
   const gbkReplace = await call(router, 'fs.replace', { root, query: 'a', replacement: 'z', paths: ['gbk.txt'] })
@@ -1992,6 +2023,8 @@ try {
   check('windows open-with 命令行含 %1 与脚本', winCommand.includes('"%1"') && winCommand.includes('-File "C:\\Users\\x\\IdeCodeOpen\\open.ps1"'), winCommand)
   /* PowerShell 5 的 Set-Content -Encoding UTF8 会写 BOM，导致 pending 首行不是绝对路径 */
   check('windows open-with 脚本不用 Set-Content', openWith.windowsOpenScript().includes('WriteAllLines') && !openWith.windowsOpenScript().includes('Set-Content'))
+  check('windows open-with 注册表路径带冒号', openWith.WIN_VERB_KEY.startsWith('HKCU:\\'))
+  check('cmd 引号转义为双引号', quoteCmdToken('a "b" c') === '"a ""b"" c"', quoteCmdToken('a "b" c'))
   const monaco = await router.assets.find((item) => item.prefix === 'monaco').resolver('loader.js')
   check('monaco loader asset resolves', monaco !== undefined && monaco.type.includes('javascript'), JSON.stringify(monaco))
   const xterm = await router.assets.find((item) => item.prefix === 'xterm').resolver('xterm.js')

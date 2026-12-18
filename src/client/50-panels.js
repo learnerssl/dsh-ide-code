@@ -543,8 +543,14 @@ G.Explorer = function Explorer(props) {
       },
       onKeyDown: (event) => {
         if (event.key === 'Enter') {
-          if (G.isImeEnter(event)) return
-          if (selected === null || selected.path === '') return
+          if (G.isImeEnter(event) || selected === null || selected.path === '') return
+          event.preventDefault()
+          /* Enter 在资源管理器里是打开/展开；重命名交给 F2。 */
+          if (selected.kind === 'dir') toggleDir(selected.path)
+          else props.onOpenFile?.(selected.path)
+          return
+        }
+        if (event.key === 'F2' && selected !== null && selected.path !== '') {
           event.preventDefault()
           props.onRename?.(selected.path)
           return
@@ -856,7 +862,11 @@ G.SearchPanel = function SearchPanel(props) {
     setReplacing(true)
     setReplaceError('')
     try {
-      await props.onBeforeReplace?.()
+      const before = await props.onBeforeReplace?.()
+      if (before === false) {
+        setReplaceError(t('search.saveBeforeReplaceFailed'))
+        return
+      }
       const value = await G.api('fs.replace', payload)
       if (value?.stale === true) {
         setReplaceError(t('search.stale'))
@@ -901,6 +911,7 @@ G.SearchPanel = function SearchPanel(props) {
       replacement,
       options: { caseSensitive, regex, wholeWord, preserveCase },
       paths: [file.path],
+      dismissed: [...ignored],
     })
   }
   const replaceOne = (path, match) => {
@@ -911,6 +922,7 @@ G.SearchPanel = function SearchPanel(props) {
       replacement,
       options: { caseSensitive, regex, wholeWord, preserveCase },
       target: { path, line: match.line, column: match.column },
+      dismissed: [...ignored],
     })
   }
   const dismiss = (path, match) => {

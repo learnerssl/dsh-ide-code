@@ -63,10 +63,11 @@ export function resolveExecutable(command, root = '') {
   return ''
 }
 
-function quoteCmdToken(value) {
+export function quoteCmdToken(value) {
   const text = String(value)
   if (!/[\s"&|<>^()]/.test(text)) return text
-  return `"${text.replace(/"/g, '\\"')}"`
+  /* cmd.exe 不把反斜杠当转义符，引号内双引号用 `""` 表示。 */
+  return `"${text.replace(/"/g, '""')}"`
 }
 
 export function spawnExternal(exe, args, options = {}) {

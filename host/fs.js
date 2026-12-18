@@ -113,7 +113,7 @@ export function languageOf(path) {
   const base = String(path).split(/[\\/]/).pop() ?? ''
   if (/^dockerfile$/i.test(base)) return 'dockerfile'
   if (/^makefile$/i.test(base)) return 'makefile'
-  if (/^\.?gitignore$/i.test(base) || /^\.?env/i.test(base)) return 'plaintext'
+  if (/^\.?gitignore$/i.test(base) || /^\.?env(?:\.|$)/i.test(base)) return 'plaintext'
   if (/\.blade\.php$/i.test(base)) return 'blade'
   if (/\.html\.liquid$/i.test(base)) return 'liquid'
   /* 以点开头的 JSON/INI/R 配置文件名（Monaco/json 默认支持这些） */
@@ -1263,6 +1263,10 @@ export function register(router, env) {
         }
         const column = index - lineStart + 1
         if (line === targetLine && column === targetColumn) {
+          const rel = relativePath(root, absolute)
+          if (dismissed.has(`${rel}:${line}:${column}`)) {
+            return { replacedFiles: [], replacedCount: 0, failed: [], scanned: 1, truncated: false, stale: true }
+          }
           found = { index, value: match[0] }
           break
         }

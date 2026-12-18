@@ -428,6 +428,8 @@ async function runPrettier(content, parser, absolute, config) {
  */
 export async function formatDocument(body, env) {
   const { absolute, parser, external, root } = prepare(body, env)
+  /* blade 只保留高亮：整篇/选区格式化都原样返回，不能落到 PHP parser 改写模板。 */
+  if (/\.blade\.php$/i.test(absolute)) return { content: body.content }
   /* 与 format.range 同口径：给了 rangeStart/rangeEnd 就一并校验，
      避免两条路由对同一份入参给出不同的接受/拒绝结论。 */
   const hasRange = body.rangeStart !== undefined || body.rangeEnd !== undefined
@@ -600,6 +602,7 @@ function keepOnlySelectedHunks(original, formatted, selStartLine, selEndLine) {
 export async function formatRange(body, env) {
   const { absolute, parser, external, root } = prepare(body, env)
   const original = body.content
+  if (/\.blade\.php$/i.test(absolute)) return { content: original, changed: false }
   const rangeStart = Number(body.rangeStart)
   const rangeEnd = Number(body.rangeEnd)
   if (!Number.isInteger(rangeStart) || !Number.isInteger(rangeEnd)) throw badRequest('rangeStart/rangeEnd must be integers')

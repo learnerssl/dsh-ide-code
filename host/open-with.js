@@ -36,7 +36,7 @@ const OPENER_NAME = 'IDE编程'
 const OPENER_APP = join(homedir(), 'Applications', 'IdeCodeOpen.app')
 const WIN_LAUNCHER_DIR = join(process.env.LOCALAPPDATA || homedir(), 'IdeCodeOpen')
 const WIN_SCRIPT = join(WIN_LAUNCHER_DIR, 'open.ps1')
-const WIN_VERB_KEY = 'HKCU\\Software\\Classes\\*\\shell\\IdeCodeOpen'
+export const WIN_VERB_KEY = 'HKCU:\\Software\\Classes\\*\\shell\\IdeCodeOpen'
 
 /** 「系统打开」只在 macOS / Windows 上有实现。 */
 const platformSupported = () => process.platform === 'darwin' || process.platform === 'win32'

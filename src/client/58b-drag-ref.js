@@ -216,15 +216,21 @@ function activeSessionId() {
     const text = model.getValueInRange(selection);
     if (!text) return null;
     const rawPath = model.uri && model.uri.path ? String(model.uri.path) : "";
-    const absolute = decodeURIComponent(rawPath.replace(/^\//, ""));
+    const absolute = decodeURIComponent(rawPath.replace(/^\//, "")).replace(/\\/g, "/");
     if (absolute === "") return null;
-    /* ide 的 model URI 是项目绝对路径；引用 chip 需要项目相对路径 */
+    /* ide 的 model URI 是项目绝对路径；引用 chip 需要项目相对路径。
+       Windows 下 Monaco URI 用正斜杠、projectRoot 用反斜杠，统一后再比。 */
     let path = absolute;
     try {
-      const root = typeof G.projectRoot === "string" ? String(G.projectRoot).replace(/\/+$/, "") : "";
+      const normalizeRoot = (value) => {
+        const root = String(value).replace(/\\/g, "/").replace(/\/+$/, "");
+        return /^[A-Za-z]:\//.test(root) ? root[0].toLowerCase() + root.slice(1) : root;
+      };
+      const root = typeof G.projectRoot === "string" ? normalizeRoot(G.projectRoot) : "";
+      const absoluteNorm = /^[A-Za-z]:\//.test(absolute) ? absolute[0].toLowerCase() + absolute.slice(1) : absolute;
       const rootNoSlash = root.replace(/^\//, "");
-      if (root !== "" && absolute.startsWith(root + "/")) path = absolute.slice(root.length + 1);
-      else if (rootNoSlash !== "" && absolute.startsWith(rootNoSlash + "/")) path = absolute.slice(rootNoSlash.length + 1);
+      if (root !== "" && absoluteNorm.startsWith(root + "/")) path = absoluteNorm.slice(root.length + 1);
+      else if (rootNoSlash !== "" && absoluteNorm.startsWith(rootNoSlash + "/")) path = absoluteNorm.slice(rootNoSlash.length + 1);
     } catch (_) {}
     if (path === "") return null;
     const startLine = Math.min(selection.startLineNumber, selection.endLineNumber);
