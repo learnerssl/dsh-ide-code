@@ -127,6 +127,10 @@ const DICT_ZH = {
   'palette.refresh': '刷新文件树',
   'palette.nextTab': '下一个标签',
   'palette.prevTab': '上一个标签',
+  'shortcuts.navBack': '后退',
+  'shortcuts.navForward': '前进',
+  'nav.back': '后退',
+  'nav.forward': '前进',
   'palette.commit': '提交（暂存区）',
   'palette.shortcuts': '快捷键列表',
   'quickOpen.title': '快速打开',
@@ -555,6 +559,10 @@ const DICT_EN = {
   'palette.refresh': 'Refresh file tree',
   'palette.nextTab': 'Next tab',
   'palette.prevTab': 'Previous tab',
+  'shortcuts.navBack': 'Go Back',
+  'shortcuts.navForward': 'Go Forward',
+  'nav.back': 'Go back',
+  'nav.forward': 'Go forward',
   'palette.commit': 'Commit staged changes',
   'palette.shortcuts': 'Shortcut list',
   'quickOpen.title': 'Quick Open',
@@ -2347,6 +2355,10 @@ html[data-platform=darwin][data-fullscreen] .ide-titlebar{height:44px;padding-le
 .ide-tabs{display:flex;align-items:stretch;height:36px;flex:0 0 auto;overflow-x:auto;overflow-y:hidden;
   border-bottom:1px solid var(--ide-border);background:var(--ide-layer);scrollbar-width:none}
 .ide-tabs::-webkit-scrollbar{display:none}
+.ide-nav-btns{display:flex;align-items:center;gap:2px;padding:0 4px;border-right:1px solid var(--ide-border);
+  flex:0 0 auto;position:sticky;left:0;z-index:1;background:var(--ide-layer)}
+.ide-nav-btn{width:24px;height:24px}
+.ide-nav-btn:disabled{opacity:.3;cursor:default}
 .ide-tab{display:flex;align-items:center;gap:7px;padding:0 8px 0 12px;border:0;border-right:1px solid var(--ide-border);
   background:transparent;color:var(--ide-text-dim);cursor:pointer;font-size:12px;white-space:nowrap;max-width:220px;flex:0 0 auto}
 .ide-tab:hover{background:var(--ide-hover)}

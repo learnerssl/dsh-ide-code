@@ -4,6 +4,7 @@
 
 ### 新增
 
+- **跳转历史（后退 / 前进）**：F12、⌘/Ctrl+点击、`⌘T` 工作区符号、问题面板、终端链接与标签切换都会记录出发位置；标签栏左侧提供 ← / → 按钮，macOS 快捷键为 `⌃-` / `⌃⇧-`，Windows 为 `Alt+←` / `Alt+→`（分别避开 Option+方向键与 Ctrl+-），命令面板与快捷键表同步收录。历史按项目隔离、每侧最多 50 条并合并连续相同位置；向后返回时尝试重开已关闭的目标文件，打开失败不消耗历史。
 - **Markdown 预览**：`.md` / `.markdown` / `.mdx` 编辑器右上角新增「预览 / 源码」切换；零依赖安全渲染标题、列表、任务项、表格、引用、代码块、链接与相对路径图片，原始 HTML 一律按文本显示，危险协议与越出项目根的图片路径被丢弃，站内标题锚点可直接跳转。
 - **F2 标准 LSP 跨文件重命名**：优先走 `textDocument/rename`，支持 `changes` / `documentChanges`，所有文件的编辑先整体校验再落盘；项目外、文件级操作、非法或重叠范围整批拒绝；服务明确不支持 rename 时回退原引用替换，超时或服务报错直接提示。适用于 Windows 与 Apple Silicon（沿用现有语言服务探测与路径处理）。
 - **Rename / Quick Fix / Workspace Symbols 协议补齐**：新增 `lsp.rename`、`lsp.codeActions`、`lsp.workspaceSymbols` Host 路由；快速修复合并标准 LSP 的 quickfix / organizeImports / fixAll（仅当前文件、去重、上限 50）；`⌘T` 工作区符号优先走 `workspace/symbol`，无语言服务时扫描项目 JS/TS/Python 声明并跳过 `node_modules`。

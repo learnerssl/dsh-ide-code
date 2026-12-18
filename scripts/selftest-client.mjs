@@ -299,6 +299,23 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
   check('shortcut: Alt+Cmd/Ctrl+T = rerun last task', G0.shortcutAction(mod({ key: 't', code: 'KeyT', altKey: true })) === 'rerunTask')
   check('shortcut: no modifier ignored', G0.shortcutAction({ ...base, key: 'k', code: 'KeyK' }) === null)
   check('shortcut: Alt modifier ignored', G0.shortcutAction(mod({ key: 'k', code: 'KeyK', altKey: true })) === null)
+  /* 导航历史键位按平台区分：mac 不能抢 Option+←/→（编辑器按词移动），Win 不能抢 Ctrl+-（缩放）。 */
+  const savedIsMac = G0.isMacPlatform
+  try {
+    G0.isMacPlatform = () => true
+    check('shortcut: mac Ctrl+- / Ctrl+Shift+- = navBack / navForward',
+      G0.shortcutAction({ ...base, ctrlKey: true, key: '-', code: 'Minus' }) === 'navBack' &&
+      G0.shortcutAction({ ...base, ctrlKey: true, shiftKey: true, key: '_', code: 'Minus' }) === 'navForward')
+    check('shortcut: mac Option+Arrow still ignored for navigation',
+      G0.shortcutAction({ ...base, altKey: true, key: 'ArrowLeft', code: 'ArrowLeft' }) === null)
+    G0.isMacPlatform = () => false
+    check('shortcut: Windows Alt+Left / Alt+Right = navBack / navForward',
+      G0.shortcutAction({ ...base, altKey: true, key: 'ArrowLeft', code: 'ArrowLeft' }) === 'navBack' &&
+      G0.shortcutAction({ ...base, altKey: true, key: 'ArrowRight', code: 'ArrowRight' }) === 'navForward')
+    check('shortcut: Windows Ctrl+- remains unbound', G0.shortcutAction({ ...base, ctrlKey: true, key: '-', code: 'Minus' }) === null)
+  } finally {
+    G0.isMacPlatform = savedIsMac
+  }
   check('shortcut list has clearTerminal', Array.isArray(G0.SHORTCUTS) && G0.SHORTCUTS.some((entry) => entry.action === 'clearTerminal'))
   check('shortcut key text renders', mac ? G0.shortcutKeyText(G0.SHORTCUTS[0]) === '⌘S' : G0.shortcutKeyText(G0.SHORTCUTS[0]) === 'Ctrl+S', G0.shortcutKeyText(G0.SHORTCUTS[0]))
   /* 删文件 / 还原改动 / 文件消失时，缓冲区要按路径（含目录前缀）一起丢弃 */
@@ -309,6 +326,32 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
     const entry = G0.SHORTCUTS.find((item) => item.action === action)
     return entry !== undefined && entry.shift === true
   }))
+}
+
+/* ── 跳转历史（后退/前进 + 按项目隔离） ─────────────────────────────────── */
+if (windowStub.__IDE_CODE__?.G?.createNavigationHistory !== undefined) {
+  const G0 = windowStub.__IDE_CODE__.G
+  const nav = G0.createNavigationHistory(3)
+  const a = { path: 'a.js', line: 1, column: 1 }
+  const b = { path: 'a.js', line: 20, column: 5 }
+  const c = { path: 'b.js', line: 3, column: 2 }
+  const d = { path: 'c.js', line: 8, column: 1 }
+  const e = { path: 'd.js', line: 9, column: 1 }
+  check('nav: record pushes departure and enables back', nav.record('r1', a, b) === true && nav.availability('r1').back === true && nav.availability('r1').forward === false)
+  check('nav: same departure/target is not recorded', nav.record('r1', a, a) === false && nav.peekBack('r1').path === 'a.js')
+  nav.record('r1', b, c)
+  const wentBack = nav.commitBack('r1', c)
+  check('nav: back pops nearest departure and fills forward', wentBack?.line === 20 && nav.peekBack('r1').line === 1 && nav.peekForward('r1').path === 'b.js' && nav.availability('r1').back === true)
+  const wentForward = nav.commitForward('r1', b)
+  check('nav: forward returns to prior current', wentForward?.path === 'b.js' && nav.peekBack('r1').line === 20 && nav.availability('r1').forward === false)
+  nav.commitBack('r1', c)
+  check('nav: record clears forward stack', nav.record('r1', b, e) === true && nav.availability('r1').forward === false && nav.peekBack('r1').line === 20)
+  nav.record('r1', c, d)
+  check('nav: cap trims oldest entries', nav.record('r1', d, e) === true && nav.commitBack('r1', e)?.line === 8 && nav.commitBack('r1', d)?.line === 3 && nav.commitBack('r1', c)?.line === 20 && nav.peekBack('r1') === null)
+  check('nav: projects keep isolated histories', nav.record('r2', d, e) === true && nav.peekBack('r2').path === 'c.js' && nav.availability('r3').back === false)
+  check('nav: invalid departure ignored', nav.record('r2', null, e) === false && nav.peekBack('r2').path === 'c.js')
+  check('nav: keyboard entries present in help and command palette',
+    ['navBack', 'navForward'].every((action) => G0.SHORTCUTS.some((entry) => entry.action === action) && G0.COMMAND_ENTRIES.some((entry) => entry[0] === action)))
 }
 
 /* ── Git Graph 泳道布局 ─────────────────────────────────────────────────── */

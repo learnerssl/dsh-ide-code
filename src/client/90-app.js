@@ -286,6 +286,77 @@ G.workspaceSession = Object.freeze({
   parse: parseWorkspaceSession,
 })
 
+/**
+ * 跳转历史（按工作区隔离，只活在本次插件运行内）。
+ * back / forward 都用栈顶存最近一条；当前光标位置由调用方实时采集，不重复存一份。
+ */
+G.createNavigationHistory = function createNavigationHistory(limit) {
+  const cap = Number.isInteger(limit) && limit > 0 ? limit : 50
+  const buckets = new Map()
+  const clean = (value) => {
+    if (value === null || value === undefined || typeof value.path !== 'string' || value.path === '') return null
+    const line = Number(value.line)
+    const column = Number(value.column)
+    return {
+      path: value.path,
+      line: Number.isFinite(line) && line >= 1 ? Math.trunc(line) : 1,
+      column: Number.isFinite(column) && column >= 1 ? Math.trunc(column) : 1,
+    }
+  }
+  const same = (a, b) => a.path === b.path && a.line === b.line && a.column === b.column
+  const bucket = (root) => {
+    const key = typeof root === 'string' ? root : ''
+    if (!buckets.has(key)) buckets.set(key, { back: [], forward: [] })
+    return buckets.get(key)
+  }
+  const pushUnique = (list, entry) => {
+    const last = list[list.length - 1]
+    if (last !== undefined && same(last, entry)) return
+    list.push(entry)
+    if (list.length > cap) list.splice(0, list.length - cap)
+  }
+  return {
+    record(root, from, to) {
+      const source = clean(from)
+      const target = clean(to)
+      if (typeof root !== 'string' || root === '' || source === null) return false
+      if (target !== null && same(source, target)) return false
+      const state = bucket(root)
+      pushUnique(state.back, source)
+      state.forward.length = 0
+      return true
+    },
+    peekBack(root) {
+      const state = buckets.get(root)
+      return state === undefined || state.back.length === 0 ? null : state.back[state.back.length - 1]
+    },
+    peekForward(root) {
+      const state = buckets.get(root)
+      return state === undefined || state.forward.length === 0 ? null : state.forward[state.forward.length - 1]
+    },
+    commitBack(root, current) {
+      const state = buckets.get(root)
+      if (state === undefined || state.back.length === 0) return null
+      const target = state.back.pop()
+      const here = clean(current)
+      if (here !== null && !same(here, target)) pushUnique(state.forward, here)
+      return target
+    },
+    commitForward(root, current) {
+      const state = buckets.get(root)
+      if (state === undefined || state.forward.length === 0) return null
+      const target = state.forward.pop()
+      const here = clean(current)
+      if (here !== null && !same(here, target)) pushUnique(state.back, here)
+      return target
+    },
+    availability(root) {
+      const state = buckets.get(root)
+      return state === undefined ? { back: false, forward: false } : { back: state.back.length > 0, forward: state.forward.length > 0 }
+    },
+  }
+}
+
 G.IdeApp = function IdeApp(props) {
   const t = G.useT()
   const theme = G.useTheme()
@@ -376,6 +447,68 @@ G.IdeApp = function IdeApp(props) {
   const selectionTimerRef = useRef(null)
   const pendingSelectionRef = useRef(null)
   const flushBuffersRef = useRef(null)
+  /* ── 跳转历史（⌘/Ctrl 快捷键与标签栏前进后退按钮共用） ───────────── */
+  const navHistoryRef = useRef(null)
+  if (navHistoryRef.current === null) navHistoryRef.current = G.createNavigationHistory(50)
+  const navBusyRef = useRef(false)
+  /* 连续按后退时编辑器 reveal 有 ~80ms 延迟：这期间把「上一次跳转目标」当作当前位置，
+     否则第二次后退采集到的还是旧光标，会把中转位置从前进栈里漏掉。 */
+  const navPendingRef = useRef(null)
+  const [navAvailability, setNavAvailability] = useState({ back: false, forward: false })
+  const syncNavAvailability = useCallback(() => {
+    const next = navHistoryRef.current.availability(G.projectRoot)
+    setNavAvailability((prev) => (prev.back === next.back && prev.forward === next.forward ? prev : next))
+  }, [])
+  const captureNavLocation = useCallback(() => {
+    const root = G.projectRoot
+    if (typeof root !== 'string' || root === '') return null
+    const pending = navPendingRef.current
+    if (pending !== null) {
+      const cursor = G.cursorStore?.get?.() ?? null
+      const cursorLine = cursor === null ? -1 : Number(cursor.line)
+      const cursorColumn = cursor === null ? -1 : Number(cursor.column)
+      const cursorPath = cursor === null ? '' : ideNormalizeProjectPath(cursor.path ?? '')
+      if (pending.root !== root || Date.now() > pending.expiresAt) {
+        navPendingRef.current = null
+      } else if (cursorPath === pending.location.path && Math.trunc(cursorLine) === pending.location.line && Math.trunc(cursorColumn) === pending.location.column) {
+        navPendingRef.current = null
+      } else {
+        return pending.location
+      }
+    }
+    const currentActive = activePathRef.current
+    if (typeof currentActive !== 'string' || currentActive === '') return null
+    const path = ideNormalizeProjectPath(currentActive)
+    if (path === '') return null
+    const tab = (tabsRef.current ?? []).find((item) => ideNormalizeProjectPath(item.path) === path)
+    if (tab === undefined || tab.kind === 'graph' || tab.kind === 'history' || tab.kind === 'diff') return null
+    const cursor = G.cursorStore?.get?.() ?? null
+    const same = cursor !== null && ideNormalizeProjectPath(cursor.path ?? '') === path
+    const line = same ? Number(cursor.line) : 1
+    const column = same ? Number(cursor.column) : 1
+    return {
+      path,
+      line: Number.isFinite(line) && line >= 1 ? Math.trunc(line) : 1,
+      column: Number.isFinite(column) && column >= 1 ? Math.trunc(column) : 1,
+    }
+  }, [])
+  const recordNav = useCallback((from, to) => {
+    const root = G.projectRoot
+    if (typeof root !== 'string' || root === '') return
+    if (navHistoryRef.current.record(root, from, to)) syncNavAvailability()
+  }, [syncNavAvailability])
+  /** 切换普通标签：先采集出发位置，再切 activePath。项目恢复/关闭标签不经过这里。 */
+  const activateTab = useCallback((rawPath) => {
+    if (typeof rawPath !== 'string' || rawPath === '') return
+    const path = ideNormalizeProjectPath(rawPath)
+    const current = activePathRef.current === null ? '' : ideNormalizeProjectPath(activePathRef.current)
+    if (path === '' || path === current) return
+    const from = captureNavLocation()
+    flushBuffersRef.current?.()
+    activePathRef.current = path
+    setActivePath(path)
+    recordNav(from, { path, line: 1, column: 1 })
+  }, [captureNavLocation, recordNav])
   /* 被自检拦下的文件：自动保存必须跳过它们，否则 700ms 后照样把有错误的草稿写进磁盘，
      拦不拦等于没拦。只有用户再次显式 ⌘S（重新自检）或标签关掉才解除。 */
   const pipelineBlockedRef = useRef(new Set())
@@ -491,7 +624,9 @@ G.IdeApp = function IdeApp(props) {
     sessionGenerationRef.current += 1
     restoringRootRef.current = nextRoot
     restoreTaskRef.current = null
+    navPendingRef.current = null
     G.projectRoot = nextRoot
+    syncNavAvailability()
     setProject(value)
     writeJson(IDE_LS.project, nextRoot)
     try {
@@ -512,7 +647,7 @@ G.IdeApp = function IdeApp(props) {
     setRefreshToken((token) => token + 1)
     setGitRefreshToken((token) => token + 1)
     setSshRefreshToken((token) => token + 1)
-  }, [])
+  }, [syncNavAvailability])
 
   const openProjectPath = useCallback(async (path) => {
     setBootError('')
@@ -742,6 +877,7 @@ G.IdeApp = function IdeApp(props) {
     const path = ideNormalizeProjectPath(rawPath)
     if (path === '') return
     const preview = options !== null && options !== undefined && options.preview === true
+    const navFrom = options?.history === false || options?.silent === true ? null : captureNavLocation()
     flushBuffersRef.current?.()
     const existing = tabs.find((tab) => ideNormalizeProjectPath(tab.path) === path)
     if (existing !== undefined) {
@@ -754,6 +890,9 @@ G.IdeApp = function IdeApp(props) {
       } catch {
         /* ignore */
       }
+      const existingPath = ideNormalizeProjectPath(existing.path)
+      if (navFrom !== null && navFrom.path !== existingPath) recordNav(navFrom, { path: existingPath, line: 1, column: 1 })
+      activePathRef.current = existingPath
       setActivePath(existing.path)
       return true
     }
@@ -762,6 +901,7 @@ G.IdeApp = function IdeApp(props) {
       /* 读盘期间切了项目：旧项目的内容不能写进新项目的标签区（会被当成新项目的文件） */
       if (G.projectRoot !== project.root) return false
       const nextTab = { ...doc, savedContent: doc.content, dirty: false, savedRevision: doc.revision }
+      const targetPath = ideNormalizeProjectPath(doc.path ?? path)
       if (preview === true) {
         /* 预览标签全局只有一个：找到干净的那个原地替换，不新增标签 */
         const previewTab = tabs.find((tab) => tab.preview === true && tab.dirty !== true && tab.kind !== 'diff' && tab.kind !== 'history')
@@ -771,8 +911,10 @@ G.IdeApp = function IdeApp(props) {
           setTabs((current) => current.map((tab) => (
             tab.path === previewTab.path ? { ...nextTab, preview: true } : tab
           )))
+          recordNav(navFrom, { path: replacedPath, line: 1, column: 1 })
+          activePathRef.current = replacedPath
           setActivePath(replacedPath)
-          return
+          return true
         }
         setTabs((current) => (
           current.some((tab) => ideNormalizeProjectPath(tab.path) === ideNormalizeProjectPath(doc.path ?? path))
@@ -787,13 +929,15 @@ G.IdeApp = function IdeApp(props) {
             : [...current, nextTab]
         ))
       }
-      setActivePath(ideNormalizeProjectPath(doc.path ?? path))
+      recordNav(navFrom, { path: targetPath, line: 1, column: 1 })
+      activePathRef.current = targetPath
+      setActivePath(targetPath)
       return true
     } catch (error) {
       if (options?.silent !== true) setBanner(G.errorText(error))
       return false
     }
-  }, [project, tabs])
+  }, [project, tabs, captureNavLocation, recordNav])
 
   /** 双击标签/文件：把预览标签固定成普通标签。 */
   const pinTab = useCallback((rawPath) => {
@@ -802,25 +946,51 @@ G.IdeApp = function IdeApp(props) {
   }, [])
 
   /* 从搜索/定位结果打开文件并跳到指定行列（等 tab 切换完成后再触发编辑器 reveal） */
-  const openFileAt = useCallback(async (rawPath, line, column) => {
+  const openFileAt = useCallback(async (rawPath, line, column, options) => {
     if (typeof rawPath !== 'string' || rawPath === '') return false
     const path = ideNormalizeProjectPath(rawPath)
-    const opened = await openFile(path)
+    const record = options?.history !== false
+    const navFrom = record ? captureNavLocation() : null
+    const opened = await openFile(path, { ...(options ?? {}), history: false })
     if (opened === false) return false
     const targetLine = Number.isFinite(Number(line)) ? Math.max(1, Math.trunc(Number(line))) : 1
     const targetColumn = Number.isFinite(Number(column)) ? Math.max(1, Math.trunc(Number(column))) : 1
     const target = { path, line: targetLine, column: targetColumn }
+    if (record) recordNav(navFrom, target)
     const currentActive = activePathRef.current === null ? null : ideNormalizeProjectPath(activePathRef.current)
     if (currentActive === path) {
       /* 文件本来就打开着：编辑器/model 已就绪，延迟一帧即可 */
       window.setTimeout(() => {
         try { G.bus.emit('editor:reveal', target) } catch { /* ignore */ }
       }, 80)
-      return
+      return true
     }
     /* 文件未打开：交给 activePath effect，在 tab 真正切过去之后再 reveal（避免固定 120ms 的竞态） */
     pendingOpenAtRef.current = target
-  }, [openFile])
+    return true
+  }, [openFile, captureNavLocation, recordNav])
+
+  /** 后退（-1）/ 前进（+1）：重放历史位置时不记录新历史，失败则保持两个栈原样。 */
+  const navigateHistory = useCallback(async (direction) => {
+    const root = G.projectRoot
+    if (typeof root !== 'string' || root === '') return
+    if (navBusyRef.current === true) return
+    const nav = navHistoryRef.current
+    const target = direction < 0 ? nav.peekBack(root) : nav.peekForward(root)
+    if (target === null) return
+    const current = captureNavLocation()
+    navBusyRef.current = true
+    try {
+      const opened = await openFileAt(target.path, target.line, target.column, { history: false })
+      if (opened === false) return
+      if (direction < 0) nav.commitBack(root, current)
+      else nav.commitForward(root, current)
+      navPendingRef.current = { root, location: target, expiresAt: Date.now() + 500 }
+      syncNavAvailability()
+    } finally {
+      navBusyRef.current = false
+    }
+  }, [openFileAt, captureNavLocation, syncNavAvailability])
 
   /* 恢复某工作区的普通标签与当前标签光标：只打开仍在磁盘上的文件；缺失/目录静默跳过 */
   const restoreWorkspaceSession = useCallback(async (root, session, generation) => {
@@ -3158,13 +3328,13 @@ G.IdeApp = function IdeApp(props) {
       if (tabs.length < 2) return
       const index = tabs.findIndex((tab) => tab.path === activePath)
       const next = tabs[(index + 1 + tabs.length) % tabs.length]
-      if (next !== undefined) setActivePath(next.path)
+      if (next !== undefined) activateTab(next.path)
     },
     prevTab: () => {
       if (tabs.length < 2) return
       const index = tabs.findIndex((tab) => tab.path === activePath)
       const next = tabs[(index - 1 + tabs.length) % tabs.length]
-      if (next !== undefined) setActivePath(next.path)
+      if (next !== undefined) activateTab(next.path)
     },
     shortcutsDialog: () => setShortcutsOpen((open) => open === false),
     shortcuts: () => {
@@ -3205,6 +3375,8 @@ G.IdeApp = function IdeApp(props) {
       if (G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') G.bus.emit('editor:command', 'editor.action.quickOutline')
     },
     workspaceSymbol: () => { void openWorkspaceSymbols() },
+    navBack: () => { void navigateHistory(-1) },
+    navForward: () => { void navigateHistory(1) },
     runTask: () => { void openTaskPicker() },
     rerunTask: () => { rerunTask() },
     languageStatus: () => {
@@ -3260,7 +3432,7 @@ G.IdeApp = function IdeApp(props) {
       setBanner(t('ref.inserted'))
       window.setTimeout(() => { setBanner('') }, 2400)
     },
-  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, project, t])
+  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, project, t, activateTab, navigateHistory])
 
   /** 选择器选中后的分派：文件 → 打开；命令 → 跑对应 handler；任务 → 丢进终端。 */
   const onPickerPick = useCallback((item) => {
@@ -3401,12 +3573,45 @@ G.IdeApp = function IdeApp(props) {
       })),
   )
 
+  const shortcutText = (action) => {
+    const entry = (G.SHORTCUTS ?? []).find((item) => item.action === action)
+    return entry === undefined ? '' : G.shortcutKeyText(entry)
+  }
+  const navButtons =
+    tabs.length === 0
+      ? null
+      : h(
+          'div',
+          { className: 'ide-nav-btns' },
+          h(
+            G.IconButton,
+            {
+              className: 'ide-nav-btn',
+              title: `${t('nav.back')}${shortcutText('navBack') === '' ? '' : ` (${shortcutText('navBack')})`}`,
+              disabled: navAvailability.back !== true,
+              onClick: () => { void navigateHistory(-1) },
+            },
+            h(G.Icon, { name: 'arrow-left', size: 14 }),
+          ),
+          h(
+            G.IconButton,
+            {
+              className: 'ide-nav-btn',
+              title: `${t('nav.forward')}${shortcutText('navForward') === '' ? '' : ` (${shortcutText('navForward')})`}`,
+              disabled: navAvailability.forward !== true,
+              onClick: () => { void navigateHistory(1) },
+            },
+            h(G.Icon, { name: 'arrow-right', size: 14 }),
+          ),
+        )
+
   const editorTabs =
     tabs.length === 0
       ? null
       : h(
           'div',
           { className: 'ide-tabs' },
+          navButtons,
           ...tabs.map((tab) =>
             h(
               'div',
@@ -3531,9 +3736,8 @@ G.IdeApp = function IdeApp(props) {
   }, [scheduleSessionSave])
   const handleEditorSave = useCallback((path) => { void saveFileWithPipeline(path) }, [saveFileWithPipeline])
   const handleSelectTab = useCallback((path) => {
-    flushBuffersRef.current?.()
-    setActivePath(path)
-  }, [])
+    activateTab(path)
+  }, [activateTab])
   useEffect(() => () => {
     if (flushTimerRef.current !== null) { window.clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
     if (selectionTimerRef.current !== null) { window.clearTimeout(selectionTimerRef.current); selectionTimerRef.current = null }

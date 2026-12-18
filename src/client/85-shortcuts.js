@@ -52,6 +52,18 @@ G.shortcutAction = function shortcutAction(event) {
     && (event.metaKey === true || event.ctrlKey === true)) return 'rerunTask'
   /* Windows/Linux 没有 ⌥：按快捷键表登记的组合补 Ctrl+Shift+T */
   if (event.altKey === false && event.ctrlKey === true && event.shiftKey === true && taskKey) return 'runTask'
+  /* 导航历史：Windows/Linux 用 Alt+←/→；macOS 用 Ctrl+- / Ctrl+Shift+-（⌘[-] 留给 DSH 经典界面） */
+  const arrowLeft = key === 'arrowleft' || code === 'ArrowLeft'
+  const arrowRight = key === 'arrowright' || code === 'ArrowRight'
+  if (taskKey === false && event.altKey === true && event.ctrlKey !== true && event.metaKey !== true && (arrowLeft || arrowRight)) {
+    return G.isMacPlatform() === true ? null : (arrowLeft ? 'navBack' : 'navForward')
+  }
+  if (arrowLeft === false && arrowRight === false) {
+    const minusKey = key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract'
+    if (G.isMacPlatform() === true && event.ctrlKey === true && event.metaKey !== true && event.altKey !== true && minusKey) {
+      return event.shiftKey === true ? 'navForward' : 'navBack'
+    }
+  }
   if (event.altKey === true) return null
   const isBackquote = code === 'Backquote' || key === '`' || key === '~'
   const mac = G.isMacPlatform()
@@ -776,6 +788,8 @@ G.SHORTCUTS = [
   { action: 'commands', labelKey: 'palette.palette', keys: ['P'], shift: true },
   { action: 'quickOutline', labelKey: 'palette.quickOutline', keys: ['O'], shift: true },
   { action: 'workspaceSymbol', labelKey: 'palette.workspaceSymbol', keys: ['T'], shift: false },
+  { action: 'navBack', labelKey: 'shortcuts.navBack', keys: [], shift: false, macText: '⌃-', otherText: 'Alt+←' },
+  { action: 'navForward', labelKey: 'shortcuts.navForward', keys: [], shift: false, macText: '⌃⇧-', otherText: 'Alt+→' },
   { action: 'runTask', labelKey: 'palette.runTask', keys: [], shift: false, macText: '⌥⇧T', otherText: 'Ctrl+Shift+T' },
   { action: 'rerunTask', labelKey: 'tasks.rerunLast', keys: [], shift: false, macText: '⌥⌘T', otherText: 'Ctrl+Alt+T' },
   { action: 'insertSelectionRef', labelKey: 'palette.insertSelectionRef', keys: [], shift: false, macText: '⌥⌘↵', otherText: 'Ctrl+Alt+Enter' },
@@ -790,6 +804,8 @@ G.COMMAND_ENTRIES = [
   ['commands', 'palette.palette'],
   ['quickOutline', 'palette.quickOutline'],
   ['workspaceSymbol', 'palette.workspaceSymbol'],
+  ['navBack', 'shortcuts.navBack'],
+  ['navForward', 'shortcuts.navForward'],
   ['runTask', 'palette.runTask'],
   ['rerunTask', 'tasks.rerunLast'],
   ['insertSelectionRef', 'palette.insertSelectionRef'],
