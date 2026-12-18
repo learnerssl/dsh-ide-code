@@ -3348,10 +3348,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               const root = modelsRootRef.current
               if (root === null || root === undefined || root === '') return
               const version = typeof model.getVersionId === 'function' ? model.getVersionId() : 0
+              /* 三路检查共用一次取内容：PHP 原本 lint/lsp/embedded 各 getValue 一次，
+                 大文件下等于整篇文档复制三遍并跨 IPC 传三份。末尾的 versionId 校验仍会让
+                 编辑期间的旧结果作废，复用同一份内容不改变行为。 */
+              const content = model.getValue()
               let result = null
               if (language === 'php' || language === 'javascript' || language === 'typescript') {
                 try {
-                  result = await G.api('lint.javascript', { root, path, language, content: model.getValue() })
+                  result = await G.api('lint.javascript', { root, path, language, content })
                 } catch {
                   return
                 }
@@ -3364,7 +3368,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               let semantic = []
               if (IDE_LSP_LANGUAGES.has(language)) {
                 try {
-                  const extra = await G.api('lsp.diagnostics', { root, path, language, content: model.getValue() })
+                  const extra = await G.api('lsp.diagnostics', { root, path, language, content })
                   semantic = Array.isArray(extra?.diagnostics) ? extra.diagnostics : []
                 } catch {
                   semantic = []
@@ -3374,7 +3378,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                  失败一律吞掉，不能连累已有诊断。 */
               if (IDE_EMBEDDED_LANGUAGES.has(language)) {
                 try {
-                  const extra = await G.api('embedded.diagnostics', { root, path, language, content: model.getValue() })
+                  const extra = await G.api('embedded.diagnostics', { root, path, language, content })
                   const list = Array.isArray(extra?.diagnostics) ? extra.diagnostics : []
                   semantic = [...semantic, ...list]
                 } catch {

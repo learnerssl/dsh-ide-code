@@ -925,5 +925,28 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('patchTab is declared before draft recovery callback (no render-time TDZ)', patchDecl > 0 && draftDecl > patchDecl)
 }
 
+/* 性能：诊断阶段只复制一次文档内容给三路检查；搜索结果渲染有低于后端的上限。 */
+{
+  const editorSource = readFileSync(join(root, 'src/client/20-editor.js'), 'utf8')
+  const start = editorSource.indexOf('const runLint = async (model, path) => {')
+  const end = editorSource.indexOf('const scheduleLint = (model, path) => {', start)
+  const body = start > 0 && end > start ? editorSource.slice(start, end) : ''
+  const copies = (body.match(/model\.getValue\(\)/g) ?? []).length
+  check('lint copies document once for all three checks', start > 0 && end > start && copies === 1, `getValue calls=${copies}`)
+
+  const limiter = G.limitSearchRender
+  check('limitSearchRender null passes through', typeof limiter === 'function' && limiter(null) === null)
+  const view = { files: [
+    { path: 'a.js', matches: [{ line: 1 }, { line: 2 }, { line: 3 }] },
+    { path: 'b.js', matches: [{ line: 4 }, { line: 5 }] },
+  ], total: 5 }
+  const capped = limiter(view, 1, 2)
+  check('limitSearchRender caps files and matches, counts hidden', capped.files.length === 1 && capped.files[0].matches.length === 2 && capped.total === 2 && capped.renderHidden === 3, JSON.stringify(capped))
+  const wide = limiter(view, 10, 10)
+  check('limitSearchRender keeps all when under cap', wide.files.length === 2 && wide.total === 5 && wide.renderHidden === 0, JSON.stringify(wide))
+  const noMatches = limiter({ files: [{ path: 'x.js', matches: [] }], total: 0 }, 10, 10)
+  check('limitSearchRender drops empty files', noMatches.files.length === 0 && noMatches.total === 0, JSON.stringify(noMatches))
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

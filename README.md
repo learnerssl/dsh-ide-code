@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-215%20%2F%20451%20%2F%2018%20%2F%2099-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-220%20%2F%20451%20%2F%2018%20%2F%2099-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -236,7 +236,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
-- **未发布**：保存版本冲突升级为左右可编辑对比合并（磁盘再次变化时刷新左侧保留草稿）；未保存草稿自动本地备份并在重启后提示恢复；`⌘⇧T` / `Ctrl+Shift+T` 重开刚关闭的标签。
+- **未发布**：保存版本冲突升级为左右可编辑对比合并（磁盘再次变化时刷新左侧保留草稿）；未保存草稿自动本地备份并在重启后提示恢复；`⌘⇧T` / `Ctrl+Shift+T` 重开刚关闭的标签；修复草稿恢复时的覆盖层崩溃；诊断内容单次取值与搜索结果渲染上限优化。
 - **1.14.1**：修复 1.14.0 与 DSH 内置快捷键默认绑定冲突导致 web boot 失败的问题；IDE 快捷键不再注册到原生表，改为 IDE 模式内改派被占用的内置命令。
 - **1.14.0**：新增跳转历史、Markdown 预览、LSP 跨文件重命名 / 快速修复 / 工作区符号与任务运行器增强；修复桌面图片预览、跨项目竞态、文件写盘边界、LSP / 终端 / 聊天流并发与 Diff 快捷键，并补齐 Windows / Linux / macOS 回归测试。
 - **1.13.0**：新增跨语言能力矩阵 `shared/languages.js` 作为单一来源，接入 Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 的外部 LSP 与外部格式化器；状态栏与命令面板显示当前语言能力（内置 / 已连接 / 缺失 / 仅高亮）；README 增加由脚本生成的完整语言能力矩阵。

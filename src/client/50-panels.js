@@ -5,6 +5,29 @@
 
 const IDE_EXPLORER_MOVE_TYPE = 'application/x-ide-explorer-move'
 
+/* 搜索结果渲染上限：后端已封顶 200 文件 / 500 匹配（host/fs.js），这里再压一档，
+   避免一次输入就在搜索面板里建上千个 DOM 行。只截渲染，不改搜索结果与替换的完整数据。 */
+G.limitSearchRender = function limitSearchRender(view, maxFiles, maxMatches) {
+  if (view === null || view === undefined) return null
+  const fileCap = Number.isInteger(maxFiles) && maxFiles > 0 ? maxFiles : 100
+  const matchCap = Number.isInteger(maxMatches) && maxMatches > 0 ? maxMatches : 300
+  const files = []
+  let shown = 0
+  let hidden = 0
+  for (const file of Array.isArray(view.files) ? view.files : []) {
+    const matches = Array.isArray(file?.matches) ? file.matches : []
+    if (files.length >= fileCap) {
+      hidden += matches.length
+      continue
+    }
+    const take = Math.min(matches.length, Math.max(0, matchCap - shown))
+    if (take > 0) files.push({ ...file, matches: matches.slice(0, take) })
+    shown += take
+    hidden += matches.length - take
+  }
+  return { files, total: shown, renderHidden: hidden }
+}
+
 /* ── 资源管理器 ────────────────────────────────────────────────────────── */
 G.Explorer = function Explorer(props) {
   const t = G.useT()
@@ -856,14 +879,20 @@ G.SearchPanel = function SearchPanel(props) {
     return { ...result, files, total }
   }, [result, ignored, matchKey])
 
+  const renderedView = G.limitSearchRender(view, 100, 300)
+
   const summary = (() => {
     if (status === 'loading') return t('search.searching')
     if (status === 'error' || view === null) return ''
     if (view.total === 0) return view.truncated === true ? t('search.truncated') : t('search.noResult')
     const base = t('search.summary', { count: view.total, files: view.files.length })
     const skipped = Number(view.skippedLarge ?? 0) + Number(view.skippedBinary ?? 0)
-    const notes = [view.truncated === true ? t('search.truncated') : '', skipped > 0 ? t('search.skipped', { count: skipped }) : '']
-      .filter(Boolean)
+    const hidden = renderedView === null ? 0 : Number(renderedView.renderHidden ?? 0)
+    const notes = [
+      view.truncated === true ? t('search.truncated') : '',
+      skipped > 0 ? t('search.skipped', { count: skipped }) : '',
+      hidden > 0 ? t('search.renderLimit', { count: hidden }) : '',
+    ].filter(Boolean)
     return notes.length > 0 ? `${base} · ${notes.join(' · ')}` : base
   })()
 
@@ -1028,7 +1057,7 @@ G.SearchPanel = function SearchPanel(props) {
     return h(
       'div',
       { className: 'ide-search-results' },
-      ...view.files.map((file) => {
+      ...(renderedView === null ? [] : renderedView.files).map((file) => {
         const isCollapsed = collapsed[file.path] === true
         return h(
           'div',

@@ -16,6 +16,16 @@ function sliceComponent(src, name, nextName) {
   return src.slice(start, next);
 }
 
+/* SearchPanel 渲染时调用 G.limitSearchRender；切片只取组件本体，把源文件里的
+   同款纯函数定义一并注入，避免测试桩另写一份实现导致行为漂移。 */
+function searchRenderHelperSrc() {
+  const start = panelsSrc.indexOf('G.limitSearchRender = function');
+  const end = panelsSrc.indexOf('/* ── 资源管理器', start);
+  if (start < 0 || end < 0) throw new Error('missing limitSearchRender definition');
+  return panelsSrc.slice(start, end);
+}
+const SEARCH_RENDER_HELPER = searchRenderHelperSrc();
+
 function matchingBrace(src, open) {
   let depth = 0;
   let i = open;
@@ -169,7 +179,7 @@ function mountComponent(componentText, name) {
     React: h.React,
     ...h.React,
   });
-  vm.runInContext(`${componentText}\n;globalThis.__component = G.${name};`, ctx);
+  vm.runInContext(`${SEARCH_RENDER_HELPER}\n${componentText}\n;globalThis.__component = G.${name};`, ctx);
   const component = ctx.__component;
   return { h, G, ctx, timers, component, mount: (props) => h.mount(component, props), update: (props) => h.update(props) };
 }
