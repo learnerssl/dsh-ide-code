@@ -21,6 +21,7 @@ import * as project from '../host/project.js'
 import { ProjectRegistry } from '../host/context.js'
 import * as ssh from '../host/ssh.js'
 import * as terminal from '../host/terminal.js'
+import { resolveShellPath, terminalShellArgs, terminalTitleFor } from '../host/terminal-pty.js'
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
@@ -1981,6 +1982,77 @@ try {
   check('ws channel registered', router.sockets.some((item) => item.channel === 'terminal'))
   check('chat stream registered', router.streams.has('chat.stream'))
   check('api method count', router.methods.size >= 20, String(router.methods.size))
+
+  /* 桌面壳 dsh-app:// 页面：自定义 HTTP 路由会被 DSH 默认鉴权和来源围栏拦下（纯文本 unauthorized/403），
+     终端 SSE 必须在路由鉴权之前的 webserver/request 中间件里自行校验票据并接管响应。 */
+  console.log('terminal desktop SSE transport')
+  {
+    const middlewareRouter = makeRouter()
+    let middleware = null
+    let registeredRoute = false
+    const fakeCtx = {
+      get: () => undefined,
+      webServer: {
+        register() {
+          registeredRoute = true
+          return () => {}
+        },
+        registerUpgrade() {
+          registeredRoute = true
+          return () => {}
+        },
+      },
+      on(event, handler) {
+        if (event === 'webserver/request') middleware = handler
+        return () => {
+          if (middleware === handler) middleware = null
+        }
+      },
+    }
+    terminal.register(middlewareRouter, { ctx: fakeCtx, projects: new ProjectRegistry() })
+    check('terminal SSE 走 webserver/request 中间件，不注册被默认鉴权拦截的路由', middleware !== null && !registeredRoute)
+    const makeResponse = () => ({
+      status: 0,
+      headers: {},
+      body: '',
+      writableEnded: false,
+      setHeader(key, value) {
+        this.headers[key.toLowerCase()] = value
+      },
+      writeHead(status, headers = {}) {
+        this.status = status
+        Object.assign(this.headers, headers)
+        return this
+      },
+      write(chunk) {
+        this.body += chunk
+        return true
+      },
+      end(chunk = '') {
+        this.body += chunk
+        this.writableEnded = true
+      },
+      once() {},
+    })
+    let nextCalls = 0
+    const res = makeResponse()
+    if (middleware !== null) await middleware({ method: 'GET', url: '/ide-code/terminal-stream', headers: {} }, res, async () => { nextCalls += 1 })
+    check('terminal SSE 请求由中间件接管且无票据返回 JSON 401', nextCalls === 0 && res.status === 401 && JSON.parse(res.body).error.code === 'unauthorized', `${res.status} ${res.body}`)
+    const otherRes = makeResponse()
+    if (middleware !== null) await middleware({ method: 'GET', url: '/other', headers: {} }, otherRes, async () => { nextCalls += 1 })
+    check('terminal SSE 中间件对其他路径继续 next', nextCalls === 1)
+    for (const dispose of middlewareRouter.disposers) dispose()
+  }
+
+  /* 终端跨平台纯逻辑：Windows PowerShell/cmd 参数分流、反斜杠 shell 标题、各平台默认 shell。 */
+  console.log('terminal cross-platform shell')
+  check('Windows PowerShell 传 -NoLogo', JSON.stringify(terminalShellArgs('win32', 'C:\\Windows\\System32\\powershell.exe')) === '["-NoLogo"]')
+  check('Windows cmd.exe 不传 -NoLogo', JSON.stringify(terminalShellArgs('win32', 'C:\\Windows\\System32\\cmd.exe')) === '[]')
+  check('Windows 反斜杠路径标题正确', terminalTitleFor('C:\\Program Files\\Git\\bin\\bash.exe') === 'bash', terminalTitleFor('C:\\Program Files\\Git\\bin\\bash.exe'))
+  const noShellExists = async () => false
+  check('Windows 默认回落 powershell.exe', (await resolveShellPath({ platform: 'win32', env: {}, exists: noShellExists })) === 'powershell.exe')
+  check('Windows 优先使用 COMSPEC', (await resolveShellPath({ platform: 'win32', env: { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' }, exists: noShellExists })) === 'C:\\Windows\\System32\\cmd.exe')
+  check('Apple Silicon macOS 默认 /bin/zsh', (await resolveShellPath({ platform: 'darwin', env: {}, exists: noShellExists })) === '/bin/zsh')
 } finally {
   rmSync(sandbox, { recursive: true, force: true })
 }

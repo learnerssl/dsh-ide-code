@@ -1,5 +1,5 @@
 /**
- * 终端能力：真实 PTY + WebSocket 桥 + 断线重连回放。
+ * 终端能力：真实 PTY + 桌面壳 SSE / 通用 WebSocket 桥 + 断线重连回放。
  *
  * 架构：
  *   - PTY 由 DSH Host 服务 `ctx.subprocess.spawnTerminal()` 分配（本地实现走 node-pty，
@@ -10,7 +10,12 @@
  *   - 每个终端保留最近 2MB 输出用于回放；客户端重连时带 `since=<已收字节数>`，
  *     服务端只补发缺失部分；缓冲已滑出窗口时先发 `{type:'reset'}` 再发完整回放。
  *
- * WS 协议（/ide-code/ws?channel=terminal&root=<enc>&id=<id>&since=<n>）：
+ * 传输：
+ *   - 桌面壳页面（dsh-app://）：/ide-code/terminal-stream SSE（票据），注册在 webserver/request
+ *     中间件里自行鉴权，绕过自定义路由的默认鉴权与来源围栏。
+ *   - 通用 WebSocket：/ide-code/ws?channel=terminal&root=<enc>&id=<id>&since=<n>（标准路由鉴权）。
+ *
+ * WS 协议：
  *   客户端 → { type:'input', data } / { type:'resize', cols, rows }
  *   服务端 → { type:'output', data, offset?, replay? } / { type:'reset' } /
  *            { type:'exit', code, signal? } / { type:'error', message }
@@ -18,8 +23,7 @@
  */
 import { appendFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { WebSocketServer } from 'ws'
-import { ApiError, parseWsJson, rejectionOf, wsJson } from './context.js'
+import { ApiError, parseWsJson, wsJson } from './context.js'
 import {
   clampInteger,
   DEFAULT_COLS,
@@ -708,10 +712,10 @@ export function register(router, env) {
 
   const webServer = env.ctx === undefined || env.ctx === null ? undefined : env.ctx.webServer
 
-  /* 直连真实 Host 的 SSE 通道（桌面壳 dsh-app:// 页面用；票据鉴权 + CORS）。 */
-  if (webServer !== undefined && webServer !== null && typeof webServer.register === 'function') {
-    let disposeSseRoute = null
-    let sseRetryTimer = null
+  /* 桌面壳 dsh-app:// 页面：webServer.register 路由默认 required 鉴权，且 connection 的
+     webserver/authorize 会按 http(s) Origin 来源围栏拒绝 dsh-app:// 页面；所以必须走路由
+     查找之前的 webserver/request 中间件，自行校验短期票据并接管响应（票据由已鉴权的 RPC 取）。 */
+  if (webServer !== undefined && webServer !== null && typeof env.ctx?.on === 'function') {
     const sseHandler = async (req, res) => {
       try {
         res.setHeader('access-control-allow-origin', '*')
@@ -818,116 +822,27 @@ export function register(router, env) {
         }
       }
     }
-    const installSse = (attempt = 0) => {
-      if (disposed) return
+    const middleware = async (req, res, next) => {
+      let pathname
       try {
-        disposeSseRoute = webServer.register({ kind: 'exact', path: '/ide-code/terminal-stream', handler: sseHandler })
-        debugLog('sse2-route-installed')
-      } catch (error) {
-        if (attempt < 30) {
-          sseRetryTimer = setTimeout(() => installSse(attempt + 1), 50)
-          sseRetryTimer.unref?.()
-        } else {
-          debugLog('sse2-route-failed', String(error))
-        }
+        pathname = new URL(req.url ?? '/', 'http://dsh.local').pathname
+      } catch {
+        await next()
+        return
       }
+      if (pathname !== '/ide-code/terminal-stream') {
+        await next()
+        return
+      }
+      await sseHandler(req, res)
     }
-    installSse()
+    const disposeMiddleware = env.ctx.on('webserver/request', middleware)
+    debugLog('sse2-middleware-installed')
     router.onDispose(() => {
-      if (sseRetryTimer !== null) clearTimeout(sseRetryTimer)
-      if (typeof disposeSseRoute === 'function') {
-        try {
-          disposeSseRoute()
-        } catch {
-          /* ignore */
-        }
-      }
-    })
-  }
-
-  if (webServer !== undefined && webServer !== null && typeof webServer.registerUpgrade === 'function') {
-    let wss = null
-    let disposeRoute = null
-    let retryTimer = null
-    const installUpgrade = (attempt = 0) => {
-      if (disposed) return
       try {
-        wss = new WebSocketServer({ noServer: true, perMessageDeflate: false })
-        disposeRoute = webServer.registerUpgrade({
-          path: '/ide-code/ws-terminal',
-          handler: (req, socket, head) => {
-            if (disposed) {
-              socket.destroy()
-              return
-            }
-            let url
-            try {
-              url = new URL(req.url ?? '/', 'http://dsh.local')
-            } catch {
-              socket.destroy()
-              return
-            }
-            const ticket = url.searchParams.get('ticket') ?? ''
-            let authorized = ticketValid(ticket)
-            if (!authorized) {
-              try {
-                authorized = rejectionOf(env.ctx.connection, req) === undefined
-              } catch {
-                authorized = false
-              }
-              debugLog('terminal-ws', 'ticket-miss', 'cookie-auth=', authorized, 'host=', req.headers.host, 'origin=', req.headers.origin, 'sfs=', req.headers['sec-fetch-site'])
-            }
-            if (!authorized) {
-              socket.destroy()
-              return
-            }
-            try {
-              wss.handleUpgrade(req, socket, head, (connection) => {
-                try {
-                  handleSocket(connection, url)
-                } catch (error) {
-                  debugLog('terminal-ws', 'handler-error', String(error))
-                  try {
-                    connection.close(1011, 'terminal failed')
-                  } catch {
-                    /* ignore */
-                  }
-                }
-              })
-            } catch (error) {
-              debugLog('terminal-ws', 'upgrade-error', String(error))
-              socket.destroy()
-            }
-          },
-        })
-        debugLog('terminal-ws', 'route-installed')
-      } catch (error) {
-        // 上一代作用域的升级路由可能还没释放：稍后重试（最多 ~1.5s）
-        if (attempt < 30) {
-          retryTimer = setTimeout(() => installUpgrade(attempt + 1), 50)
-          retryTimer.unref?.()
-        } else {
-          debugLog('terminal-ws', 'route-install-failed', String(error))
-        }
-      }
-    }
-    installUpgrade()
-    router.onDispose(() => {
-      disposed = true
-      if (retryTimer !== null) clearTimeout(retryTimer)
-      if (typeof disposeRoute === 'function') {
-        try {
-          disposeRoute()
-        } catch {
-          /* ignore */
-        }
-      }
-      if (wss !== null) {
-        try {
-          wss.close()
-        } catch {
-          /* ignore */
-        }
+        if (typeof disposeMiddleware === 'function') disposeMiddleware()
+      } catch {
+        /* ignore */
       }
     })
   }
