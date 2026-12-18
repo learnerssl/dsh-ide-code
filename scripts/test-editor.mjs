@@ -404,6 +404,45 @@ test('F2 重命名：PHP 变量替换保留 `$` 前缀', () => {
   assert.equal(applyRenames(content, edits, 'bar').count, 2)
 })
 
+test('标准 LSP 重命名：按 1-based 行列精确应用多编辑，不解释 newText 里的 $', () => {
+  const { applyWorkspaceEdits } = G.EditorPane.internals
+  const content = 'const foo = 1;\nconsole.log(foo);\n'
+  const applied = applyWorkspaceEdits(content, [
+    { line: 1, column: 7, endLine: 1, endColumn: 10, newText: 'bar' },
+    { line: 2, column: 13, endLine: 2, endColumn: 16, newText: '$&X' },
+  ])
+  assert.equal(applied.count, 2)
+  assert.equal(applied.content, 'const bar = 1;\nconsole.log($&X);\n', 'newText 原样落字，不能走 String.replace 的 $ 展开')
+  assert.equal(applyWorkspaceEdits(content, []).content, content)
+  assert.equal(applyWorkspaceEdits(content, []).count, 0)
+})
+
+test('标准 LSP 重命名：保留 CRLF 与行尾，插入编辑落在行尾不吞换行', () => {
+  const { applyWorkspaceEdits } = G.EditorPane.internals
+  const crlf = 'const a = 1;\r\nconst b = 2;\r\n'
+  const applied = applyWorkspaceEdits(crlf, [{ line: 2, column: 7, endLine: 2, endColumn: 8, newText: 'c' }])
+  assert.equal(applied.content, 'const a = 1;\r\nconst c = 2;\r\n')
+  const inserted = applyWorkspaceEdits('foo\nbar', [{ line: 1, column: 4, endLine: 1, endColumn: 4, newText: 'X' }])
+  assert.equal(inserted.content, 'fooX\nbar')
+})
+
+test('标准 LSP 重命名：越界、倒置、畸形或重叠编辑整批拒绝', () => {
+  const { applyWorkspaceEdits } = G.EditorPane.internals
+  const content = 'one\ntwo\n'
+  const base = { line: 1, column: 1, endLine: 1, endColumn: 2, newText: 'x' }
+  assert.throws(() => applyWorkspaceEdits(content, [{ ...base, line: 0 }]), /越界/)
+  assert.throws(() => applyWorkspaceEdits(content, [{ ...base, endLine: 9 }]), /越界/)
+  assert.throws(() => applyWorkspaceEdits(content, [{ ...base, column: 3, endColumn: 2 }]), /越界/)
+  assert.throws(() => applyWorkspaceEdits(content, [{ ...base, column: 1.5 }]), /无效/)
+  assert.throws(() => applyWorkspaceEdits(content, [{ ...base, newText: undefined }]), /无效/)
+  assert.throws(() => applyWorkspaceEdits(content, [base, { ...base, newText: 'y' }]), /重叠/)
+  /* 相邻不算重叠：前一个编辑的终点正好是后一个的起点 */
+  assert.equal(applyWorkspaceEdits('abc', [
+    { line: 1, column: 1, endLine: 1, endColumn: 2, newText: 'A' },
+    { line: 1, column: 2, endLine: 1, endColumn: 3, newText: 'B' },
+  ]).content, 'ABc')
+})
+
 test('worker 启动脚本：先加载 loader 并配置 paths.vs，再执行 workerMain', () => {
   const base = G.asset('monaco')
   const script = G.EditorPane.internals.workerScript(base)

@@ -26,6 +26,13 @@ function writeJson(key, value) {
   }
 }
 
+/** 每个工作区只记「上一次运行的任务」；不存输出、不跨项目串台。 */
+const IDE_LAST_TASK_KEY_PREFIX = 'ide-code:last-task:v1:'
+
+function ideLastTaskKey(root) {
+  return `${IDE_LAST_TASK_KEY_PREFIX}${String(root ?? '')}`
+}
+
 /** 最近会话列表（JSON 字符串，避免 selector 每次返回新数组导致频繁重渲染）。 */
 function selectRecentSessionsJson(state) {
   const sessions = state === null || state === undefined ? [] : Object.values(state.byId ?? {})
@@ -2953,7 +2960,43 @@ G.IdeApp = function IdeApp(props) {
     setPicker({ kind: 'commands', items: entries.map(([action, labelKey]) => ({ id: action, label: t(labelKey), hint: hintOf(action) })), loading: false })
   }, [t])
 
-  /** ⌥⇧T：任务运行器，读项目根的 package.json / composer.json。 */
+  /** 把一条任务命令送进工作区终端，并记下它作为该项目的「上次任务」。 */
+  const runTerminalTask = useCallback((item) => {
+    const root = project === null ? '' : project.root
+    if (root === '' || item === null || item === undefined) return
+    const id = typeof item.id === 'string' ? item.id.replace(/[\r\n]+/g, ' ').trim() : ''
+    if (id === '' || id === '__rerun__') return
+    const task = {
+      id,
+      label: typeof item.label === 'string' && item.label !== '' ? item.label : id,
+    }
+    writeJson(ideLastTaskKey(root), task)
+    patchUi({ terminalOpen: true })
+    /* 等终端面板挂载（首次打开时才创建会话）再投递命令 */
+    window.setTimeout(() => {
+      try {
+        G.bus.emit('terminal:send', { text: `${task.id}\n` })
+      } catch {
+        /* ignore */
+      }
+    }, 180)
+  }, [project, patchUi])
+
+  /** 重新运行当前工作区的上一条任务；没跑过就明确提示，不猜一条来跑。 */
+  const rerunTask = useCallback(() => {
+    const root = project === null ? '' : project.root
+    const last = root === '' ? null : readJson(ideLastTaskKey(root))
+    if (last === null || typeof last !== 'object' || typeof last.id !== 'string' || last.id.trim() === '') {
+      setBanner(t('tasks.rerunNone'))
+      return
+    }
+    runTerminalTask(last)
+  }, [project, runTerminalTask, t])
+
+  /**
+   * ⌥⇧T：任务运行器。根 package/composer/Makefile 之外，还会收集工作区各
+   * package.json 的 scripts 以及常见生态测试入口；具体解析规则在 G.taskItemsFromProject。
+   */
   const openTaskPicker = useCallback(async () => {
     const root = project === null ? '' : project.root
     if (root === '') {
@@ -2969,8 +3012,81 @@ G.IdeApp = function IdeApp(props) {
         return ''
       }
     }
-    const [packageText, composerText] = await Promise.all([readText('package.json'), readText('composer.json')])
-    setPicker({ kind: 'tasks', items: G.taskItemsFromManifests(packageText, composerText), loading: false })
+    let files = []
+    try {
+      const value = await G.api('fs.files', { root })
+      files = Array.isArray(value?.files) ? value.files.filter((path) => typeof path === 'string') : []
+    } catch {
+      files = []
+    }
+    const manifestPaths = files
+      .map((path) => path.replace(/\\/g, '/'))
+      .filter((path) => /(^|\/)package\.json$/.test(path)
+        && path !== 'package.json'
+        && !path.split('/').some((part) => part === 'node_modules' || part === '.git' || part === 'vendor'))
+      .sort((a, b) => a.split('/').length - b.split('/').length)
+      .slice(0, 100)
+    const [packageText, composerText, makefileText, manifests] = await Promise.all([
+      readText('package.json'),
+      readText('composer.json'),
+      readText('Makefile'),
+      Promise.all(manifestPaths.map(async (path) => ({ path, text: await readText(path) }))),
+    ])
+    const items = G.taskItemsFromProject({
+      packageText,
+      composerText,
+      makefileText,
+      files,
+      manifests,
+    })
+    const last = readJson(ideLastTaskKey(root))
+    const rerun = last !== null && typeof last === 'object' && typeof last.id === 'string' && last.id.trim() !== ''
+      ? [{
+          key: '__rerun__',
+          id: '__rerun__',
+          label: t('tasks.rerunLast'),
+          detail: `${t('tasks.lastDetail')} · ${typeof last.label === 'string' && last.label !== '' ? last.label : last.id}`,
+        }]
+      : []
+    setPicker({ kind: 'tasks', items: [...rerun, ...items], loading: false })
+  }, [project, t])
+
+  /** ⌘T：工作区符号。Host 优先问语言服务，不支持时退回本地声明扫描。 */
+  const openWorkspaceSymbols = useCallback(async () => {
+    const root = project === null ? '' : project.root
+    if (root === '') {
+      setBanner(t('app.noProject'))
+      return
+    }
+    setPicker({ kind: 'symbols', items: [], loading: true })
+    try {
+      const value = await G.api('lsp.workspaceSymbols', { root, query: '' })
+      const symbols = Array.isArray(value?.symbols) ? value.symbols : []
+      const items = []
+      for (let index = 0; index < symbols.length; index += 1) {
+        const symbol = symbols[index]
+        if (symbol === null || typeof symbol !== 'object') continue
+        const path = typeof symbol.path === 'string' ? symbol.path : ''
+        const name = typeof symbol.name === 'string' ? symbol.name : ''
+        if (path === '' || name === '') continue
+        const line = Number.isFinite(Number(symbol.line)) ? Math.max(1, Math.trunc(Number(symbol.line))) : 1
+        const column = Number.isFinite(Number(symbol.column)) ? Math.max(1, Math.trunc(Number(symbol.column))) : 1
+        const container = typeof symbol.container === 'string' ? symbol.container : ''
+        items.push({
+          id: `${path}:${line}:${column}:${name}:${index}`,
+          label: name,
+          detail: [container, path].filter((part) => part !== '').join(' · '),
+          hint: `${line}:${column}`,
+          path,
+          line,
+          column,
+        })
+      }
+      setPicker({ kind: 'symbols', items, loading: false })
+    } catch (error) {
+      setPicker(null)
+      setBanner(G.errorText(error))
+    }
   }, [project, t])
 
   const ideShortcutHandlers = useMemo(() => ({
@@ -3088,7 +3204,9 @@ G.IdeApp = function IdeApp(props) {
     quickOutline: () => {
       if (G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') G.bus.emit('editor:command', 'editor.action.quickOutline')
     },
+    workspaceSymbol: () => { void openWorkspaceSymbols() },
     runTask: () => { void openTaskPicker() },
+    rerunTask: () => { rerunTask() },
     languageStatus: () => {
       const root = typeof project?.root === 'string' ? project.root : ''
       if (root === '') {
@@ -3142,7 +3260,7 @@ G.IdeApp = function IdeApp(props) {
       setBanner(t('ref.inserted'))
       window.setTimeout(() => { setBanner('') }, 2400)
     },
-  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, languagePresentation, project, t])
+  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, project, t])
 
   /** 选择器选中后的分派：文件 → 打开；命令 → 跑对应 handler；任务 → 丢进终端。 */
   const onPickerPick = useCallback((item) => {
@@ -3158,18 +3276,15 @@ G.IdeApp = function IdeApp(props) {
       if (typeof handler === 'function') handler()
       return
     }
-    if (kind === 'tasks') {
-      patchUi({ terminalOpen: true })
-      /* 等终端面板挂载（首次打开时才创建会话）再投递命令 */
-      window.setTimeout(() => {
-        try {
-          G.bus.emit('terminal:send', { text: `${item.id}\n` })
-        } catch {
-          /* ignore */
-        }
-      }, 180)
+    if (kind === 'symbols') {
+      void openFileAt(item.path, item.line, item.column)
+      return
     }
-  }, [picker, openFileAt, ideShortcutHandlers, patchUi])
+    if (kind === 'tasks') {
+      if (item.key === '__rerun__' || item.id === '__rerun__') rerunTask()
+      else runTerminalTask(item)
+    }
+  }, [picker, openFileAt, ideShortcutHandlers, rerunTask, runTerminalTask])
   G.useIdeShortcuts(ideShortcutHandlers)
 
   /* 原生快捷键服务派发到当前 App 的动作表（IDE 模式内有效）。 */
@@ -3781,17 +3896,31 @@ G.IdeApp = function IdeApp(props) {
     ),
     ),
     typeof G.UsageDock === 'function' ? h(G.UsageDock, { active: true }) : null,
-    /* ⌘P / ⌘⇧P / ⌥⇧T 的共用弹层 */
+    /* ⌘P / ⌘⇧P / ⌥⇧T / ⌘T 的共用弹层 */
     G.portal(picker === null
       ? null
       : h(G.PickerOverlay, {
-          title: picker.kind === 'files' ? t('quickOpen.title') : picker.kind === 'commands' ? t('commands.title') : t('tasks.title'),
-          placeholder: picker.kind === 'files' ? t('quickOpen.placeholder') : picker.kind === 'commands' ? t('commands.placeholder') : t('tasks.placeholder'),
+          title: picker.kind === 'files'
+            ? t('quickOpen.title')
+            : picker.kind === 'commands'
+              ? t('commands.title')
+              : picker.kind === 'symbols'
+                ? t('symbols.title')
+                : t('tasks.title'),
+          placeholder: picker.kind === 'files'
+            ? t('quickOpen.placeholder')
+            : picker.kind === 'commands'
+              ? t('commands.placeholder')
+              : picker.kind === 'symbols'
+                ? t('symbols.placeholder')
+                : t('tasks.placeholder'),
           emptyText: picker.kind === 'files'
             ? t('quickOpen.empty')
             : picker.kind === 'commands'
               ? t('commands.empty')
-              : picker.loading === true ? '' : t('tasks.none'),
+              : picker.kind === 'symbols'
+                ? (picker.loading === true ? '' : t('symbols.empty'))
+                : (picker.loading === true ? '' : t('tasks.none')),
           mode: picker.kind === 'files' ? 'fuzzy' : 'text',
           items: picker.items ?? [],
           loading: picker.loading === true,

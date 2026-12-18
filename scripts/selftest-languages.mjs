@@ -170,10 +170,35 @@ try {
       '    if (buffer.length < headerEnd + 4 + length) break',
       '    const message = JSON.parse(buffer.slice(headerEnd + 4, headerEnd + 4 + length).toString("utf8"))',
       '    buffer = buffer.slice(headerEnd + 4 + length)',
-      '    if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { definitionProvider: true } } })',
+      '    if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { definitionProvider: true, renameProvider: true, codeActionProvider: true, workspaceSymbolProvider: true } } })',
       '    if (message.method === "textDocument/definition") {',
       '      const target = pathToFileURL(join(process.argv[2], "target.go")).href',
       '      send({ jsonrpc: "2.0", id: message.id, result: { uri: target, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } } })',
+      '    }',
+      '    if (message.method === "textDocument/rename") {',
+      '      if (message.params.newName === "trigger-unsupported") { send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } }); return }',
+      '      const uri = message.params.textDocument.uri',
+      '      send({ jsonrpc: "2.0", id: message.id, result: { changes: { [uri]: [{ range: { start: { line: 2, character: 9 }, end: { line: 2, character: 13 } }, newText: message.params.newName }] } } })',
+      '    }',
+      '    if (message.method === "textDocument/codeAction") {',
+      '      const uri = message.params.textDocument.uri',
+      '      const target = pathToFileURL(join(process.argv[2], "target.go")).href',
+      '      const edit = (newText) => ({ range: { start: { line: 2, character: 9 }, end: { line: 2, character: 13 } }, newText })',
+      '      send({ jsonrpc: "2.0", id: message.id, result: [',
+      '        { title: "Rename main to run", kind: "quickfix", isPreferred: true, edit: { changes: { [uri]: [edit("run")] } } },',
+      '        { title: "Duplicate", kind: "quickfix", edit: { changes: { [uri]: [edit("dup")] } } },',
+      '        { title: "Duplicate", kind: "quickfix", edit: { changes: { [uri]: [edit("dup2")] } } },',
+      '        { title: "Format document", kind: "source.formatDocument", edit: { changes: { [uri]: [edit("fmt")] } } },',
+      '        { title: "Create file", kind: "quickfix", edit: { documentChanges: [{ kind: "create", uri: target }] } },',
+      '        { title: "Cross file", kind: "quickfix", edit: { changes: { [uri]: [edit("cross")], [target]: [edit("x")] } } },',
+      '      ] })',
+      '    }',
+      '    if (message.method === "workspace/symbol") {',
+      '      const main = pathToFileURL(join(process.argv[2], "main.go")).href',
+      '      send({ jsonrpc: "2.0", id: message.id, result: [',
+      '        { name: "main", kind: 12, containerName: "main", location: { uri: main, range: { start: { line: 2, character: 0 }, end: { line: 2, character: 4 } } } },',
+      '        { name: "outside", kind: 12, location: { uri: "file:///etc/passwd", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } },',
+      '      ] })',
       '    }',
       '  }',
       '})',
@@ -201,6 +226,28 @@ try {
       assert.equal(definition.matches.length, 1)
       assert.equal(definition.matches[0].path, 'target.go')
       assert.equal(definition.matches[0].line, 1)
+      const source = 'package main\n\nfunc main() {}\n'
+      const renamed = await routes['lsp.rename']({ root, path: 'main.go', language: 'go', content: source, line: 3, column: 10, newName: 'run' })
+      assert.deepEqual(renamed.edits, [{ path: 'main.go', line: 3, column: 10, endLine: 3, endColumn: 14, newText: 'run' }])
+      await assert.rejects(
+        routes['lsp.rename']({ root, path: 'main.go', language: 'go', content: source, line: 3, column: 10, newName: 'bad\nname' }),
+        (error) => error?.code === 'bad-request',
+      )
+      await assert.rejects(
+        routes['lsp.rename']({ root, path: 'main.go', language: 'go', content: source, line: 3, column: 10, newName: 'trigger-unsupported' }),
+        (error) => error?.code === 'lsp-rename-unsupported',
+      )
+      const actions = await routes['lsp.codeActions']({
+        root, path: 'main.go', language: 'go', content: source,
+        line: 3, column: 10, endLine: 3, endColumn: 14, diagnostics: [],
+      })
+      assert.deepEqual(actions.actions.map((item) => item.title), ['Rename main to run', 'Duplicate'])
+      assert.equal(actions.actions[0].isPreferred, true)
+      assert.deepEqual(actions.actions[0].edits, [{ path: 'main.go', line: 3, column: 10, endLine: 3, endColumn: 14, newText: 'run' }])
+      const symbols = await routes['lsp.workspaceSymbols']({ root, language: 'go', query: 'main' })
+      assert.equal(symbols.source, 'lsp')
+      assert.equal(symbols.language, 'go')
+      assert.deepEqual(symbols.symbols, [{ name: 'main', kind: 12, container: 'main', path: 'main.go', line: 3, column: 1 }])
     } finally {
       dropSessions(root)
       if (old === undefined) delete process.env.IDE_CODE_LSP_CONFIG

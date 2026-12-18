@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import * as assets from '../host/assets.js'
 import * as chat from '../host/chat.js'
@@ -2113,6 +2114,63 @@ try {
     if (middleware !== null) await middleware({ method: 'GET', url: '/other', headers: {} }, otherRes, async () => { nextCalls += 1 })
     check('terminal SSE 中间件对其他路径继续 next', nextCalls === 1)
     for (const dispose of middlewareRouter.disposers) dispose()
+  }
+
+  /* 标准 LSP WorkspaceEdit 归一化：两种标准形态合并去重，越界/项目外/文件级操作计入 skipped。 */
+  console.log('LSP WorkspaceEdit 与工作区符号兜底')
+  {
+    const editRoot = join(sandbox, 'edit-root')
+    mkdirSync(editRoot, { recursive: true })
+    writeFileSync(join(editRoot, 'a.ts'), 'const a = 1;\nlet b = 2;\n', 'utf8')
+    const uri = pathToFileURL(join(editRoot, 'a.ts')).href
+    const range = (a, b, c, d) => ({ start: { line: a, character: b }, end: { line: c, character: d } })
+    const changesOnly = lsp.normalizeWorkspaceEdit(editRoot, {
+      changes: { [uri]: [{ range: range(0, 0, 0, 3), newText: 'let' }, { range: range(0, 0, 0, 3), newText: 'let' }] },
+    })
+    check('changes 形态去重重复编辑并转成 1-based', changesOnly.edits.length === 1 && changesOnly.skipped === 0 && JSON.stringify(changesOnly.edits[0]) === JSON.stringify({ path: 'a.ts', line: 1, column: 1, endLine: 1, endColumn: 4, newText: 'let' }), JSON.stringify(changesOnly))
+    const normalized = lsp.normalizeWorkspaceEdit(editRoot, {
+      changes: { [uri]: [{ range: range(0, 1, 0, 2), newText: 'ignored' }] },
+      documentChanges: [{ textDocument: { uri }, edits: [{ range: range(1, 2, 1, 5), newText: 'x' }, { range: range(1, 2, 1, 5), newText: 'x' }] }],
+    })
+    check('documentChanges 优先于 changes 并去重', normalized.edits.length === 1 && normalized.skipped === 0 && normalized.edits[0].newText === 'x', JSON.stringify(normalized))
+    const badChanges = lsp.normalizeWorkspaceEdit(editRoot, {
+      changes: {
+        [uri]: [
+          { range: range(0, 0, 0, 1), newText: 'ok' },
+          { range: range(1, 1, 0, 0), newText: 'bad' },
+          { range: range(0, 0, 0, 0) },
+        ],
+      },
+    })
+    check('畸形 changes 编辑计入 skipped', badChanges.edits.length === 1 && badChanges.skipped === 2, JSON.stringify(badChanges))
+    const badDocChanges = lsp.normalizeWorkspaceEdit(editRoot, {
+      changes: { [uri]: [{ range: range(0, 1, 0, 2), newText: 'ignored' }] },
+      documentChanges: [
+        { kind: 'create', uri },
+        { textDocument: { uri: pathToFileURL(join(sandbox, 'outside.ts')).href }, edits: [] },
+        { textDocument: { uri }, edits: [{ range: range(0, 0, 0, 1), newText: 'ok' }, { range: range(1, 1, 0, 0), newText: 'bad' }] },
+      ],
+    })
+    check('documentChanges 畸形编辑/项目外/文件创建全部计入 skipped', badDocChanges.edits.length === 1 && badDocChanges.skipped === 3 && badDocChanges.edits[0].newText === 'ok', JSON.stringify(badDocChanges))
+    const empty = lsp.normalizeWorkspaceEdit(editRoot, null)
+    check('空 WorkspaceEdit 返回空列表', empty.edits.length === 0 && empty.skipped === 0)
+
+    const symbolRoot = join(sandbox, 'symbol-project')
+    mkdirSync(join(symbolRoot, 'src'), { recursive: true })
+    mkdirSync(join(symbolRoot, 'node_modules', 'skip'), { recursive: true })
+    writeFileSync(join(symbolRoot, 'src', 'demo.js'), 'export function greet() {}\nexport class Greeter {}\nexport const version = 1\n', 'utf8')
+    writeFileSync(join(symbolRoot, 'src', 'tool.py'), 'def run():\n    pass\n\nclass Worker:\n    pass\n', 'utf8')
+    writeFileSync(join(symbolRoot, 'node_modules', 'skip', 'hidden.js'), 'export function greet() {}\n', 'utf8')
+    const symbolRootOpened = (await call(router, 'project.open', { path: symbolRoot })).root
+    const matched = await call(router, 'lsp.workspaceSymbols', { root: symbolRootOpened, query: 'greet' })
+    check('workspaceSymbols 无语言服务时走 fallback 扫描', matched.source === 'fallback' && matched.symbols.length === 2 && matched.symbols.every((item) => item.path === 'src/demo.js'), JSON.stringify(matched))
+    check('fallback 符号带相对路径与 1-based 行列', matched.symbols[0]?.path === 'src/demo.js' && matched.symbols[0]?.line === 1 && matched.symbols[0]?.column === 17, JSON.stringify(matched.symbols[0]))
+    const allSymbols = await call(router, 'lsp.workspaceSymbols', { root: symbolRootOpened, query: '' })
+    const names = new Set(allSymbols.symbols.map((item) => item.name))
+    check('fallback 扫 JS/TS 与 Python 声明', ['greet', 'Greeter', 'version', 'run', 'Worker'].every((name) => names.has(name)), JSON.stringify([...names]))
+    check('fallback 跳过 node_modules', allSymbols.symbols.every((item) => !item.path.startsWith('node_modules/')), JSON.stringify(allSymbols.symbols))
+    const noSymbols = await call(router, 'lsp.workspaceSymbols', { root: symbolRootOpened, query: 'no-such-symbol-xyz' })
+    check('fallback 按 query 过滤', noSymbols.symbols.length === 0, JSON.stringify(noSymbols))
   }
 
   /* 终端跨平台纯逻辑：Windows PowerShell/cmd 参数分流、反斜杠 shell 标题、各平台默认 shell。 */

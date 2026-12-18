@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-157%20%2F%20421%20%2F%2012%20%2F%2096-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-178%20%2F%20431%20%2F%2012%20%2F%2099-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -140,7 +140,7 @@ cd dsh-ide-code && npm install --omit=dev
 - **编辑器显示设置（状态栏 `Aa NN`）**：字号（10–24）、自动换行、Tab 宽度（自动 / 2 / 4 / 8）在状态栏点开就能改，偏好存本机 localStorage、不写项目文件；保存后立即套到已打开的编辑器与 Git diff 视图，Tab 宽度同时写回 Monaco model（当前文件马上按新缩进重排，不用关标签）。选「自动」时保持原来的行为：按语言默认缩进 + 文件内容探测；
 - **JS/TS 实时诊断**：JS 用项目自己的 **ESLint**（自动读取 `.eslintrc.*` / `eslint.config.js` / package.json 的 eslintConfig，`globals` 里声明的全局变量不会误报；没有配置时用内置默认规则 `no-undef`）；TS 用 Host TypeScript 编译器兜底；Monaco 的自动缩进/括号引号自动闭合保持开启；
 - **PHP 语法诊断**：`.php` / `.phtml` / `.ctp` 编辑停手 650ms 后在 Host 侧跑 `php -l`，语法错误按行标红并计入状态栏问题数。本机通常没有 PHP，实际走 Docker（默认镜像 `php:8.1-cli`，可用环境变量 `IDE_PHP_IMAGE` 换版本）；Docker 不可用时静默降级为「无 PHP 诊断」，不弹错也不误报；
-- **PHP 语义层（intelephense）**：在上面语法检查之外，`.php` 还接了 intelephense 的免费档——**跳转定义（含 Cmd+点击 / F12）、悬停签名与 docblock、`(`/`,` 触发的参数提示、成员补全（`->` / `::` / `$` 触发）、查找引用（Shift+F12）、文档符号大纲、语义诊断**（未定义方法/类/变量按行标红，与语法错误同一个标记通道）。首次打开项目会整库建索引（140 个文件约 0.9 秒），索引期间定义查询会等它完成（上限 8 秒）；索引缓存在插件目录 `.ide-lsp/`，不写进用户项目。免费档**不含** F2 重命名、折叠、code actions、inlay hints、跳实现（intelephense 的 Premium 功能，未授权）；
+- **PHP 语义层（intelephense）**：在上面语法检查之外，`.php` 还接了 intelephense 的免费档——**跳转定义（含 Cmd+点击 / F12）、悬停签名与 docblock、`(`/`,` 触发的参数提示、成员补全（`->` / `::` / `$` 触发）、查找引用（Shift+F12）、文档符号大纲、语义诊断**（未定义方法/类/变量按行标红，与语法错误同一个标记通道）。首次打开项目会整库建索引（140 个文件约 0.9 秒），索引期间定义查询会等它完成（上限 8 秒）；索引缓存在插件目录 `.ide-lsp/`，不写进用户项目。免费档**不含**折叠、inlay hints、跳实现（intelephense 的 Premium 功能，未授权）；F2 重命名优先请求标准 LSP，服务不支持时回退到插件自己的引用文本替换；
 - **文档格式化（⇧⌥F）**：Prettier 在 Host 侧跑，支持 PHP / JS / TS / JSON / CSS / SCSS / Less / HTML / Vue / Svelte / Markdown / YAML；另有外部格式化器：Python（`ruff format -`，缺省回落 `black -`）、Go（`gofmt`）、Java（`google-java-format -`）、Rust（`rustfmt --emit stdout`）、C/C++（`clang-format`）、Kotlin（`ktlint -F --stdin`）、Swift（`swift-format`）、Lua（`stylua -`）。**有选区时只格式化选区，没选区才整篇**（选区外的行一个字都不动）。Prettier 自动读取项目自己的 `.prettierrc`、`.editorconfig` 与 overrides。`.blade.php` 不格式化（Blade 指令不是合法 PHP）。格式化失败、工具缺失或类型不支持只弹提示，不改动文档；外部工具只走 stdin → stdout，不直接改写项目文件，并保留原行尾（CRLF/LF）；
 - **Emmet 缩写（Tab 展开）**：`.html` / `.css` / `.scss` / `.less` / `.js(x)` / `.ts(x)` / `.vue` / `.svelte`，以及 **`.php` 等模板文件里的 `<style>` / `<script>` / HTML 段**，输入缩写按 `Tab` 直接展开，如 `ul>li*3`、`div.card>p{hi}`、`.box`、`m10`、`p10-20`、`df`。展开在 Host 侧跑（`emmet` 包 173 KB，懒加载），客户端只做一处替换；缩进跟随编辑器设置（空格/tab 与 tabSize）并对齐光标所在行的前导缩进。**只展开"看起来真是缩写"的输入**：带 `> + ^ * . # $ [ ] { }` 等操作符、或已知 HTML 标签、或 PascalCase 组件名才展开；`hello` 这种普通单词、"当前文档单词"式输入一律不展开，按 Tab 仍是原生缩进（Emmet 本身会把任意单词变成 `<hello></hello>`，这层过滤是必需的）。补全列表打开时 Tab 仍归补全接受（绑定时挂了 `!suggestWidgetVisible`，否则会抢掉 Monaco 权重仅 190 的补全接受键）。模板文件按光标所在段选语法：`<style>` 内按 CSS、`<script>` 内按 JS/JSX、HTML 区按 HTML；光标在 `<?php … ?>` 代码段里时不展开，Tab 仍是原生缩进；
 - **模板文件的内嵌块补全与悬停**：`.php` / `.phtml` / `.ctp` / `.html` / `.vue` / `.svelte` 里，光标在 `<style>` 内按 **CSS / SCSS / LESS**（读 `lang="scss"`）给补全与悬停、在 `<script>` 内按 **JS / TS**（读 `lang="ts"`）给补全与悬停、在 HTML 区给标签与属性补全；`<?php … ?>` 段和普通文本仍交回 intelephense。以前这些位置只有语法高亮，`<style>` 里敲 CSS 会弹出 HTML 标签。服务在 Host 侧跑（`vscode-css-languageservice` / `vscode-html-languageservice` / TypeScript），一次查询约 18ms（CSS）/ 250ms（JS 冷启）；
@@ -150,13 +150,14 @@ cd dsh-ide-code && npm install --omit=dev
 - **AI/外部修改自动刷新**：已打开的标签每 1.6s 检查一次磁盘 mtime/size，AI 在会话里改完代码后编辑器自动换成新内容（保留光标位置），不需要关闭重开；点击文件树里的已打开文件也会重新对齐磁盘；有未保存修改时不会覆盖用户内容；
 - 保存走磁盘版本冲突检测 + 原子写；未保存标记；
 - **⌘/Ctrl + 点击 / F12 跳转定义**：JS/TS 走 Monaco 内置 TypeScript 语言服务（点击前按需把 import 依赖加载进 Monaco）；PHP / Python / Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 走各自 LSP 服务（见下方能力矩阵）；未运行或未配置语言服务器时回退项目级声明搜索。目标文件未打开时，会等标签页和 Monaco 模型真正切过去后再落光标/滚动，`⌘+点击`、F12 和搜索结果都定位准确；多个真正同名的声明才弹「跳转到定义」列表；按住 ⌘/Ctrl 悬停可跳转符号显示下划线 + 手型光标。
+- **标准 LSP 重命名 / 快速修复 / 工作区符号**：F2 重命名优先请求语言服务的 `textDocument/rename`，支持 `changes` 与 `documentChanges` 两种 WorkspaceEdit；先校验并算好涉及的所有文件再落盘，避免编辑范围非法/重叠时改到一半留下半套改名，含项目外路径、文件级操作或非法/重叠范围时整批拒绝并提示；服务明确不支持 rename 时才回退到原来的引用文本替换，超时或服务内部报错直接提示。`⌘.` 快速修复在插件自带 PHP 修复之外，合并语言服务返回的 `quickfix` / `source.organizeImports` / `source.fixAll`（只接受当前文件内的合法编辑，去重、上限 50，跨文件或文件级操作不展示）。`⌘T` 打开工作区符号，优先用 `workspace/symbol`，没有语言服务时扫描项目内 JS/TS/Python 等声明（跳过 `node_modules`），选中直接跳到声明位置。
 - **跨语言能力矩阵与状态可见**：所有语言能力声明都来自 `shared/languages.js` 一张表，客户端语言集合、跳转/格式化/诊断/内嵌语言列表、Host 的 LSP 路由与文档表格都由它派生，不再各处硬编码。状态栏和命令面板显示当前语言的真实能力：`仅高亮（未接语义服务）`、`LSP 服务缺失`、外部格式化器是否可用；没有对应能力的语言会明确说明，不会静默无功能。`.vue` / `.svelte` / `.astro` / `.toml` 使用各自显式的语言 ID，不再笼统落到 HTML / INI；
 - **外部 LSP 服务**：除内置的 TypeScript、随包安装的 Pyright 与 Intelephense 外，支持 `gopls`（Go）、`jdtls`（Java）、`rust-analyzer`（Rust）、`clangd`（C/C++）、`csharp-ls`（C#）、`kotlin-language-server`（Kotlin）、`sourcekit-lsp`（Swift）、`solargraph`（Ruby）、`lua-language-server`（Lua）、`dart language-server`（Dart）、`sqls`（SQL）。优先使用项目 `node_modules/.bin` 与 PATH 中已有的工具，找不到只在状态栏提示，不自动下载，也不把服务器二进制塞进 npm 包；自定义命令、路径与参数写在 `IDE_CODE_LSP_CONFIG` 指向的 JSON 文件（默认 `~/.dsh/ide-code/language-servers.json`），格式见 `docs/语言服务配置.md`；
 - **Win / Apple Silicon 兼容**：外部工具解析兼容 Windows `PATHEXT`（`.exe` / `.cmd` / `.bat`）与 `cmd.exe` 调用（含空格路径），macOS 额外探测 `/opt/homebrew/bin`、`/usr/local/bin`、`~/go/bin`、`~/.cargo/bin`；所有 LSP / 格式化器通过 stdin/stdout 通信，不依赖 shell 脚本或 Unix 专用命令；
 - **VS Code 风格标签页**：单击文件树先开「预览标签」（斜体，同位置替换），双击固定；标签右键支持关闭 / 关闭其他 / 关闭全部 / 复制路径 / 复制相对路径；`⌘⇧W` 关闭当前标签。
 - **⌘P 快速打开 / ⌘⇧P 命令面板 / ⌘⇧O 文件内符号**：⌘P 模糊搜索项目文件（列出相对目录，回车打开）；⌘⇧P 列出 IDE 内全部动作（条目与快捷键表同源）；⌘⇧O 在 Monaco 快速大纲里跳当前文件的类 / 方法 / 函数。文件清单由 Host 的 `fs.files` 提供，Git 项目走 `git ls-files`（尊重 `.gitignore`、含未跟踪文件），按项目根缓存 30 秒。
 - **插入选区引用（`⌥⌘↵`）**：选中一段代码，一键把 `@文件 L起-止` 插进右侧会话输入框；没有选区时提示而不是插入空引用。
-- **任务运行器（`⌥⇧T`）**：读项目根的 `package.json` / `composer.json`，列出全部脚本，选中即在终端执行（`npm run x` / `composer run-script x`）。
+- **任务运行器（`⌥⇧T`）与重跑上次任务（`⌥⌘T`）**：收集项目根的 `package.json` / `composer.json` / `Makefile`、工作区子目录 `package.json` 的 scripts（`npm --prefix`）和常见测试入口（pytest / go test / cargo test），选中即在终端执行；按项目记住上一条实际跑过的任务，`⌥⌘T` 直接重跑，没跑过会明确提示，不猜一条来跑。
 - **终端链接**：终端输出里的 `文件:行[:列]` 可点击，直接跳到 IDE 里对应位置；Windows 的反斜杠路径与 `C:\` / `C:/` 盘符路径同样识别。URL、`12:30` 这类时间戳不会被误认。
 - **选中所有匹配项**：`⌘⇧L`（主编辑器和 diff 修改侧都生效）。
 - **全局搜索 / 替换**（左栏放大镜 / `⌘⇧F`）：整个项目的文本搜索，支持区分大小写、整词匹配（对中文同样有效，按字母/数字判边界，不依赖只认 ASCII 的 `\b`）、正则、包含/排除文件（glob）；结果按文件分组、高亮匹配，点击跳转行列；替换栏支持保留大小写（AB）、全部替换（需确认）、按文件替换（悬停文件头铅笔）、按单行匹配替换与忽略（悬停结果行）；替换前会自动保存未落盘的编辑器内容；Git 项目用 `git ls-files` 枚举文件（尊重 `.gitignore`、含未跟踪文件），非 Git 项目遍历目录并自动跳过 `node_modules` 等依赖/缓存目录；单个文件超过 2 MB 或为二进制时跳过，但会照实提示「另有 N 个文件未搜索」，不假装搜完了；
@@ -174,12 +175,12 @@ cd dsh-ide-code && npm install --omit=dev
 - 支持 Ctrl/Cmd 多选、软删除与 `⌘Z` 撤销；
 - **Git diff**：Monaco diff 视图，红绿强对比、自动定位第一处改动，工作区一侧可编辑并自动保存；已跟踪文本文件的每个改动块上方有「暂存此块 / 取消暂存此块」按钮，工作树视图还有「放弃此块」：确认后只把工作区的这一块恢复到暂存区内容，已暂存的内容和其他改动不受影响（`git.discardHunk`，以暂存区为基线反向应用，不改索引）；暂存区视图的「取消暂存此块」只撤回索引、保留工作区内容；改动在按钮显示后发生变化时会拒绝并刷新，避免错暂存或错丢别的行；
 - **两文件对比**：任选两个文件，左右都可编辑（本地草稿，保存时写回）。
-- **快速修复（代码操作）**：`⌘.` / 灯泡 / 右键「快速修复」列出与光标相关的修复——**删除未使用的 `use`**、**自动补全缺失的 `use`**（反查全项目的类名索引，支持多级命名空间）、**给 `new X()->m()` 补括号**（PHP 8.4 以下必需）。intelephense 的 code action 是付费项，这三类由插件自己分析（`host/assist.js`）；
+- **快速修复（代码操作）**：`⌘.` / 灯泡 / 右键「快速修复」列出与光标相关的修复——**删除未使用的 `use`**、**自动补全缺失的 `use`**（反查全项目的类名索引，支持多级命名空间）、**给 `new X()->m()` 补括号**（PHP 8.4 以下必需），并合并标准 LSP 返回且只改当前文件的 quickfix / organizeImports / fixAll。intelephense 的 code action 是付费项，上述三类 PHP 修复由插件自己分析（`host/assist.js`）；
 - **代码折叠**：按 `{}` `[]` `()` 以及模板里的成对标签、`<?php … ?>` 段生成折叠区间（`registerFoldingRangeProvider`），与 Monaco 内置的缩进折叠并存；intelephense 的 folding 同样是付费项。
 
 ### 快捷键（仅 IDE 模式生效，参考 VS Code）
 
-`⌘P` 快速打开文件、`⌘⇧P` 命令面板、`⌘⇧O` 文件内符号、`⌥⇧T` 任务运行器、`⌥⌘↵` 插入选区引用、`⌘S` 保存、`⇧⌥F` 格式化（有选区只格式化选区）、`Tab` 展开 Emmet 缩写（HTML/CSS/JS/Vue/Svelte/PHP 模板内嵌块）、F12 跳转定义、`⌘⇧L` 选中所有匹配项、`⌘K` 清空终端（命令表变化/重连后自愈）、`⌘J` / `` ⌃` `` 终端、`⌘⇧B` 左栏、`⌘⇧W` 关标签、`⌘⇧E` / `⌘⇧F` / `⌘⇧G` 资源管理器 / 全局搜索 / 源代码管理、`⌘⇧U` SSH、`⌃⇧\`` 新建终端、`⌘/` 行注释、`⌘⇧/` 快捷键列表。
+`⌘P` 快速打开文件、`⌘⇧P` 命令面板、`⌘⇧O` 文件内符号、`⌘T` 工作区符号、`⌥⇧T` 任务运行器、`⌥⌘T` 重跑上次任务、F2 重命名、`⌥⌘↵` 插入选区引用、`⌘S` 保存、`⇧⌥F` 格式化（有选区只格式化选区）、`Tab` 展开 Emmet 缩写（HTML/CSS/JS/Vue/Svelte/PHP 模板内嵌块）、F12 跳转定义、`⌘⇧L` 选中所有匹配项、`⌘K` 清空终端（命令表变化/重连后自愈）、`⌘J` / `` ⌃` `` 终端、`⌘⇧B` 左栏、`⌘⇧W` 关标签、`⌘⇧E` / `⌘⇧F` / `⌘⇧G` 资源管理器 / 全局搜索 / 源代码管理、`⌘⇧U` SSH、`⌃⇧\`` 新建终端、`⌘/` 行注释、`⌘⇧/` 快捷键列表。
 经典模式的快捷键完全不受影响。
 
 ### 左侧面板
@@ -267,7 +268,7 @@ npm install --omit=dev
 # 构建 client.js（浏览器端零件按文件名顺序拼接）
 npm run build:client
 
-# 自测（157 + 421 + 12 + 96）
+# 自测（178 + 431 + 12 + 99）
 npm test
 
 # 修改 host/*.js 后无需重启（请求级热重载）；修改 client 后重新构建并刷新页面

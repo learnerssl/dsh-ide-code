@@ -48,6 +48,8 @@ G.shortcutAction = function shortcutAction(event) {
      macOS 按 ⌥ 后 event.key 会变成 '†'，只认 key 会失灵，code 才是稳定的键位来源 */
   const taskKey = code === 'KeyT' || key === 't'
   if (event.altKey === true && event.shiftKey === true && taskKey) return 'runTask'
+  if (event.altKey === true && event.shiftKey !== true && taskKey
+    && (event.metaKey === true || event.ctrlKey === true)) return 'rerunTask'
   /* Windows/Linux 没有 ⌥：按快捷键表登记的组合补 Ctrl+Shift+T */
   if (event.altKey === false && event.ctrlKey === true && event.shiftKey === true && taskKey) return 'runTask'
   if (event.altKey === true) return null
@@ -78,6 +80,7 @@ G.shortcutAction = function shortcutAction(event) {
     return null
   }
   if (key === 's') return 'save'
+  if (key === 't' || code === 'KeyT') return 'workspaceSymbol'
   if (key === 'k') return 'clearTerminal'
   if (key === 'p') return 'quickOpen'
   if (key === 'j' || isBackquote) return 'toggleTerminal'
@@ -197,7 +200,9 @@ const IDE_SHORTCUT_COMMANDS = [
   { action: 'quickOpen', id: 'ide.ide.quickOpen', labelKey: 'palette.quickOpen', code: 'KeyP', modifiers: ['primary'], regions: ['page', 'editable', 'terminal'] },
   { action: 'commands', id: 'ide.ide.commands', labelKey: 'palette.palette', code: 'KeyP', modifiers: ['primary', 'shift'], regions: ['page', 'editable', 'terminal'] },
   { action: 'quickOutline', id: 'ide.ide.quickOutline', labelKey: 'palette.quickOutline', code: 'KeyO', modifiers: ['primary', 'shift'], regions: ['page', 'editable'] },
+  { action: 'workspaceSymbol', id: 'ide.ide.workspaceSymbol', labelKey: 'palette.workspaceSymbol', code: 'KeyT', modifiers: ['primary'], regions: ['page', 'editable'] },
   { action: 'runTask', id: 'ide.ide.runTask', labelKey: 'palette.runTask', code: 'KeyT', modifiers: ['alt', 'shift'], regions: ['page', 'editable', 'terminal'] },
+  { action: 'rerunTask', id: 'ide.ide.rerunTask', labelKey: 'tasks.rerunLast', code: 'KeyT', modifiers: ['primary', 'alt'], regions: ['page', 'editable', 'terminal'] },
   { action: 'insertSelectionRef', id: 'ide.ide.insertSelectionRef', labelKey: 'palette.insertSelectionRef', code: 'Enter', modifiers: ['primary', 'alt'], regions: ['page', 'editable'] },
 ]
 
@@ -770,7 +775,9 @@ G.SHORTCUTS = [
   { action: 'quickOpen', labelKey: 'palette.quickOpen', keys: ['P'], shift: false },
   { action: 'commands', labelKey: 'palette.palette', keys: ['P'], shift: true },
   { action: 'quickOutline', labelKey: 'palette.quickOutline', keys: ['O'], shift: true },
+  { action: 'workspaceSymbol', labelKey: 'palette.workspaceSymbol', keys: ['T'], shift: false },
   { action: 'runTask', labelKey: 'palette.runTask', keys: [], shift: false, macText: '⌥⇧T', otherText: 'Ctrl+Shift+T' },
+  { action: 'rerunTask', labelKey: 'tasks.rerunLast', keys: [], shift: false, macText: '⌥⌘T', otherText: 'Ctrl+Alt+T' },
   { action: 'insertSelectionRef', labelKey: 'palette.insertSelectionRef', keys: [], shift: false, macText: '⌥⌘↵', otherText: 'Ctrl+Alt+Enter' },
 ]
 
@@ -782,7 +789,9 @@ G.COMMAND_ENTRIES = [
   ['quickOpen', 'palette.quickOpen'],
   ['commands', 'palette.palette'],
   ['quickOutline', 'palette.quickOutline'],
+  ['workspaceSymbol', 'palette.workspaceSymbol'],
   ['runTask', 'palette.runTask'],
+  ['rerunTask', 'tasks.rerunLast'],
   ['insertSelectionRef', 'palette.insertSelectionRef'],
   ['languageStatus', 'palette.languageStatus'],
   ['save', 'shortcuts.save'],

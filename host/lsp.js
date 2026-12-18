@@ -15,7 +15,7 @@
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -385,7 +385,7 @@ async function startSession(root, language, config) {
       rootUri,
       workspaceFolders: [{ uri: rootUri, name: root.split(sep).filter(Boolean).at(-1) ?? 'workspace' }],
       capabilities: {
-        workspace: { workspaceFolders: true, configuration: true },
+        workspace: { workspaceFolders: true, configuration: true, symbol: {} },
         textDocument: {
           synchronization: { dynamicRegistration: false, willSave: false, didSave: false },
           definition: { linkSupport: true },
@@ -394,6 +394,12 @@ async function startSession(root, language, config) {
           signatureHelp: { signatureInformation: { documentationFormat: ['markdown', 'plaintext'] } },
           references: {},
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+          rename: { prepareSupport: true },
+          codeAction: {
+            codeActionLiteralSupport: {
+              codeActionKind: { valueSet: ['quickfix', 'source.organizeImports', 'source.fixAll'] },
+            },
+          },
           publishDiagnostics: { relatedInformation: false },
         },
       },
@@ -464,6 +470,7 @@ async function getSession(root, language) {
  */
 export function dropSessions(root) {
   if (typeof root !== 'string' || root === '') return 0
+  workspaceSymbolsCache.delete(root)
   let closed = 0
   for (const [key, session] of sessions) {
     if (session.root !== root) continue
@@ -485,6 +492,7 @@ export function dropSessions(root) {
 
 /** Host 卸载/重启时收尾所有语言服务：插件被卸载后不能再留一堆 158MB 的常驻进程。 */
 export function dropAllSessions() {
+  workspaceSymbolsCache.clear()
   let closed = 0
   for (const [key, session] of [...sessions]) {
     sessions.delete(key)
@@ -760,6 +768,206 @@ async function references(body, env) {
   return { matches: normalizeLocations(context.root, result), language: context.language, server: context.server }
 }
 
+function rangeOf(body) {
+  const start = positionOf(body)
+  const endLine = Number(body.endLine ?? body.line)
+  const endColumn = Number(body.endColumn ?? body.column)
+  if (!Number.isInteger(endLine) || endLine < 1 || !Number.isInteger(endColumn) || endColumn < 1) {
+    throw badRequest('endLine/endColumn is invalid')
+  }
+  const end = { line: endLine - 1, character: endColumn - 1 }
+  if (end.line < start.line || (end.line === start.line && end.character < start.character)) throw badRequest('range is invalid')
+  return { start, end }
+}
+
+function uriPathInRoot(root, uri) {
+  if (typeof uri !== 'string' || uri === '') return null
+  try {
+    const absolute = fileURLToPath(uri)
+    return inside(root, absolute) ? absolute : null
+  } catch {
+    return null
+  }
+}
+
+function normalizeTextEdit(edit) {
+  if (edit === null || typeof edit !== 'object') return null
+  const range = edit.range
+  if (range === null || typeof range !== 'object') return null
+  const line = Number(range.start?.line)
+  const character = Number(range.start?.character)
+  const endLine = Number(range.end?.line)
+  const endCharacter = Number(range.end?.character)
+  if (![line, character, endLine, endCharacter].every(Number.isInteger)) return null
+  if (line < 0 || character < 0 || endLine < line || endCharacter < 0) return null
+  if (endLine === line && endCharacter < character) return null
+  if (typeof edit.newText !== 'string') return null
+  return { line: line + 1, column: character + 1, endLine: endLine + 1, endColumn: endCharacter + 1, newText: edit.newText }
+}
+
+/**
+ * 把 LSP WorkspaceEdit 的两种标准形态（changes / documentChanges）统一成
+ * 1-based 行列的文本编辑列表。只收项目内的纯文本编辑；文件创建/重命名/删除、
+ * 项目外 URI 与畸形编辑都计入 skipped，由调用方决定拒绝还是跳过整条动作。
+ */
+export function normalizeWorkspaceEdit(root, result) {
+  const out = { edits: [], skipped: 0 }
+  if (result === null || typeof result !== 'object') return out
+  const seen = new Set()
+  const addEdits = (uri, edits) => {
+    const absolute = uriPathInRoot(root, uri)
+    if (absolute === null || !Array.isArray(edits)) {
+      out.skipped += 1
+      return
+    }
+    const rel = relative(root, absolute).split(sep).join('/')
+    for (const raw of edits) {
+      const edit = normalizeTextEdit(raw)
+      if (edit === null) {
+        out.skipped += 1
+        continue
+      }
+      const key = `${rel}:${edit.line}:${edit.column}:${edit.endLine}:${edit.endColumn}:${edit.newText}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.edits.push({ path: rel, ...edit })
+    }
+  }
+  /* LSP 规范：同时给出两种形态时以 documentChanges 为准，避免把回退用的 changes
+     再叠加一遍；没有 documentChanges 时才读取 changes。 */
+  const hasDocumentChanges = Array.isArray(result.documentChanges)
+  if (!hasDocumentChanges && result.changes !== null && typeof result.changes === 'object') {
+    for (const [uri, edits] of Object.entries(result.changes)) addEdits(uri, edits)
+  }
+  if (hasDocumentChanges) {
+    for (const change of result.documentChanges) {
+      if (change !== null && typeof change === 'object' && typeof change.textDocument?.uri === 'string' && Array.isArray(change.edits)) {
+        addEdits(change.textDocument.uri, change.edits)
+      } else {
+        out.skipped += 1
+      }
+    }
+  }
+  return out
+}
+
+async function rename(body, env) {
+  const context = await openDocument(body, env)
+  const position = positionOf(body)
+  const newName = typeof body.newName === 'string' ? body.newName : ''
+  if (newName.trim() === '' || /[\u0000-\u001f]/.test(newName) || Array.from(newName).length > 200) {
+    throw badRequest('newName is invalid')
+  }
+  let result = null
+  try {
+    result = await context.session.rpc.request('textDocument/rename', {
+      textDocument: { uri: context.uri },
+      position,
+      newName,
+    }, 25000)
+  } catch (error) {
+    const detail = String(error?.message ?? error)
+    /* 只有语言服务明确不支持 rename 时才允许客户端回退到文本替换；
+       超时、进程退出或服务内部报错必须展示给用户，避免悄悄换语义。 */
+    if (error instanceof ApiError && error.code === 'lsp-error' && /method not found|not supported|not implemented|unsupported|不支持/i.test(detail)) {
+      throw new ApiError('lsp-rename-unsupported', `语言服务不支持重命名：${detail}`, 501)
+    }
+    throw new ApiError('lsp-failed', `语言服务重命名失败：${detail}`, 500)
+  }
+  const normalized = normalizeWorkspaceEdit(context.root, result)
+  if (normalized.skipped > 0) {
+    throw new ApiError('lsp-unsupported-edit', '语言服务返回了无法安全应用的编辑（含文件级操作或非法范围）', 422)
+  }
+  return { edits: normalized.edits, language: context.language, server: context.server }
+}
+
+function normalizeContextDiagnostics(raw) {
+  const out = []
+  for (const item of (Array.isArray(raw) ? raw : []).slice(0, 50)) {
+    if (item === null || typeof item !== 'object') continue
+    const line = Number(item.line)
+    const column = Number(item.column)
+    const endLine = Number(item.endLine ?? item.line)
+    const endColumn = Number(item.endColumn ?? item.column)
+    if (![line, column, endLine, endColumn].every(Number.isInteger) || line < 1 || column < 1 || endLine < 1 || endColumn < 1) continue
+    const severity = Number.isInteger(item.severity) && item.severity >= 1 && item.severity <= 4 ? item.severity : 1
+    const message = typeof item.message === 'string' && item.message !== '' ? item.message : 'Diagnostic'
+    const diagnostic = {
+      range: {
+        start: { line: line - 1, character: column - 1 },
+        end: { line: Math.max(line - 1, endLine - 1), character: Math.max(0, endColumn - 1) },
+      },
+      severity,
+      message,
+    }
+    if (typeof item.source === 'string' && item.source !== '') diagnostic.source = item.source
+    if (typeof item.code === 'string' || typeof item.code === 'number') diagnostic.code = item.code
+    out.push(diagnostic)
+  }
+  return out
+}
+
+function allowedCodeActionKind(kind) {
+  if (kind === '' || kind === 'quickfix' || kind.startsWith('quickfix.')) return true
+  return kind === 'source.organizeImports' || kind.startsWith('source.organizeImports.')
+    || kind === 'source.fixAll' || kind.startsWith('source.fixAll.')
+}
+
+function editsOverlap(edits) {
+  const sorted = [...edits].sort((a, b) => a.line - b.line || a.column - b.column || a.endLine - b.endLine || a.endColumn - b.endColumn)
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = sorted[i - 1]
+    const next = sorted[i]
+    const nextBeforePrevEnd = next.line < prev.endLine || (next.line === prev.endLine && next.column < prev.endColumn)
+    if (nextBeforePrevEnd) return true
+  }
+  return false
+}
+
+async function codeActions(body, env) {
+  const context = await openDocument(body, env)
+  const range = rangeOf(body)
+  const only = Array.isArray(body.only) ? body.only.filter((kind) => typeof kind === 'string' && kind !== '') : []
+  const requestContext = {
+    diagnostics: normalizeContextDiagnostics(body.diagnostics),
+    triggerKind: Number.isInteger(body.triggerKind) ? body.triggerKind : 1,
+  }
+  if (only.length > 0) requestContext.only = only
+  let result = null
+  try {
+    result = await context.session.rpc.request('textDocument/codeAction', {
+      textDocument: { uri: context.uri },
+      range,
+      context: requestContext,
+    }, 15000)
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError('lsp-failed', `语言服务代码操作失败：${String(error?.message ?? error)}`, 500)
+  }
+  const currentPath = relative(context.root, context.absolute).split(sep).join('/')
+  const actions = []
+  const seen = new Set()
+  for (const raw of Array.isArray(result) ? result : []) {
+    if (raw === null || typeof raw !== 'object' || raw.disabled === true) continue
+    const title = typeof raw.title === 'string' ? raw.title.trim() : ''
+    if (title === '') continue
+    const kind = typeof raw.kind === 'string' ? raw.kind : ''
+    if (!allowedCodeActionKind(kind)) continue
+    if (raw.edit === null || typeof raw.edit !== 'object') continue
+    const normalized = normalizeWorkspaceEdit(context.root, raw.edit)
+    /* 当前客户端只原地应用当前文件；跨文件或带资源操作的动作不能假装已经执行 */
+    if (normalized.skipped > 0 || normalized.edits.length === 0) continue
+    const edits = normalized.edits.filter((edit) => edit.path === currentPath)
+    if (edits.length !== normalized.edits.length || editsOverlap(edits)) continue
+    const key = `${kind}\u0000${title}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    actions.push({ title, kind, isPreferred: raw.isPreferred === true, edits })
+    if (actions.length >= 50) break
+  }
+  return { actions, language: context.language, server: context.server }
+}
+
 /** DocumentSymbol 是嵌套树，摊平成「类 + 方法」的线性列表。 */
 function flattenSymbols(list, depth, out) {
   if (!Array.isArray(list)) return out
@@ -795,6 +1003,271 @@ async function symbols(body, env) {
     throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
   }
   return { symbols: flattenSymbols(result, 0, []), language: context.language, server: context.server }
+}
+
+const SYMBOL_SKIP_DIRS = new Set([
+  '.git', 'node_modules', 'vendor', 'dist', 'build', 'out', 'target',
+  '.venv', 'venv', '__pycache__', '.cache', '.next', '.nuxt', 'coverage',
+  '.idea', '.vscode', '.dsh', '.ide-lsp',
+])
+const SYMBOL_EXT = {
+  '.js': 'javascript', '.jsx': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript',
+  '.ts': 'javascript', '.tsx': 'javascript', '.mts': 'javascript', '.cts': 'javascript',
+  '.php': 'php', '.phtml': 'php',
+  '.py': 'python', '.pyw': 'python',
+  '.go': 'go', '.rs': 'rust', '.rb': 'ruby',
+}
+const SYMBOL_RULES = {
+  javascript: [
+    { re: /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g, kind: 12 },
+    { re: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/g, kind: 5 },
+    { re: /^\s*(?:export\s+)?(?:declare\s+)?interface\s+([A-Za-z_$][\w$]*)/g, kind: 11 },
+    { re: /^\s*(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)/g, kind: 26 },
+    { re: /^\s*(?:export\s+)?(?:declare\s+)?enum\s+([A-Za-z_$][\w$]*)/g, kind: 10 },
+    { re: /^\s*(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b/g, kind: 14 },
+    {
+      re: /^\s{2,}(?:(?:public|private|protected|static|async|readonly|override)\s+)*(?:get\s+|set\s+)?(?!if\b|for\b|while\b|switch\b|catch\b|function\b|return\b)([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{}]+)?\{/g,
+      kind: 6,
+    },
+  ],
+  php: [
+    { re: /^\s*(?:(?:public|private|protected|static|abstract|final)\s+)*function\s+&?\s*([A-Za-z_]\w*)/g, kind: 12 },
+    { re: /^\s*(?:abstract\s+|final\s+|readonly\s+)*class\s+([A-Za-z_]\w*)/g, kind: 5 },
+    { re: /^\s*(?:abstract\s+|final\s+)*interface\s+([A-Za-z_]\w*)/g, kind: 11 },
+    { re: /^\s*(?:abstract\s+|final\s+)*trait\s+([A-Za-z_]\w*)/g, kind: 5 },
+    { re: /^\s*(?:abstract\s+|final\s+)*enum\s+([A-Za-z_]\w*)/g, kind: 10 },
+    { re: /^\s*(?:(?:public|private|protected)\s+)?const\s+([A-Za-z_]\w*)\s*=/g, kind: 14 },
+  ],
+  python: [
+    {
+      re: /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/g,
+      kind: (match) => (match[0].match(/^\s*/)[0].length > 0 ? 6 : 12),
+    },
+    { re: /^\s*class\s+([A-Za-z_]\w*)/g, kind: 5 },
+  ],
+  go: [
+    { re: /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/g, kind: 12 },
+    { re: /^\s*type\s+([A-Za-z_]\w*)\s+struct\b/g, kind: 23 },
+    { re: /^\s*type\s+([A-Za-z_]\w*)\s+interface\b/g, kind: 11 },
+    { re: /^\s*type\s+([A-Za-z_]\w*)\b/g, kind: 26 },
+  ],
+  rust: [
+    { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+([A-Za-z_]\w*)/g, kind: 12 },
+    { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)/g, kind: 23 },
+    { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)/g, kind: 10 },
+    { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+([A-Za-z_]\w*)/g, kind: 11 },
+    { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?type\s+([A-Za-z_]\w*)/g, kind: 26 },
+    { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Za-z_]\w*)/g, kind: 14 },
+  ],
+  ruby: [
+    { re: /^\s*def\s+(?:self\.)?([A-Za-z_]\w*[!?=]?)/g, kind: 12 },
+    { re: /^\s*(?:class|module)\s+([A-Za-z_]\w*)/g, kind: 5 },
+    { re: /^\s*([A-Z][A-Z0-9_]*)\s*=/g, kind: 14 },
+  ],
+}
+
+function symbolLanguageOfFile(name) {
+  const dot = name.lastIndexOf('.')
+  if (dot < 0) return ''
+  return SYMBOL_EXT[name.slice(dot).toLowerCase()] ?? ''
+}
+
+async function scanWorkspaceSymbols(root) {
+  const MAX_FILES = 8000
+  const MAX_SYMBOLS = 1500
+  const files = []
+  let hitFileLimit = false
+  const walk = async (dir, rel) => {
+    if (files.length >= MAX_FILES) {
+      hitFileLimit = true
+      return
+    }
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      if (files.length >= MAX_FILES) {
+        hitFileLimit = true
+        return
+      }
+      if (entry.isSymbolicLink()) continue
+      const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`
+      if (entry.isDirectory()) {
+        if (!SYMBOL_SKIP_DIRS.has(entry.name)) await walk(join(dir, entry.name), childRel)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const lang = symbolLanguageOfFile(entry.name)
+      if (lang !== '') files.push({ rel: childRel, abs: join(dir, entry.name), lang })
+    }
+  }
+  await walk(root, '')
+  const symbols = []
+  let truncated = hitFileLimit
+  for (const file of files) {
+    if (symbols.length >= MAX_SYMBOLS) {
+      truncated = true
+      break
+    }
+    let text
+    try {
+      const info = await stat(file.abs)
+      if (!info.isFile() || info.size > 512 * 1024) continue
+      text = await readFile(file.abs, 'utf8')
+    } catch {
+      continue
+    }
+    if (text.includes('\u0000')) continue
+    const lines = text.split(/\r?\n/)
+    let perFile = 0
+    for (let i = 0; i < lines.length; i += 1) {
+      if (perFile >= 80 || symbols.length >= MAX_SYMBOLS) break
+      const line = lines[i]
+      if (line.length > 500) continue
+      for (const rule of SYMBOL_RULES[file.lang] ?? []) {
+        rule.re.lastIndex = 0
+        let match
+        while ((match = rule.re.exec(line)) !== null) {
+          const name = typeof match[1] === 'string' ? match[1] : ''
+          if (name === '') continue
+          const kind = typeof rule.kind === 'function' ? rule.kind(match) : rule.kind
+          const column = match.index + match[0].lastIndexOf(name) + 1
+          symbols.push({
+            name,
+            kind,
+            container: file.lang,
+            path: file.rel,
+            line: i + 1,
+            column: Math.max(1, column),
+          })
+          perFile += 1
+          if (perFile >= 80 || symbols.length >= MAX_SYMBOLS) break
+        }
+        if (perFile >= 80 || symbols.length >= MAX_SYMBOLS) break
+      }
+    }
+  }
+  return { symbols, truncated }
+}
+
+const workspaceSymbolsCache = new Map()
+const WORKSPACE_SYMBOLS_TTL = 20_000
+
+async function fallbackWorkspaceSymbols(root, query) {
+  const now = Date.now()
+  const cached = workspaceSymbolsCache.get(root)
+  let scan
+  if (cached !== undefined && now - cached.at < WORKSPACE_SYMBOLS_TTL) {
+    scan = cached.data
+  } else {
+    scan = await scanWorkspaceSymbols(root)
+    workspaceSymbolsCache.set(root, { at: now, data: scan })
+    if (workspaceSymbolsCache.size > 12) {
+      const oldest = workspaceSymbolsCache.keys().next().value
+      if (oldest !== undefined) workspaceSymbolsCache.delete(oldest)
+    }
+  }
+  const needle = query.toLowerCase()
+  const seen = new Set()
+  const symbols = []
+  let cut = false
+  for (let i = 0; i < scan.symbols.length; i += 1) {
+    const item = scan.symbols[i]
+    if (needle !== '' && !`${item.name}\n${item.container}\n${item.path}`.toLowerCase().includes(needle)) continue
+    const key = `${item.path}:${item.line}:${item.column}:${item.name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (symbols.length >= 300) {
+      cut = true
+      break
+    }
+    symbols.push(item)
+  }
+  return { symbols, truncated: scan.truncated || cut }
+}
+
+function normalizeLspWorkspaceSymbols(root, result) {
+  const out = []
+  const seen = new Set()
+  for (const item of Array.isArray(result) ? result : []) {
+    if (item === null || typeof item !== 'object') continue
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    if (name === '') continue
+    const location = item.location !== null && typeof item.location === 'object' ? item.location : null
+    if (location === null) continue
+    const absolute = uriPathInRoot(root, location.uri)
+    if (absolute === null) continue
+    const rel = relative(root, absolute).split(sep).join('/')
+    const range = location.range !== null && typeof location.range === 'object'
+      ? location.range
+      : (item.range !== null && typeof item.range === 'object' ? item.range : null)
+    let line = Number(range?.start?.line)
+    let column = Number(range?.start?.character)
+    if (!Number.isInteger(line) || line < 0) line = 0
+    if (!Number.isInteger(column) || column < 0) column = 0
+    const kind = Number.isInteger(item.kind) && item.kind >= 1 && item.kind <= 26 ? item.kind : 0
+    const key = `${rel}:${line}:${column}:${name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      name,
+      kind,
+      container: typeof item.containerName === 'string' ? item.containerName : '',
+      path: rel,
+      line: line + 1,
+      column: column + 1,
+    })
+    if (out.length >= 500) break
+  }
+  return out
+}
+
+async function detectedWorkspaceLanguages(root) {
+  if (await fileExists(join(root, 'composer.json'))) return ['php']
+  for (const name of ['pyproject.toml', 'setup.py', 'requirements.txt', 'pytest.ini']) {
+    if (await fileExists(join(root, name))) return ['python']
+  }
+  return []
+}
+
+async function workspaceSymbols(body, env) {
+  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
+  const project = env.projects.ensure(body.root)
+  const root = project.root
+  const query = typeof body.query === 'string' ? body.query.trim().slice(0, 200) : ''
+  const requested = typeof body.language === 'string' ? body.language : ''
+  const candidates = serverOfLanguage(requested) !== ''
+    ? [requested]
+    : (requested === '' ? await detectedWorkspaceLanguages(root) : [])
+  for (const language of candidates) {
+    let session
+    try {
+      session = await getSession(root, language)
+    } catch {
+      continue
+    }
+    try {
+      const result = await session.rpc.request('workspace/symbol', { query }, 15000)
+      const symbols = normalizeLspWorkspaceSymbols(root, result)
+      if (symbols.length > 0) {
+        return { symbols: symbols.slice(0, 300), truncated: symbols.length > 300, source: 'lsp', language, server: session.server }
+      }
+    } catch {
+      /* 服务端不支持或超时：继续走项目扫描，至少让 ⌘T 有结果 */
+    }
+  }
+  const fallback = await fallbackWorkspaceSymbols(root, query)
+  return {
+    symbols: fallback.symbols,
+    truncated: fallback.truncated === true,
+    source: 'fallback',
+    language: candidates[0] ?? '',
+    server: '',
+  }
 }
 
 /** 诊断 severity：LSP 1=Error 2=Warning 4=Hint；沿用 lint 通道口径 1=Error 0=Warning 2=Info。 */
@@ -1023,6 +1496,9 @@ export function registerLsp(router, env) {
   router.method('lsp.completion', (body) => completion(body, env))
   router.method('lsp.references', (body) => references(body, env))
   router.method('lsp.symbols', (body) => symbols(body, env))
+  router.method('lsp.rename', (body) => rename(body, env))
+  router.method('lsp.codeActions', (body) => codeActions(body, env))
+  router.method('lsp.workspaceSymbols', (body) => workspaceSymbols(body, env))
   router.method('lsp.diagnostics', (body) => diagnostics(body, env))
 }
 

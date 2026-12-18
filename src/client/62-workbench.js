@@ -153,6 +153,92 @@ G.taskItemsFromManifests = function taskItemsFromManifests(packageText, composer
   return items
 }
 
+/** Makefile 目标清单：只收列首的普通目标（不缩进、非变量赋值、非模式规则）。 */
+G.makeTaskTargets = function makeTaskTargets(text) {
+  const targets = []
+  const seen = new Set()
+  for (const line of String(text ?? '').replace(/\r\n/g, '\n').split('\n')) {
+    const match = /^([A-Za-z0-9][A-Za-z0-9_-]*)\s*:(?!=)/.exec(line)
+    if (match === null) continue
+    const target = match[1]
+    if (seen.has(target)) continue
+    seen.add(target)
+    targets.push(target)
+    if (targets.length >= 80) break
+  }
+  return targets
+}
+
+/**
+ * 项目可运行任务：根 package/composer 脚本 + 工作区 package.json 脚本 +
+ * 根 Makefile 目标 + 常见生态的测试入口（pytest / go / cargo）。
+ * 只从真实文件内容/文件清单推导，不猜依赖；所有命令都保留在工作区根终端里执行，
+ * 子包用 `npm --prefix "<dir>"`，路径统一 `/` 且双引号包裹，兼容 macOS/Linux 与 Windows。
+ */
+G.taskItemsFromProject = function taskItemsFromProject(input) {
+  const options = input !== null && typeof input === 'object' ? input : {}
+  const items = []
+  const seen = new Set()
+  const add = (item) => {
+    const id = typeof item?.id === 'string' ? item.id.replace(/[\r\n]+/g, ' ').trim() : ''
+    if (id === '' || seen.has(id) || items.length >= 400) return
+    seen.add(id)
+    items.push({
+      id,
+      label: typeof item.label === 'string' && item.label !== '' ? item.label : id,
+      detail: typeof item.detail === 'string' ? item.detail : '',
+    })
+  }
+  for (const item of G.taskItemsFromManifests(options.packageText, options.composerText)) add(item)
+
+  const makefileName = typeof options.makefileName === 'string' && options.makefileName !== '' ? options.makefileName : 'Makefile'
+  for (const target of G.makeTaskTargets(options.makefileText)) {
+    add({ id: `make ${target}`, label: `make · ${target}`, detail: makefileName })
+  }
+
+  const manifests = Array.isArray(options.manifests) ? options.manifests : []
+  for (const manifest of manifests) {
+    const relPath = typeof manifest?.path === 'string' ? manifest.path.replace(/\\/g, '/') : ''
+    if (relPath === '' || relPath === 'package.json' || !/(^|\/)package\.json$/.test(relPath)) continue
+    if (relPath.split('/').includes('node_modules')) continue
+    let pkg = null
+    try {
+      pkg = String(manifest.text ?? '').trim() === '' ? null : JSON.parse(manifest.text)
+    } catch {
+      continue
+    }
+    if (pkg === null || typeof pkg !== 'object' || Array.isArray(pkg)) continue
+    const scripts = pkg.scripts
+    if (scripts === null || typeof scripts !== 'object' || Array.isArray(scripts)) continue
+    const dir = relPath.slice(0, relPath.lastIndexOf('/'))
+    const pkgName = typeof pkg.name === 'string' && pkg.name.trim() !== '' ? pkg.name.trim() : dir
+    for (const name of Object.keys(scripts).sort()) {
+      const value = scripts[name]
+      if (typeof value !== 'string' && !Array.isArray(value)) continue
+      const detail = Array.isArray(value) ? value.join(' && ') : String(value)
+      add({
+        id: `npm --prefix "${dir}" run "${name}"`,
+        label: `${pkgName} · ${name}`,
+        detail: detail === '' ? dir : `${dir} · ${detail}`,
+      })
+    }
+  }
+
+  const files = Array.isArray(options.files)
+    ? options.files.filter((path) => typeof path === 'string' && path !== '').map((path) => path.replace(/\\/g, '/'))
+    : []
+  const hasRoot = (name) => files.includes(name)
+  const hasPython = files.some((path) => path.endsWith('.py'))
+    || ['pyproject.toml', 'pytest.ini', 'tox.ini', 'setup.cfg', 'setup.py'].some(hasRoot)
+  if (hasPython) {
+    const python = typeof G.isMacPlatform === 'function' && G.isMacPlatform() ? 'python3' : 'python'
+    add({ id: `${python} -m pytest`, label: 'pytest', detail: '运行 Python 测试' })
+  }
+  if (hasRoot('go.mod')) add({ id: 'go test ./...', label: 'go test', detail: '运行全部 Go 包测试' })
+  if (hasRoot('Cargo.toml')) add({ id: 'cargo test', label: 'cargo test', detail: '运行 Rust 测试' })
+  return items
+}
+
 /**
  * 终端一行文本里可点击的「文件:行[:列]」。
  * 只认带扩展名的路径（排除 12:30 这类时间戳），URL 一律跳过。
@@ -299,7 +385,7 @@ G.PickerOverlay = function PickerOverlay(props) {
           h(
             'div',
             {
-              key: item.id ?? `${itemIndex}`,
+              key: item.key ?? item.id ?? `${itemIndex}`,
               'data-index': itemIndex,
               'data-active': itemIndex === active ? 'true' : undefined,
               onClick: () => pick(item),

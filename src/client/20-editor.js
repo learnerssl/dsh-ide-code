@@ -973,8 +973,9 @@ function ideRegisterDefinitionInfrastructure(monaco) {
       } catch {
         /* ignore */
       }
-      /* 快速修复：intelephense 的 codeActionProvider 在付费墙后，这里用 Host 的文本分析
-         补上 jbcxxj 里最常咬人的三类（未使用的 use / 缺失的 use / new 缺括号）。
+      /* 代码操作：标准 LSP codeAction（Pyright 与用户配置的语言服务）并行带上 Host 的
+         文本分析（intelephense 免费档把 codeAction 放在付费墙后，用它补未使用的 use /
+         缺失的 use / new 缺括号三类）。两路各自容错，失败一路不影响另一路。
          注意 monaco.languages 没暴露 WorkspaceEdit 类，只能用 `{ edits: [{ resource, textEdit }] }`
          这种字面量形状 —— BulkEditService 的 ResourceTextEdit.lift() 接受该结构。 */
       try {
@@ -985,58 +986,113 @@ function ideRegisterDefinitionInfrastructure(monaco) {
               if (lspLanguageOf(model) === '') return null
               const info = pathOfModel(model)
               if (info === null) return null
-              try {
-                const position = range.getStartPosition()
-                const result = await G.api('assist.actions', {
+              const position = range.getStartPosition()
+              const end = range.getEndPosition()
+              const content = model.getValue()
+              const markers = (Array.isArray(context?.markers) ? context.markers : []).slice(0, 50).map((marker) => ({
+                line: Math.max(1, Math.trunc(Number(marker?.startLineNumber) || 1)),
+                column: Math.max(1, Math.trunc(Number(marker?.startColumn) || 1)),
+                endLine: Math.max(1, Math.trunc(Number(marker?.endLineNumber) || marker?.startLineNumber || 1)),
+                endColumn: Math.max(1, Math.trunc(Number(marker?.endColumn) || marker?.startColumn || 1)),
+                message: String(marker?.message ?? ''),
+                /* Monaco MarkerSeverity: Error=8 Warning=4 Info=2 Hint=1 → LSP 1..4 */
+                severity: marker?.severity === 8 ? 1 : (marker?.severity === 4 ? 2 : (marker?.severity === 2 ? 3 : 4)),
+                source: String(marker?.source ?? ''),
+                code: typeof marker?.code === 'object' && marker.code !== null ? String(marker.code.value ?? '') : String(marker?.code ?? ''),
+              }))
+              const [assistResult, lspResult] = await Promise.all([
+                G.api('assist.actions', {
                   root: info.root,
                   path: info.path,
                   language,
-                  content: model.getValue(),
+                  content,
                   line: position.lineNumber,
                   column: position.column,
-                })
-                if (token !== null && token !== undefined && token.isCancellationRequested === true) return null
-                const list = Array.isArray(result?.actions) ? result.actions : []
-                if (list.length === 0) return null
-                const kind = monaco.languages.CodeActionKind !== undefined
-                  && monaco.languages.CodeActionKind.QuickFix !== undefined
-                  ? monaco.languages.CodeActionKind.QuickFix
-                  : 'quickfix'
-                const resource = model.uri
-                const actions = []
-                for (const item of list.slice(0, 20)) {
-                  const edits = Array.isArray(item?.edits) ? item.edits : []
-                  const resourceEdits = []
-                  for (const edit of edits) {
-                    const startLine = Math.max(1, Math.trunc(Number(edit?.line) || 1))
-                    const endLine = Math.max(startLine, Math.trunc(Number(edit?.endLineNumber) || startLine))
-                    const lineEnd = edit?.insertAtLineEnd === true
-                    resourceEdits.push({
-                      resource,
-                      textEdit: {
-                        range: new monaco.Range(
-                          startLine,
-                          lineEnd ? ideLineLength(model, startLine) + 1 : Math.max(1, Math.trunc(Number(edit?.startColumn) || 1)),
-                          endLine,
-                          lineEnd ? ideLineLength(model, endLine) + 1 : Math.max(1, Math.trunc(Number(edit?.endColumn) || 1)),
-                        ),
-                        text: typeof edit?.text === 'string' ? edit.text : '',
-                      },
-                    })
-                  }
-                  if (resourceEdits.length === 0) continue
-                  actions.push({
-                    title: String(item?.title ?? ''),
-                    kind,
-                    diagnostics: [],
-                    edit: { edits: resourceEdits },
-                    isPreferred: false,
+                }).catch(() => null),
+                G.api('lsp.codeActions', {
+                  root: info.root,
+                  path: info.path,
+                  language,
+                  content,
+                  line: position.lineNumber,
+                  column: position.column,
+                  endLine: end.lineNumber,
+                  endColumn: end.column,
+                  diagnostics: markers,
+                  only: ['quickfix', 'source.organizeImports', 'source.fixAll'],
+                }).catch(() => null),
+              ])
+              if (token !== null && token !== undefined && token.isCancellationRequested === true) return null
+              const quickFixKind = monaco.languages.CodeActionKind !== undefined
+                && monaco.languages.CodeActionKind.QuickFix !== undefined
+                ? monaco.languages.CodeActionKind.QuickFix
+                : 'quickfix'
+              const kindOf = (kind) => {
+                if (kind.startsWith('source.organizeImports')) {
+                  return monaco.languages.CodeActionKind?.SourceOrganizeImports ?? kind
+                }
+                if (kind.startsWith('source.fixAll')) {
+                  return monaco.languages.CodeActionKind?.SourceFixAll ?? kind
+                }
+                return quickFixKind
+              }
+              const resource = model.uri
+              const actions = []
+              const seen = new Set()
+              const addAction = (title, kind, resourceEdits, isPreferred) => {
+                const cleanTitle = typeof title === 'string' ? title.trim() : ''
+                if (cleanTitle === '' || resourceEdits.length === 0 || actions.length >= 50) return
+                const key = `${kind}\u0000${cleanTitle}`
+                if (seen.has(key)) return
+                seen.add(key)
+                actions.push({ title: cleanTitle, kind, diagnostics: [], edit: { edits: resourceEdits }, isPreferred: isPreferred === true })
+              }
+              /* 1) Host 文本分析的快速修复（保持原有编辑器内文本编辑语义） */
+              const assistList = Array.isArray(assistResult?.actions) ? assistResult.actions : []
+              for (const item of assistList.slice(0, 20)) {
+                const edits = Array.isArray(item?.edits) ? item.edits : []
+                const resourceEdits = []
+                for (const edit of edits) {
+                  const startLine = Math.max(1, Math.trunc(Number(edit?.line) || 1))
+                  const endLine = Math.max(startLine, Math.trunc(Number(edit?.endLineNumber) || startLine))
+                  const lineEnd = edit?.insertAtLineEnd === true
+                  resourceEdits.push({
+                    resource,
+                    textEdit: {
+                      range: new monaco.Range(
+                        startLine,
+                        lineEnd ? ideLineLength(model, startLine) + 1 : Math.max(1, Math.trunc(Number(edit?.startColumn) || 1)),
+                        endLine,
+                        lineEnd ? ideLineLength(model, endLine) + 1 : Math.max(1, Math.trunc(Number(edit?.endColumn) || 1)),
+                      ),
+                      text: typeof edit?.text === 'string' ? edit.text : '',
+                    },
                   })
                 }
-                return actions.length === 0 ? null : { actions }
-              } catch {
-                return null
+                addAction(item?.title, quickFixKind, resourceEdits, false)
               }
+              /* 2) 标准 LSP 代码操作（只在当前文件内、编辑合法的动作才会回传） */
+              const lspList = Array.isArray(lspResult?.actions) ? lspResult.actions : []
+              for (const item of lspList.slice(0, 50)) {
+                const edits = Array.isArray(item?.edits) ? item.edits : []
+                const resourceEdits = []
+                for (const edit of edits.slice(0, 200)) {
+                  const startLine = Math.max(1, Math.trunc(Number(edit?.line) || 1))
+                  const startColumn = Math.max(1, Math.trunc(Number(edit?.column) || 1))
+                  const endLine = Math.max(startLine, Math.trunc(Number(edit?.endLine) || startLine))
+                  const endColumn = Math.max(1, Math.trunc(Number(edit?.endColumn) || 1))
+                  if (endLine < startLine || (endLine === startLine && endColumn < startColumn)) continue
+                  resourceEdits.push({
+                    resource,
+                    textEdit: {
+                      range: new monaco.Range(startLine, startColumn, endLine, endColumn),
+                      text: typeof edit?.newText === 'string' ? edit.newText : '',
+                    },
+                  })
+                }
+                addAction(item?.title, kindOf(typeof item?.kind === 'string' ? item.kind : ''), resourceEdits, item?.isPreferred === true)
+              }
+              return actions.length === 0 ? null : { actions }
             },
           })
         }
@@ -1995,6 +2051,58 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     return { content: lines.join('\n'), count: edits.length }
   }
 
+  /**
+   * 精确应用标准 LSP WorkspaceEdit（1-based 行列 → 字符偏移）。与旧词替换不同，
+   * 多文件重命名时服务端已经算好每个编辑的 newText（含/不含 `$` 等上下文），
+   * 客户端只按原位置落字，不再自己拼标识符。越界/重叠的编辑整批拒绝，避免半套改名。
+   */
+  function ideApplyWorkspaceEdits(content, edits) {
+    if (!Array.isArray(edits) || edits.length === 0) return { content, count: 0 }
+    const text = String(content ?? '')
+    const starts = [0]
+    for (let i = 0; i < text.length; i += 1) {
+      if (text.charCodeAt(i) === 10) starts.push(i + 1)
+    }
+    const offsetAt = (line, column) => {
+      if (!Number.isInteger(line) || line < 1 || line > starts.length) return -1
+      if (!Number.isInteger(column) || column < 1) return -1
+      const lineStart = starts[line - 1]
+      let lineEnd = text.length
+      if (line < starts.length) {
+        lineEnd = starts[line] - 1
+        if (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1
+      }
+      return lineStart + Math.min(column - 1, lineEnd - lineStart)
+    }
+    const ranges = []
+    for (const edit of edits) {
+      if (edit === null || typeof edit !== 'object' || typeof edit.newText !== 'string') {
+        throw new Error('语言服务返回了无效的编辑')
+      }
+      const line = Number(edit.line)
+      const column = Number(edit.column)
+      const endLine = Number(edit.endLine)
+      const endColumn = Number(edit.endColumn)
+      if (![line, column, endLine, endColumn].every(Number.isInteger)) {
+        throw new Error('语言服务返回了无效的编辑位置')
+      }
+      const start = offsetAt(line, column)
+      const end = offsetAt(endLine, endColumn)
+      if (start < 0 || end < 0 || end < start) throw new Error('语言服务返回了越界的编辑位置')
+      ranges.push({ start, end, newText: edit.newText })
+    }
+    ranges.sort((a, b) => a.start - b.start || a.end - b.end)
+    for (let i = 1; i < ranges.length; i += 1) {
+      if (ranges[i].start < ranges[i - 1].end) throw new Error('语言服务返回了重叠的编辑')
+    }
+    let output = text
+    for (let i = ranges.length - 1; i >= 0; i -= 1) {
+      const item = ranges[i]
+      output = output.slice(0, item.start) + item.newText + output.slice(item.end)
+    }
+    return { content: output, count: ranges.length }
+  }
+
   function IdeEditorPaneComponent(props) {
     const tabs = useMemo(() => (Array.isArray(props.tabs) ? props.tabs : []), [props.tabs])
     const activePath = typeof props.activePath === 'string' ? props.activePath : null
@@ -2241,10 +2349,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     }, [])
 
     /* ── 重命名 / Emmet 包裹 / ESLint 修复的实现 ─────────────────────────
-     *  重命名走「引用列表 + 精确 span 文本替换」：intelephense 免费档不给
-     *  textDocument/rename，只能在已知引用位置上做替换。已知上限：同名但
-     *  不同作用域的符号会被一起改（跟 IDE 的 find-and-replace 同一档次）。
-     *  ponytail: 文本级重命名，作用域感知要等付费 LSP 或自建符号表。 */
+     *  重命名优先走标准 LSP WorkspaceEdit（Pyright、用户自备的付费语言服务
+     *  都能给出作用域正确的跨文件编辑），原样应用服务端返回的 newText。
+     *  只有服务不支持/报错时才回退「引用列表 + 精确 span 文本替换」，
+     *  给 intelephense 免费档兜底；该回退是文本级的，同名但不同作用域会一起改。
+     *  ponytail: 回退路径没有作用域感知，等所有服务都支持 textDocument/rename 后删掉。 */
 
     /** 打开的重命名 / 包裹输入框。 */
     const openExtraDialog = useCallback((dialog) => {
@@ -2279,6 +2388,69 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       setExtraPending(true)
       setExtraError('')
       try {
+        let lspResult = null
+        let lspError = null
+        try {
+          lspResult = await G.api('lsp.rename', {
+            root: info.root,
+            path: info.path,
+            line: dialog.position.lineNumber,
+            column: dialog.position.column,
+            language: dialog.language,
+            content: model.getValue(),
+            newName: name,
+          })
+        } catch (error) {
+          lspError = error
+        }
+        const lspEdits = Array.isArray(lspResult?.edits) ? lspResult.edits : []
+        if (lspEdits.length > 0) {
+          const byPath = new Map()
+          for (const edit of lspEdits) {
+            const path = String(edit?.path ?? '')
+            if (path === '') continue
+            const list = byPath.get(path) ?? []
+            list.push(edit)
+            byPath.set(path, list)
+          }
+          /* 先把所有文件的编辑算好再落盘：任一文件区间非法/重叠就整批不动，
+             不会出现前两个文件改完、第三个文件报错的半套重命名。 */
+          const planned = []
+          for (const [path, list] of byPath) {
+            const openModel = modelsRef.current.get(path) ?? null
+            let content = ''
+            let revision = ''
+            if (openModel !== null && openModel !== undefined) {
+              content = openModel.getValue()
+            } else {
+              const doc = await G.api('fs.read', { root: info.root, path })
+              content = typeof doc?.content === 'string' ? doc.content : ''
+              revision = typeof doc?.revision === 'string' ? doc.revision : ''
+              if (content === '') continue
+            }
+            const applied = ideApplyWorkspaceEdits(content, list)
+            if (applied.count === 0) continue
+            planned.push({ path, openModel, revision, applied })
+          }
+          if (planned.length === 0) throw new Error(G.t('problems.renameNone'))
+          let total = 0
+          for (const item of planned) {
+            total += item.applied.count
+            if (item.openModel !== null && item.openModel !== undefined) {
+              item.openModel.pushEditOperations([], [{ range: item.openModel.getFullModelRange(), text: item.applied.content }], () => null)
+            } else {
+              await G.api('fs.write', { root: info.root, path: item.path, content: item.applied.content, expectedRevision: item.revision })
+            }
+          }
+          closeExtraDialog()
+          const toast = ideRenameToast(total, planned.length)
+          G.refToast(toast.text, toast.kind)
+          return
+        }
+        /* 不支持 rename 的服务（或返回空编辑）才回退到引用替换；像「含文件级操作、
+           无法安全应用」或超时这类错误必须让用户看到，不能悄悄换一种语义去改。 */
+        if (lspError !== null && lspError.code !== 'lsp-rename-unsupported') throw lspError
+        /* ── 回退：LSP 不支持 rename 或没有给出编辑时，用引用位置做文本替换 ── */
         const result = await G.api('lsp.references', {
           root: info.root,
           path: info.path,
@@ -4231,6 +4403,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     lineLength: ideLineLength,
     renameEdits: ideRenameEdits,
     applyRenames: ideApplyRenames,
+    applyWorkspaceEdits: ideApplyWorkspaceEdits,
     renameReserved: IDE_RENAME_RESERVED,
     renameIssue: ideRenameIssue,
     renameToast: ideRenameToast,

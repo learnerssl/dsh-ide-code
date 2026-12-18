@@ -295,6 +295,8 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
   check('shortcut: Cmd/Ctrl+Shift+F = panelSearch', G0.shortcutAction(mod({ key: 'f', code: 'KeyF', shiftKey: true })) === 'panelSearch')
   check('shortcut: Shift+Cmd/Ctrl+` = newTerminal', G0.shortcutAction(mod({ code: 'Backquote', shiftKey: true })) === 'newTerminal')
   check('shortcut: Cmd/Ctrl+/ = shortcuts help', G0.shortcutAction(mod({ key: '/', code: 'Slash' })) === 'shortcuts')
+  check('shortcut: Cmd/Ctrl+T = workspace symbol', G0.shortcutAction(mod({ key: 't', code: 'KeyT' })) === 'workspaceSymbol')
+  check('shortcut: Alt+Cmd/Ctrl+T = rerun last task', G0.shortcutAction(mod({ key: 't', code: 'KeyT', altKey: true })) === 'rerunTask')
   check('shortcut: no modifier ignored', G0.shortcutAction({ ...base, key: 'k', code: 'KeyK' }) === null)
   check('shortcut: Alt modifier ignored', G0.shortcutAction(mod({ key: 'k', code: 'KeyK', altKey: true })) === null)
   check('shortcut list has clearTerminal', Array.isArray(G0.SHORTCUTS) && G0.SHORTCUTS.some((entry) => entry.action === 'clearTerminal'))
@@ -547,6 +549,26 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('task list keeps array scripts', tasks.some((item) => item.id === 'npm run test' && item.detail === 'a && b'))
   check('task list reads composer scripts', tasks.some((item) => item.id === 'composer run-script cs-fix'))
   check('task list tolerates broken json', G.taskItemsFromManifests('{oops', '').length === 0)
+  const makeTargets = G.makeTaskTargets('# comment\n.PHONY: test\nVAR := x\nbuild: deps\n\t@echo build\ntest: build\n\t@echo test\n%.o: %.c\n')
+  check('make targets pick column-zero targets only', makeTargets.join('|') === 'build|test', makeTargets.join('|'))
+  const projectTasks = G.taskItemsFromProject({
+    packageText: JSON.stringify({ scripts: { dev: 'vite' } }),
+    composerText: '',
+    makefileText: 'build: deps\n\t@echo build\ntest: build\n\t@echo test\n',
+    files: ['package.json', 'packages/web/package.json', 'apps/api/pyproject.toml', 'go.mod', 'Cargo.toml', 'src/a.py'],
+    manifests: [
+      { path: 'packages\\web\\package.json', text: JSON.stringify({ name: 'web', scripts: { build: 'vite build' } }) },
+      { path: 'node_modules/x/package.json', text: JSON.stringify({ scripts: { bad: 'x' } }) },
+    ],
+  })
+  check('task list keeps root scripts', projectTasks.some((item) => item.id === 'npm run dev'))
+  check('task list reads Makefile targets', projectTasks.some((item) => item.id === 'make build') && projectTasks.some((item) => item.id === 'make test'))
+  check('task list reads workspace package scripts with prefix', projectTasks.some((item) => item.id === 'npm --prefix "packages/web" run "build"' && item.label === 'web · build'))
+  check('task list ignores node_modules manifests', !projectTasks.some((item) => item.id.includes('node_modules')))
+  const expectedPytest = typeof G.isMacPlatform === 'function' && G.isMacPlatform() ? 'python3 -m pytest' : 'python -m pytest'
+  check('task list adds pytest entry for python projects', projectTasks.some((item) => item.id === expectedPytest))
+  check('task list adds go and cargo test entries', projectTasks.some((item) => item.id === 'go test ./...') && projectTasks.some((item) => item.id === 'cargo test'))
+  check('task list dedupes ids', new Set(projectTasks.map((item) => item.id)).size === projectTasks.length)
 
   const links = G.ideTermLinksIn('Error at src/app/foo.php:12:5 and /Users/x/bar.md:3, at 12:30')
   check('terminal link finds file:line:col', links.length === 2 && links[0].path === 'src/app/foo.php' && links[0].line === 12 && links[0].column === 5)
@@ -571,6 +593,8 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
 
   check('command palette entries exist', Array.isArray(G.COMMAND_ENTRIES) && G.COMMAND_ENTRIES.some((entry) => entry[0] === 'quickOpen'))
   check('command palette includes language capability inspector', G.COMMAND_ENTRIES.some((entry) => entry[0] === 'languageStatus'))
+  check('command palette includes workspace symbol and rerun task', G.COMMAND_ENTRIES.some((entry) => entry[0] === 'workspaceSymbol') && G.COMMAND_ENTRIES.some((entry) => entry[0] === 'rerunTask'))
+  check('shortcut help lists workspace symbol and rerun task', ['workspaceSymbol', 'rerunTask'].every((action) => G.SHORTCUTS.some((entry) => entry.action === action)))
   check('client maps vue / svelte / astro / toml to explicit dialects', G.languageOfPath('A.Vue') === 'vue' && G.languageOfPath('a.svelte') === 'svelte' && G.languageOfPath('a.astro') === 'astro' && G.languageOfPath('a.toml') === 'toml')
   check('shortcut map binds quick open', typeof G.shortcutAction === 'function')
 
