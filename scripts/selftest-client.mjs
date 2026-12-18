@@ -915,5 +915,15 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('reopen history clear removes only that project and commands expose reopen', reopen.size('/projA') === 0 && G.COMMAND_ENTRIES.some((entry) => entry[0] === 'reopenClosedTab') && G.SHORTCUTS.some((entry) => entry.action === 'reopenClosedTab'))
 }
 
+/* 回归：草稿恢复回调的依赖数组在渲染期求值，patchTab 必须先声明。
+   顺序颠倒时 esbuild 压缩后在真实桌面触发 TDZ（Cannot access 'nt' before initialization），
+   IDE 覆盖层整页渲染失败；fake hooks 的烟雾测试抓不到这一点。 */
+{
+  const appSource = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
+  const patchDecl = appSource.indexOf('const patchTab = useCallback(')
+  const draftDecl = appSource.indexOf('const advanceDraftPrompt = useCallback(')
+  check('patchTab is declared before draft recovery callback (no render-time TDZ)', patchDecl > 0 && draftDecl > patchDecl)
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

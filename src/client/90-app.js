@@ -1215,6 +1215,14 @@ G.IdeApp = function IdeApp(props) {
     }, 100)
   }, [openFile])
 
+  const patchTab = useCallback((path, patch) => {
+    setTabs((current) => {
+      const next = current.map((tab) => (tab.path === path ? { ...tab, ...patch } : tab))
+      tabsRef.current = next
+      return next
+    })
+  }, [])
+
   /* ── 重启/重载后的未保存草稿恢复：逐个提示，恢复后保存仍会走 revision 冲突对比合并 ── */
   const advanceDraftPrompt = useCallback(async () => {
     const queue = draftPromptRef.current
@@ -1558,14 +1566,6 @@ G.IdeApp = function IdeApp(props) {
     })
     return () => { cancelled = true }
   }, [project?.root, activeTab?.language, activeTab?.path])
-
-  const patchTab = useCallback((path, patch) => {
-    setTabs((current) => {
-      const next = current.map((tab) => (tab.path === path ? { ...tab, ...patch } : tab))
-      tabsRef.current = next
-      return next
-    })
-  }, [])
 
   /* 把某个已打开标签重新对齐磁盘内容（AI/外部修改检测、点击文件树时使用）。
      有未保存修改（dirty）时绝不覆盖用户内容。 */
