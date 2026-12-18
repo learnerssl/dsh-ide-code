@@ -207,6 +207,9 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.13.0**：新增跨语言能力矩阵 `shared/languages.js` 作为单一来源，接入 Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 的外部 LSP 与外部格式化器；状态栏与命令面板显示当前语言能力（内置 / 已连接 / 缺失 / 仅高亮）；README 增加由脚本生成的完整语言能力矩阵。
+- **1.12.2**：工作树 diff 每个改动块新增「放弃此块」，按 hunk 指纹校验后只反向应用该块，已暂存内容、同文件其他块与索引都不受影响。
+- **1.12.0**：diff 按块暂存 / 取消暂存；每个工作区独立记住上次打开的标签与光标位置。
 - **1.11.0**：状态栏新增编辑器显示设置（字号 / 自动换行 / Tab 宽度），改完实时生效并记住；Git 面板无上游时的推送按钮不再渲染成「↑↑」；Windows 终端里的反斜杠/盘符路径也能点击跳转，跨盘撤销删除不再失败。
 - **1.9.9**：发布前文档与版本清理，包内只保留当前版本内容。
 - **1.9.8**：界面内的品牌徽标（标题栏、侧边栏、空状态）同步为 `icon.svg` 的冷色终端窗口版本；`selftest-client` 新增徽标同步断言。
