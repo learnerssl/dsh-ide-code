@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.14.1
+dsh plugin --profile desktop add dsh-ide-code@1.15.0
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.14.1
+dsh plugin --profile web add dsh-ide-code@1.15.0
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -97,9 +97,9 @@ dsh plugin --profile web add dsh-ide-code@1.14.1
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.14.1
+dsh plugin --profile desktop add dsh-ide-code@1.15.0
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.14.1
+dsh plugin --profile web add dsh-ide-code@1.15.0
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -114,7 +114,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.14.1.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.15.0.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
@@ -236,7 +236,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
-- **未发布**：保存版本冲突升级为左右可编辑对比合并（磁盘再次变化时刷新左侧保留草稿）；未保存草稿自动本地备份并在重启后提示恢复；`⌘⇧T` / `Ctrl+Shift+T` 重开刚关闭的标签；修复草稿恢复时的覆盖层崩溃；诊断内容单次取值与搜索结果渲染上限优化；双端修复（Windows 任务命令用 CR 提交、LSP/npm 进程树终止、上传文件名非法字符清洗，macOS 剪贴板路径保留首尾空格，提交提示平台无关）。
+- **1.15.0**：保存版本冲突升级为左右可编辑对比合并（磁盘再次变化时刷新左侧保留草稿）；未保存草稿自动本地备份并在重启后提示恢复；`⌘⇧T` / `Ctrl+Shift+T` 重开刚关闭的标签；修复草稿恢复时的覆盖层崩溃；诊断内容单次取值与搜索结果渲染上限优化；双端修复（Windows 任务命令用 CR 提交、LSP/npm 进程树终止、上传文件名非法字符清洗，macOS 剪贴板路径保留首尾空格，提交提示平台无关）。
 - **1.14.1**：修复 1.14.0 与 DSH 内置快捷键默认绑定冲突导致 web boot 失败的问题；IDE 快捷键不再注册到原生表，改为 IDE 模式内改派被占用的内置命令。
 - **1.14.0**：新增跳转历史、Markdown 预览、LSP 跨文件重命名 / 快速修复 / 工作区符号与任务运行器增强；修复桌面图片预览、跨项目竞态、文件写盘边界、LSP / 终端 / 聊天流并发与 Diff 快捷键，并补齐 Windows / Linux / macOS 回归测试。
 - **1.13.0**：新增跨语言能力矩阵 `shared/languages.js` 作为单一来源，接入 Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 的外部 LSP 与外部格式化器；状态栏与命令面板显示当前语言能力（内置 / 已连接 / 缺失 / 仅高亮）；README 增加由脚本生成的完整语言能力矩阵。
