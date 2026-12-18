@@ -152,6 +152,7 @@ const sandbox = mkdtempSync(join(tmpdir(), 'ide-selftest-'))
 const projectDir = join(sandbox, 'demo-project')
 const router = makeRouter()
 const env = { ctx: { get: () => undefined }, projects: new ProjectRegistry() }
+env.draftDir = join(sandbox, 'draft-store')
 for (const module of [assets, project, fs, git, ssh, terminal, chat, code, dev]) module.register(router, env)
 
 try {
@@ -161,6 +162,26 @@ try {
   check('new project root', created.root.split('/').at(-1) === 'demo-project', created.root)
   check('project name', created.name === 'demo-project')
   check('registered in registry', env.projects.list().length === 1)
+
+  /* 未保存草稿：按项目隔离、不带内容列表、越界拒绝、超大跳过、删除生效 */
+  const savedDraft = await call(router, 'fs.draftSave', { root, path: 'draft-target.txt', content: 'local unsaved\n', revision: 'rev-1' })
+  check('fs.draftSave 返回 ok 并落盘', savedDraft.ok === true)
+  const draftList = await call(router, 'fs.draftList', { root })
+  check('fs.draftList 只返回元数据并在列表中', draftList.drafts.length === 1 && draftList.drafts[0].path === 'draft-target.txt' && draftList.drafts[0].revision === 'rev-1' && draftList.drafts[0].content === undefined && draftList.drafts[0].size > 0, JSON.stringify(draftList))
+  const draftRead = await call(router, 'fs.draftRead', { root, path: 'draft-target.txt' })
+  check('fs.draftRead 返回草稿正文与 revision', draftRead.draft?.content === 'local unsaved\n' && draftRead.draft?.revision === 'rev-1', JSON.stringify(draftRead))
+  const tooLargeDraft = await call(router, 'fs.draftSave', { root, path: 'draft-target.txt', content: 'x'.repeat(512 * 1024 + 1), revision: 'rev-2' })
+  check('fs.draftSave 超过 512KiB 跳过且不覆盖旧草稿', tooLargeDraft.ok === false && tooLargeDraft.skipped === 'too-large' && (await call(router, 'fs.draftRead', { root, path: 'draft-target.txt' })).draft?.content === 'local unsaved\n', JSON.stringify(tooLargeDraft))
+  let draftBadPath = null
+  try { await call(router, 'fs.draftSave', { root, path: '../outside.txt', content: 'no' }) } catch (error) { draftBadPath = error }
+  check('fs.draftSave 拒绝越出项目的路径', draftBadPath?.code === 'path-invalid', draftBadPath?.code)
+  const otherDraftRoot = join(sandbox, 'draft-other-project')
+  mkdirSync(otherDraftRoot, { recursive: true })
+  const otherDraftOpened = (await call(router, 'project.open', { path: otherDraftRoot })).root
+  const otherDraftList = await call(router, 'fs.draftList', { root: otherDraftOpened })
+  check('fs.draftList 按项目隔离', otherDraftList.drafts.length === 0 && (await call(router, 'fs.draftRead', { root: otherDraftOpened, path: 'draft-target.txt' })).draft === null, JSON.stringify(otherDraftList))
+  await call(router, 'fs.draftRemove', { root, path: 'draft-target.txt' })
+  check('fs.draftRemove 清除后列表与读取均为空', (await call(router, 'fs.draftList', { root })).drafts.length === 0 && (await call(router, 'fs.draftRead', { root, path: 'draft-target.txt' })).draft === null)
 
   console.log('fs.create / fs.list / fs.read / fs.write')
   await call(router, 'fs.create', { root, path: 'src', kind: 'dir' })

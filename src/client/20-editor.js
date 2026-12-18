@@ -3888,7 +3888,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         if (suppressChangeRef.current) return
         if (tab.diff.editable !== true) return
         try {
-          if (tab.diff.compare === true) props.onDiffChange?.(tab.path, 'right', modifiedModel.getValue())
+          if (tab.diff.compare === true || tab.diff.merge === true) props.onDiffChange?.(tab.path, 'right', modifiedModel.getValue())
           else props.onChange?.(tab.path, modifiedModel.getValue())
         } catch {
           /* ignore */
@@ -4252,10 +4252,13 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               h(G.IconButton, { title: G.t('diff.prev'), onClick: () => diffNavigate(-1) }, h(G.Icon, { name: 'chevron-up', size: 13 })),
               h(G.IconButton, { title: G.t('diff.next'), onClick: () => diffNavigate(1) }, h(G.Icon, { name: 'chevron-down', size: 13 })),
               h('span', { style: { flex: '1 1 auto' } }),
-              activeTab.diff !== null && activeTab.diff !== undefined && activeTab.diff.compare !== true && activeTab.diff.editable === true
+              activeTab.diff !== null && activeTab.diff !== undefined && activeTab.diff.merge === true
+                ? h(G.Button, { icon: 'check', title: G.t('editor.saveMergeHint'), onClick: () => props.onDiffMerge?.(activeTab.path) }, G.t('editor.saveMerge'))
+                : null,
+              activeTab.diff !== null && activeTab.diff !== undefined && activeTab.diff.compare !== true && activeTab.diff.merge !== true && activeTab.diff.editable === true
                 ? h(G.Button, { icon: 'undo', title: G.t('diff.revertFile'), onClick: () => props.onDiffRevert?.(activeTab.path) }, G.t('diff.revertFile'))
                 : null,
-              activeTab.diff !== null && activeTab.diff !== undefined && activeTab.diff.compare !== true && activeTab.diff.editable === true
+              activeTab.diff !== null && activeTab.diff !== undefined && activeTab.diff.compare !== true && activeTab.diff.merge !== true && activeTab.diff.editable === true
                 ? h(G.Button, { icon: 'plus', title: G.t('diff.stageFile'), onClick: () => props.onDiffStage?.(activeTab.path) }, G.t('diff.stageFile'))
                 : null,
             )

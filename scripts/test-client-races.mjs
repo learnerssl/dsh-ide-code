@@ -252,12 +252,14 @@ function check(name, condition, detail) {
     saveFileRef: { current: async () => { saveCalls += 1; return false; } },
     flushTimerRef: { current: null }, sessionSaveTimerRef: { current: null }, sessionGenerationRef: { current: 0 },
     restoringRootRef: { current: null }, restoreTaskRef: { current: null }, navPendingRef: { current: null },
+    flushDraftBackupsRef: { current: null }, draftPromptRef: { current: null },
     activePathRef: { current: 'src/a.js' },
     G: { projectRoot: '/projA', cursorStore: { get: () => null, set: () => {} }, api: async () => ({}) },
     window: { clearTimeout: () => {}, __ideProjectApplyLogs: 0 },
     writeJson: () => {}, ideWorkspaceSessionKey: () => 'key', buildWorkspaceSession: (tabs) => ({ paths: tabs.map((t) => t.path) }),
     syncNavAvailability: () => {},
     setProject: (v) => logs.setProject.push(v), setTabs: (v) => logs.setTabs.push(v), setActivePath: (v) => logs.setActivePath.push(v),
+    setBanner: () => {}, setBannerAction: () => {},
     setSelection: () => {}, setGitStatus: () => {}, setRefreshToken: () => {}, setGitRefreshToken: () => {}, setSshRefreshToken: () => {},
   });
   const applyProject = vm.runInNewContext(`(${code})`, ctx);
@@ -403,6 +405,78 @@ function check(name, condition, detail) {
   const late = await pB; await tick();
   check('openFile 最新点击 A 保持激活', state.activePath === 'a.js');
   check('openFile 迟到的旧点击 B 被丢弃', late === false && state.tabs.length === 1 && state.tabs[0].path === 'a.js', JSON.stringify({ late, activePath: state.activePath, tabs: state.tabs.map((t) => t.path) }));
+}
+
+// 8. 保存版本冲突：不覆盖磁盘，进入左侧最新磁盘 / 右侧本地草稿的可编辑合并视图，并备份草稿
+{
+  const code = extractCallback(appSrc, 'const saveFile = useCallback(');
+  let readResolve;
+  let backups = [];
+  let banner = null;
+  let action = null;
+  const state = { tabsRef: { current: [{ path: 'src/a.js', content: 'NEW BASE', savedContent: 'OLD BASE', dirty: true, revision: 'r1', size: 8, identity: 1 }] } };
+  const ctx = vm.createContext({
+    project: { root: '/projA' }, tabsRef: state.tabsRef, editorBuffersRef: { current: new Map([['src/a.js', 'MY LOCAL']]) }, sessionGenerationRef: { current: 0 },
+    patchTab: (path, patch) => { state.tabsRef.current = state.tabsRef.current.map((t) => t.path === path ? { ...t, ...patch } : t); },
+    backupDraftNowRef: { current: (path, options) => { backups.push({ path, ...options }); return Promise.resolve(); } },
+    cancelDraftTimer: () => {}, removeDraft: () => Promise.resolve(),
+    refreshGit: () => {}, setGitRefreshToken: () => {}, t: (key) => key,
+    setBanner: (value) => { banner = value; }, setBannerAction: (value) => { action = value; },
+    G: { projectRoot: '/projA', api: (method, params) => {
+      if (method === 'fs.write') return Promise.reject(Object.assign(new Error('changed'), { code: 'revision-conflict' }));
+      if (method === 'fs.read') return new Promise((resolve) => { readResolve = resolve; });
+      throw new Error(method);
+    } },
+  });
+  const save = vm.runInNewContext(`(${code})`, ctx);
+  const pending = save('src/a.js');
+  await tick();
+  readResolve({ content: 'REMOTE NEW', revision: 'r2', size: 10 });
+  const ok = await pending;
+  const tab = state.tabsRef.current[0];
+  check('保存冲突进入可编辑合并视图且不写盘', ok === false && tab.kind === 'diff' && tab.diff?.merge === true && tab.diff?.editable === true && tab.diff?.left === 'REMOTE NEW' && tab.diff?.mergeBaseRevision === 'r2', JSON.stringify(tab));
+  check('保存冲突保留本地草稿为右侧并清理缓冲', tab.content === 'MY LOCAL' && tab.savedContent === 'REMOTE NEW' && tab.dirty === true && !ctx.editorBuffersRef.current.has('src/a.js'), JSON.stringify(tab));
+  check('保存冲突立即备份本地草稿并挂出合并操作', backups.length === 1 && backups[0].content === 'MY LOCAL' && backups[0].revision === 'r1' && banner === 'editor.mergeHint' && action?.label === 'editor.saveMerge' && action?.next?.label === 'editor.reloadFromDisk', JSON.stringify({ backups, banner, action: action?.label }));
+}
+
+// 9. 合并视图保存：成功将结果写到最新磁盘版本之上；磁盘再次变化刷新左侧并保留右侧草稿
+{
+  const code = extractCallback(appSrc, 'const saveMergeTab = useCallback(');
+  const make = (respond) => {
+    const state = {
+      tabsRef: { current: [{ path: 'src/a.js', kind: 'diff', diff: { left: 'REMOTE NEW', editable: true, merge: true, mergeBaseRevision: 'r2' }, content: 'MY MERGE', savedContent: 'REMOTE NEW', revision: 'r2', dirty: true, identity: 1 }] },
+      writes: [], draftsRemoved: [], emits: [], banners: [], actions: [],
+    };
+    const ctx = vm.createContext({
+      project: { root: '/projA' }, tabsRef: state.tabsRef, sessionGenerationRef: { current: 0 },
+      patchTab: (path, patch) => { state.tabsRef.current = state.tabsRef.current.map((t) => t.path === path ? { ...t, ...patch } : t); },
+      cancelDraftTimer: () => {}, removeDraft: (root, path) => { state.draftsRemoved.push({ root, path }); return Promise.resolve(); },
+      refreshGit: () => {}, setGitRefreshToken: () => {}, t: (key) => key,
+      setBanner: (value) => { state.banners.push(value); }, setBannerAction: (value) => { state.actions.push(value); },
+      backupDraftNowRef: { current: () => { state.backedUp = true; return Promise.resolve(); } }, saveMergeTabRef: { current: null }, reloadTabFromDiskRef: { current: null },
+      G: { projectRoot: '/projA', api: (method, params) => { state.writes.push({ method, params }); return respond(method, params); }, bus: { emit: (event, payload) => state.emits.push({ event, payload }) } },
+    });
+    const fn = vm.runInNewContext(`(${code})`, ctx);
+    return { state, fn };
+  };
+  {
+    const env = make(async (method) => method === 'fs.write' ? { revision: 'r3', size: 8 } : null);
+    const ok = await env.fn('src/a.js');
+    const tab = env.state.tabsRef.current[0];
+    check('合并保存按最新 revision 写盘并转回普通干净标签', ok === true && env.state.writes[0].params.expectedRevision === 'r2' && env.state.writes[0].params.content === 'MY MERGE' && tab.kind === undefined && tab.diff === undefined && tab.content === 'MY MERGE' && tab.revision === 'r3' && tab.savedContent === 'MY MERGE' && tab.dirty === false, JSON.stringify({ tab, writes: env.state.writes }));
+    check('合并保存成功后清草稿、通知编辑器并清横幅', env.state.draftsRemoved.length === 1 && env.state.emits.some((e) => e.event === 'editor:external-reload') && env.state.banners.at(-1) === '' && env.state.actions.at(-1) === null, JSON.stringify(env.state));
+  }
+  {
+    const env = make(async (method) => {
+      if (method === 'fs.write') throw Object.assign(new Error('changed'), { code: 'revision-conflict' });
+      if (method === 'fs.read') return { content: 'REMOTE AGAIN', revision: 'r4', size: 12 };
+      return null;
+    });
+    const ok = await env.fn('src/a.js');
+    const tab = env.state.tabsRef.current[0];
+    check('合并保存再次冲突时保留右侧草稿并刷新左侧到最新磁盘', ok === false && tab.kind === 'diff' && tab.diff?.merge === true && tab.diff?.left === 'REMOTE AGAIN' && tab.diff?.mergeBaseRevision === 'r4' && tab.content === 'MY MERGE' && tab.savedContent === 'REMOTE AGAIN' && tab.revision === 'r4' && tab.dirty === true, JSON.stringify(tab));
+    check('合并保存再次冲突时备份草稿并提示', env.state.backedUp === true && env.state.banners.at(-1) === 'editor.mergeChangedAgain' && env.state.actions.at(-1)?.label === 'editor.saveMerge', JSON.stringify(env.state.banners));
+  }
 }
 
 const failed = results.filter((r) => !r.pass);

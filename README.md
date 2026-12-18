@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-204%20%2F%20444%20%2F%2018%20%2F%2099-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-214%20%2F%20451%20%2F%2018%20%2F%2099-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -136,7 +136,7 @@ cd dsh-ide-code && npm install --omit=dev
 - Monaco 编辑器（离线随包分发，无需联网下载）；Monaco 自带 81 种语言全部映射（ABAP、Apex、Clojure、Elixir、F#、GraphQL、HCL/Terraform、Julia、Objective-C、Pascal、Perl、Protobuf、R、RST、Scheme、Solidity、SystemVerilog/Verilog、Tcl、TypeSpec、VB、WGSL、Bicep、Batch、CoffeeScript、Cypher、DAX、Logstash/ECL、MIPS、Power Query、Q#、Redis、SPARQL、Structured Text、Modula-3、ATS、Pony 系列等）；
 - **HTML 模板语法高亮**：EJS / Eta、ERB、Nunjucks / Jinja2（`.njk/.nunjucks/.jinja/.jinja2/.j2`）、Blade（`.blade.php`）、Haml、Slim，以及 Monaco 内置的 Handlebars / Mustache / Pug / Twig / Liquid / Razor / FreeMarker；扩展名自动识别；
 - 多标签、按扩展名语法高亮、面包屑、状态栏（分支 / 行列 / 保存状态）；
-- **标签与光标恢复**：重启 DSH 或切回某个工作区时，自动恢复该工作区上次打开的普通文件标签、当前标签和光标行列。只恢复磁盘上仍存在的文件，不恢复已关闭的 diff/提交视图，也不保留未保存内容（切工作区前仍会先尽力保存已修改文件）；
+- **标签与光标恢复**：重启 DSH 或切回某个工作区时，自动恢复该工作区上次打开的普通文件标签、当前标签和光标行列。只恢复磁盘上仍存在的文件，不恢复已关闭的 diff/提交视图；切工作区前仍会先尽力保存已修改文件，写不进去的内容另由本地草稿备份保护（见下）；
 - **编辑器显示设置（状态栏 `Aa NN`）**：字号（10–24）、自动换行、Tab 宽度（自动 / 2 / 4 / 8）在状态栏点开就能改，偏好存本机 localStorage、不写项目文件；保存后立即套到已打开的编辑器与 Git diff 视图，Tab 宽度同时写回 Monaco model（当前文件马上按新缩进重排，不用关标签）。选「自动」时保持原来的行为：按语言默认缩进 + 文件内容探测；
 - **JS/TS 实时诊断**：JS 用项目自己的 **ESLint**（自动读取 `.eslintrc.*` / `eslint.config.js` / package.json 的 eslintConfig，`globals` 里声明的全局变量不会误报；没有配置时用内置默认规则 `no-undef`）；TS 用 Host TypeScript 编译器兜底；Monaco 的自动缩进/括号引号自动闭合保持开启；
 - **PHP 语法诊断**：`.php` / `.phtml` / `.ctp` 编辑停手 650ms 后在 Host 侧跑 `php -l`，语法错误按行标红并计入状态栏问题数。本机通常没有 PHP，实际走 Docker（默认镜像 `php:8.1-cli`，可用环境变量 `IDE_PHP_IMAGE` 换版本）；Docker 不可用时静默降级为「无 PHP 诊断」，不弹错也不误报；
@@ -148,7 +148,8 @@ cd dsh-ide-code && npm install --omit=dev
 - **HTML 补全补上两类空档**：行首还没打 `<` 的裸标签名（敲 `di` 就有 `div`）也能出候选；`class="…"` / `id="…"` 会给出当前文档里已经出现过的值，按前缀过滤；
 - **AI Tab 行内补全已移除**（结果质量不稳定且增加输入延迟）；基础代码联想（Monaco 建议列表 / 当前文档单词）保持开启；
 - **AI/外部修改自动刷新**：已打开的标签每 1.6s 检查一次磁盘 mtime/size，AI 在会话里改完代码后编辑器自动换成新内容（保留光标位置），不需要关闭重开；点击文件树里的已打开文件也会重新对齐磁盘；有未保存修改时不会覆盖用户内容；
-- 保存走磁盘版本冲突检测 + 原子写；未保存标记；
+- 保存走磁盘版本冲突检测 + 原子写；未保存标记；磁盘被外部或 AI 改动导致版本冲突时，不覆盖任何一边，进入**左侧最新磁盘 / 右侧本地草稿**的可编辑对比合并视图，点「保存合并结果」把右侧结果写到最新版本之上；期间磁盘再次变化会刷新左侧并保留右侧草稿。未保存草稿还会在输入后约 0.4 秒自动备份到本机 `~/.dsh/ide-code/drafts`（按项目和文件隔离，超过 512 KiB 跳过，不写项目文件），重启或切回工作区时逐个提示「恢复草稿 / 丢弃」，恢复后按上面的冲突合并流程保存；
+- **重开刚关闭的标签**：`⌘⇧T`（Windows `Ctrl+Shift+T`）按项目记录最近关闭的普通文件标签位置，最多 20 个，已删除的文件自动跳过继续找更早的一个；只记路径与行列，不重新打开虚拟 diff/Graph 标签；
 - **⌘/Ctrl + 点击 / F12 跳转定义**：JS/TS 走 Monaco 内置 TypeScript 语言服务（点击前按需把 import 依赖加载进 Monaco）；PHP / Python / Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 走各自 LSP 服务（见下方能力矩阵）；未运行或未配置语言服务器时回退项目级声明搜索。目标文件未打开时，会等标签页和 Monaco 模型真正切过去后再落光标/滚动，`⌘+点击`、F12 和搜索结果都定位准确；多个真正同名的声明才弹「跳转到定义」列表；按住 ⌘/Ctrl 悬停可跳转符号显示下划线 + 手型光标。
 - **跳转历史（后退 / 前进）**：F12、⌘/Ctrl+点击、`⌘T` 工作区符号、问题面板、终端链接与切换标签都会记下跳转前的位置；macOS 用 `⌃-` / `⌃⇧-`（不占用 Option+方向键），Windows 用 `Alt+←` / `Alt+→`（不占用 Ctrl+-），也可点标签栏左侧的 ← / → 按钮。历史按项目隔离、只存内存，每侧最多 50 条并合并连续相同位置；跳到已关闭或已删除的文件会尝试重新打开，失败时保留原历史。命令面板同样提供「后退 / 前进」。
 - **标准 LSP 重命名 / 快速修复 / 工作区符号**：F2 重命名优先请求语言服务的 `textDocument/rename`，支持 `changes` 与 `documentChanges` 两种 WorkspaceEdit；先校验并算好涉及的所有文件再落盘，避免编辑范围非法/重叠时改到一半留下半套改名，含项目外路径、文件级操作或非法/重叠范围时整批拒绝并提示；服务明确不支持 rename 时才回退到原来的引用文本替换，超时或服务内部报错直接提示。`⌘.` 快速修复在插件自带 PHP 修复之外，合并语言服务返回的 `quickfix` / `source.organizeImports` / `source.fixAll`（只接受当前文件内的合法编辑，去重、上限 50，跨文件或文件级操作不展示）。`⌘T` 打开工作区符号，优先用 `workspace/symbol`，没有语言服务时扫描项目内 JS/TS/Python 等声明（跳过 `node_modules`），选中直接跳到声明位置。
@@ -158,7 +159,7 @@ cd dsh-ide-code && npm install --omit=dev
 - **VS Code 风格标签页**：单击文件树先开「预览标签」（斜体，同位置替换），双击固定；标签右键支持关闭 / 关闭其他 / 关闭全部 / 复制路径 / 复制相对路径；`⌘⇧W` 关闭当前标签。
 - **⌘P 快速打开 / ⌘⇧P 命令面板 / ⌘⇧O 文件内符号**：⌘P 模糊搜索项目文件（列出相对目录，回车打开）；⌘⇧P 列出 IDE 内全部动作（条目与快捷键表同源）；⌘⇧O 在 Monaco 快速大纲里跳当前文件的类 / 方法 / 函数。文件清单由 Host 的 `fs.files` 提供，Git 项目走 `git ls-files`（尊重 `.gitignore`、含未跟踪文件），按项目根缓存 30 秒。
 - **插入选区引用（`⌥⌘↵`）**：选中一段代码，一键把 `@文件 L起-止` 插进右侧会话输入框；没有选区时提示而不是插入空引用。
-- **任务运行器（`⌥⇧T`）与重跑上次任务（`⌥⌘T`）**：收集项目根的 `package.json` / `composer.json` / `Makefile`、工作区子目录 `package.json` 的 scripts（`npm --prefix`）和常见测试入口（pytest / go test / cargo test），选中即在终端执行；按项目记住上一条实际跑过的任务，`⌥⌘T` 直接重跑，没跑过会明确提示，不猜一条来跑。
+- **任务运行器（macOS `⌥⇧T` / Windows `Alt+Shift+T`）与重跑上次任务（`⌥⌘T` / Windows `Ctrl+Alt+T`）**：收集项目根的 `package.json` / `composer.json` / `Makefile`、工作区子目录 `package.json` 的 scripts（`npm --prefix`）和常见测试入口（pytest / go test / cargo test），选中即在终端执行；按项目记住上一条实际跑过的任务，直接重跑时没跑过会明确提示，不猜一条来跑。
 - **终端链接**：终端输出里的 `文件:行[:列]` 可点击，直接跳到 IDE 里对应位置；Windows 的反斜杠路径与 `C:\` / `C:/` 盘符路径同样识别。URL、`12:30` 这类时间戳不会被误认。
 - **选中所有匹配项**：`⌘⇧L`（主编辑器和 diff 修改侧都生效）。
 - **全局搜索 / 替换**（左栏放大镜 / `⌘⇧F`）：整个项目的文本搜索，支持区分大小写、整词匹配（对中文同样有效，按字母/数字判边界，不依赖只认 ASCII 的 `\b`）、正则、包含/排除文件（glob）；结果按文件分组、高亮匹配，点击跳转行列；替换栏支持保留大小写（AB）、全部替换（需确认）、按文件替换（悬停文件头铅笔）、按单行匹配替换与忽略（悬停结果行）；替换前会自动保存未落盘的编辑器内容；Git 项目用 `git ls-files` 枚举文件（尊重 `.gitignore`、含未跟踪文件），非 Git 项目遍历目录并自动跳过 `node_modules` 等依赖/缓存目录；单个文件超过 2 MB 或为二进制时跳过，但会照实提示「另有 N 个文件未搜索」，不假装搜完了；
@@ -181,7 +182,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 ### 快捷键（仅 IDE 模式生效，参考 VS Code）
 
-`⌘P` 快速打开文件、`⌘⇧P` 命令面板、`⌘⇧O` 文件内符号、`⌘T` 工作区符号、`⌥⇧T` 任务运行器、`⌥⌘T` 重跑上次任务、F2 重命名、`⌥⌘↵` 插入选区引用、`⌘S` 保存、`⇧⌥F` 格式化（有选区只格式化选区）、`Tab` 展开 Emmet 缩写（HTML/CSS/JS/Vue/Svelte/PHP 模板内嵌块）、F12 跳转定义、跳转后退/前进（macOS `⌃-` / `⌃⇧-`，Windows `Alt+←` / `Alt+→`）、`⌘⇧L` 选中所有匹配项、`⌘K` 清空终端（命令表变化/重连后自愈）、`⌘J` / `` ⌃` `` 终端、`⌘⇧B` 左栏、`⌘⇧W` 关标签、`⌘⇧E` / `⌘⇧F` / `⌘⇧G` 资源管理器 / 全局搜索 / 源代码管理、`⌘⇧U` SSH、`⌃⇧\`` 新建终端、`⌘/` 行注释、`⌘⇧/` 快捷键列表。
+`⌘P` 快速打开文件、`⌘⇧P` 命令面板、`⌘⇧O` 文件内符号、`⌘T` 工作区符号、`⌥⇧T` 任务运行器（Windows `Alt+Shift+T`）、`⌥⌘T` 重跑上次任务、`⌘⇧T` 重开刚关闭的标签（Windows `Ctrl+Shift+T`）、F2 重命名、`⌥⌘↵` 插入选区引用、`⌘S` 保存、`⇧⌥F` 格式化（有选区只格式化选区）、`Tab` 展开 Emmet 缩写（HTML/CSS/JS/Vue/Svelte/PHP 模板内嵌块）、F12 跳转定义、跳转后退/前进（macOS `⌃-` / `⌃⇧-`，Windows `Alt+←` / `Alt+→`）、`⌘⇧L` 选中所有匹配项、`⌘K` 清空终端（命令表变化/重连后自愈）、`⌘J` / `` ⌃` `` 终端、`⌘⇧B` 左栏、`⌘⇧W` 关标签、`⌘⇧E` / `⌘⇧F` / `⌘⇧G` 资源管理器 / 全局搜索 / 源代码管理、`⌘⇧U` SSH、`⌃⇧\`` 新建终端、`⌘/` 行注释、`⌘⇧/` 快捷键列表。Windows 上 `Alt+Shift+T` 留给任务运行器，`Ctrl+Shift+T` 用于重开关闭标签。
 经典模式的快捷键完全不受影响。
 
 ### 左侧面板
@@ -235,6 +236,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **未发布**：保存版本冲突升级为左右可编辑对比合并（磁盘再次变化时刷新左侧保留草稿）；未保存草稿自动本地备份并在重启后提示恢复；`⌘⇧T` / `Ctrl+Shift+T` 重开刚关闭的标签。
 - **1.14.1**：修复 1.14.0 与 DSH 内置快捷键默认绑定冲突导致 web boot 失败的问题；IDE 快捷键不再注册到原生表，改为 IDE 模式内改派被占用的内置命令。
 - **1.14.0**：新增跳转历史、Markdown 预览、LSP 跨文件重命名 / 快速修复 / 工作区符号与任务运行器增强；修复桌面图片预览、跨项目竞态、文件写盘边界、LSP / 终端 / 聊天流并发与 Diff 快捷键，并补齐 Windows / Linux / macOS 回归测试。
 - **1.13.0**：新增跨语言能力矩阵 `shared/languages.js` 作为单一来源，接入 Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 的外部 LSP 与外部格式化器；状态栏与命令面板显示当前语言能力（内置 / 已连接 / 缺失 / 仅高亮）；README 增加由脚本生成的完整语言能力矩阵。

@@ -63,8 +63,10 @@ G.shortcutAction = function shortcutAction(event) {
   if (event.altKey === true && event.shiftKey === true && taskKey) return 'runTask'
   if (event.altKey === true && event.shiftKey !== true && taskKey
     && (event.metaKey === true || event.ctrlKey === true)) return 'rerunTask'
-  /* Windows/Linux 没有 ⌥：按快捷键表登记的组合补 Ctrl+Shift+T */
-  if (event.altKey === false && event.ctrlKey === true && event.shiftKey === true && taskKey) return 'runTask'
+  /* Windows/Linux 没有 ⌥：任务运行器也走 Alt+Shift+T；Ctrl+Shift+T 留给「重开刚关闭的标签」 */
+  if (event.altKey === false && event.ctrlKey === true && event.shiftKey === true && taskKey) {
+    return G.isMacPlatform() === true ? null : 'reopenClosedTab'
+  }
   /* 导航历史：Windows/Linux 用 Alt+←/→；macOS 用 Ctrl+- / Ctrl+Shift+-（⌘[-] 留给 DSH 经典界面） */
   const arrowLeft = key === 'arrowleft' || code === 'ArrowLeft'
   const arrowRight = key === 'arrowright' || code === 'ArrowRight'
@@ -88,6 +90,7 @@ G.shortcutAction = function shortcutAction(event) {
     return null
   }
   if (event.shiftKey === true) {
+    if (taskKey === true) return 'reopenClosedTab'
     if (key === 'k') return 'deleteLine'
     if (key === 'e') return 'panelExplorer'
     if (key === 'f') return 'panelSearch'
@@ -226,6 +229,7 @@ const IDE_SHORTCUT_COMMANDS = [
   { action: 'commands', id: 'ide.ide.commands', labelKey: 'palette.palette', code: 'KeyP', modifiers: ['primary', 'shift'], regions: ['page', 'editable', 'terminal'] },
   { action: 'quickOutline', id: 'ide.ide.quickOutline', labelKey: 'palette.quickOutline', code: 'KeyO', modifiers: ['primary', 'shift'], regions: ['page', 'editable'] },
   { action: 'workspaceSymbol', id: 'ide.ide.workspaceSymbol', labelKey: 'palette.workspaceSymbol', code: 'KeyT', modifiers: ['primary'], regions: ['page', 'editable'] },
+  { action: 'reopenClosedTab', id: 'ide.ide.reopenClosedTab', labelKey: 'shortcuts.reopenClosedTab', code: 'KeyT', modifiers: ['primary', 'shift'], regions: ['page', 'editable'] },
   { action: 'runTask', id: 'ide.ide.runTask', labelKey: 'palette.runTask', code: 'KeyT', modifiers: ['alt', 'shift'], regions: ['page', 'editable', 'terminal'] },
   { action: 'rerunTask', id: 'ide.ide.rerunTask', labelKey: 'tasks.rerunLast', code: 'KeyT', modifiers: ['primary', 'alt'], regions: ['page', 'editable', 'terminal'] },
   { action: 'insertSelectionRef', id: 'ide.ide.insertSelectionRef', labelKey: 'palette.insertSelectionRef', code: 'Enter', modifiers: ['primary', 'alt'], regions: ['page', 'editable'] },
@@ -838,7 +842,8 @@ G.SHORTCUTS = [
   { action: 'workspaceSymbol', labelKey: 'palette.workspaceSymbol', keys: ['T'], shift: false },
   { action: 'navBack', labelKey: 'shortcuts.navBack', keys: [], shift: false, macText: '⌃-', otherText: 'Alt+←' },
   { action: 'navForward', labelKey: 'shortcuts.navForward', keys: [], shift: false, macText: '⌃⇧-', otherText: 'Alt+→' },
-  { action: 'runTask', labelKey: 'palette.runTask', keys: [], shift: false, macText: '⌥⇧T', otherText: 'Ctrl+Shift+T' },
+  { action: 'reopenClosedTab', labelKey: 'shortcuts.reopenClosedTab', keys: ['T'], shift: true, macText: '⌘⇧T', otherText: 'Ctrl+Shift+T' },
+  { action: 'runTask', labelKey: 'palette.runTask', keys: [], shift: false, macText: '⌥⇧T', otherText: 'Alt+Shift+T' },
   { action: 'rerunTask', labelKey: 'tasks.rerunLast', keys: [], shift: false, macText: '⌥⌘T', otherText: 'Ctrl+Alt+T' },
   { action: 'insertSelectionRef', labelKey: 'palette.insertSelectionRef', keys: [], shift: false, macText: '⌥⌘↵', otherText: 'Ctrl+Alt+Enter' },
 ]
@@ -861,6 +866,7 @@ G.COMMAND_ENTRIES = [
   ['save', 'shortcuts.save'],
   ['commit', 'palette.commit'],
   ['closeTab', 'shortcuts.closeTab'],
+  ['reopenClosedTab', 'shortcuts.reopenClosedTab'],
   ['toggleSidebar', 'shortcuts.toggleSidebar'],
   ['toggleTerminal', 'shortcuts.toggleTerminal'],
   ['clearTerminal', 'shortcuts.clearTerminal'],

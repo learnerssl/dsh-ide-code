@@ -9,7 +9,7 @@ import { access, chmod, cp, lstat, mkdir, open, readFile, readdir, realpath, ren
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { constants } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ApiError, badRequest, mimeOf } from './context.js'
@@ -308,6 +308,49 @@ function revisionOf(content, mtimeMs) {
 async function projectOf(env, body) {
   const project = env.projects.ensure(body.root)
   return project.root
+}
+
+/* ── 未保存草稿：按项目根隔离，存在用户主目录的独立目录，重启后仍可恢复 ── */
+const DRAFT_MAX_BYTES = 512 * 1024
+function draftDirectory(env) {
+  return typeof env.draftDir === 'string' && env.draftDir !== ''
+    ? env.draftDir
+    : join(homedir(), '.dsh', 'ide-code', 'drafts')
+}
+function draftRecordPath(env, root, path) {
+  const key = createHash('sha256').update(root).update('\0').update(path).digest('hex')
+  return join(draftDirectory(env), `${key}.json`)
+}
+function draftPathOf(root, raw) {
+  if (typeof raw !== 'string' || raw === '' || raw.includes('\0') || raw.includes('\\')) return null
+  if (isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) return null
+  const absolute = resolve(root, raw)
+  if (!withinRoot(root, absolute) || absolute === root) return null
+  const rel = relative(root, absolute).split(sep).join('/')
+  if (rel === '' || rel.split('/').some((seg) => seg === '..' || seg === '.')) return null
+  return rel
+}
+async function writeDraftRecord(file, record) {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  const temp = `${file}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temp, JSON.stringify(record), { encoding: 'utf8', mode: 0o600 })
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+async function readDraftRecord(file) {
+  try {
+    const raw = await readFile(file, 'utf8')
+    const parsed = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object' || parsed.version !== 1) return null
+    if (typeof parsed.root !== 'string' || typeof parsed.path !== 'string' || typeof parsed.content !== 'string') return null
+    return parsed
+  } catch {
+    return null
+  }
 }
 
 /* ── 全项目搜索/替换共用的目录与文件枚举 ───────────────────────────────── */
@@ -1607,6 +1650,65 @@ export function register(router, env) {
     const absolute = await resolveProjectPath(root, body.path)
     const info = await stat(absolute)
     return { kind: info.isDirectory() ? 'dir' : 'file', size: info.size, mtimeMs: info.mtimeMs }
+  })
+
+  /** 存放未保存草稿（仅当前项目内路径；客户端负责节流与清理）。 */
+  router.method('fs.draftSave', async (body) => {
+    const root = await projectOf(env, body)
+    const path = draftPathOf(root, body.path)
+    if (path === null) throw new ApiError('path-invalid', '草稿路径非法', 400)
+    if (typeof body.content !== 'string') throw badRequest('content must be a string')
+    if (Buffer.byteLength(body.content, 'utf8') > DRAFT_MAX_BYTES) return { ok: false, skipped: 'too-large' }
+    await writeDraftRecord(draftRecordPath(env, root, path), {
+      version: 1,
+      root,
+      path,
+      content: body.content,
+      revision: typeof body.revision === 'string' && body.revision !== '' ? body.revision : null,
+      savedAt: Date.now(),
+    })
+    return { ok: true }
+  })
+
+  router.method('fs.draftList', async (body) => {
+    const root = await projectOf(env, body)
+    let names = []
+    try {
+      names = await readdir(draftDirectory(env))
+    } catch {
+      return { drafts: [] }
+    }
+    const drafts = []
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const record = await readDraftRecord(join(draftDirectory(env), name))
+      if (record === null || record.root !== root) continue
+      drafts.push({
+        path: record.path,
+        revision: typeof record.revision === 'string' ? record.revision : null,
+        savedAt: Number.isFinite(record.savedAt) ? record.savedAt : 0,
+        size: Buffer.byteLength(record.content, 'utf8'),
+      })
+    }
+    drafts.sort((a, b) => b.savedAt - a.savedAt)
+    return { drafts }
+  })
+
+  router.method('fs.draftRead', async (body) => {
+    const root = await projectOf(env, body)
+    const path = draftPathOf(root, body.path)
+    if (path === null) throw new ApiError('path-invalid', '草稿路径非法', 400)
+    const record = await readDraftRecord(draftRecordPath(env, root, path))
+    if (record === null || record.root !== root || record.path !== path) return { draft: null }
+    return { draft: record }
+  })
+
+  router.method('fs.draftRemove', async (body) => {
+    const root = await projectOf(env, body)
+    const path = draftPathOf(root, body.path)
+    if (path === null) throw new ApiError('path-invalid', '草稿路径非法', 400)
+    await rm(draftRecordPath(env, root, path), { force: true })
+    return { ok: true }
   })
 
   /** 供 Host 内部使用（例如 git 忽略列表），导出以便其他模块复用。 */

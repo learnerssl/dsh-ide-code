@@ -297,6 +297,20 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
   check('shortcut: Cmd/Ctrl+/ = shortcuts help', G0.shortcutAction(mod({ key: '/', code: 'Slash' })) === 'shortcuts')
   check('shortcut: Cmd/Ctrl+T = workspace symbol', G0.shortcutAction(mod({ key: 't', code: 'KeyT' })) === 'workspaceSymbol')
   check('shortcut: Alt+Cmd/Ctrl+T = rerun last task', G0.shortcutAction(mod({ key: 't', code: 'KeyT', altKey: true })) === 'rerunTask')
+  {
+    const saved = G0.isMacPlatform
+    try {
+      G0.isMacPlatform = () => true
+      check('shortcut: mac Cmd+Shift+T = reopen closed tab', G0.shortcutAction({ ...base, metaKey: true, shiftKey: true, key: 't', code: 'KeyT' }) === 'reopenClosedTab')
+      G0.isMacPlatform = () => false
+      check('shortcut: Windows Ctrl+Shift+T = reopen closed tab', G0.shortcutAction({ ...base, ctrlKey: true, shiftKey: true, key: 't', code: 'KeyT' }) === 'reopenClosedTab')
+      check('shortcut: Windows Alt+Shift+T = run task and Ctrl+Alt+T = rerun task',
+        G0.shortcutAction({ ...base, altKey: true, shiftKey: true, key: 't', code: 'KeyT' }) === 'runTask' &&
+        G0.shortcutAction({ ...base, ctrlKey: true, altKey: true, key: 't', code: 'KeyT' }) === 'rerunTask')
+    } finally {
+      G0.isMacPlatform = saved
+    }
+  }
   check('shortcut: no modifier ignored', G0.shortcutAction({ ...base, key: 'k', code: 'KeyK' }) === null)
   check('shortcut: Alt modifier ignored', G0.shortcutAction(mod({ key: 'k', code: 'KeyK', altKey: true })) === null)
   /* 导航历史键位按平台区分：mac 不能抢 Option+←/→（编辑器按词移动），Win 不能抢 Ctrl+-（缩放）。 */
@@ -341,22 +355,33 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
       const linuxService = makeService([
         { id: 'session.search', keys: ['Ctrl', 'K'] },
         { id: 'demo.commands', keys: ['Ctrl', 'Shift', 'P'] },
+        { id: 'demo.reopen', keys: ['Ctrl', 'Shift', 'T'] },
       ])
       G0.installShortcutIntegration(linuxService)
-      check('shortcut catalog: Linux keys redirect session.search/demo.commands',
+      check('shortcut catalog: Linux keys redirect session.search/demo.commands/reopen',
         linuxService.__ideCommandActions?.['session.search'] === 'clearTerminal' &&
-        linuxService.__ideCommandActions?.['demo.commands'] === 'commands',
+        linuxService.__ideCommandActions?.['demo.commands'] === 'commands' &&
+        linuxService.__ideCommandActions?.['demo.reopen'] === 'reopenClosedTab',
         JSON.stringify(linuxService.__ideCommandActions))
       G0.isWindowsPlatform = () => true
       const windowsService = makeService([
         { id: 'session.search', keys: ['Ctrl', '+', 'K'] },
         { id: 'demo.commands', keys: ['Ctrl', '+', 'Shift', '+', 'P'] },
+        { id: 'demo.reopen', keys: ['Ctrl', '+', 'Shift', '+', 'T'] },
       ])
       G0.installShortcutIntegration(windowsService)
-      check('shortcut catalog: Windows keys redirect session.search/demo.commands',
+      check('shortcut catalog: Windows keys redirect session.search/demo.commands/reopen',
         windowsService.__ideCommandActions?.['session.search'] === 'clearTerminal' &&
-        windowsService.__ideCommandActions?.['demo.commands'] === 'commands',
+        windowsService.__ideCommandActions?.['demo.commands'] === 'commands' &&
+        windowsService.__ideCommandActions?.['demo.reopen'] === 'reopenClosedTab',
         JSON.stringify(windowsService.__ideCommandActions))
+      G0.isMacPlatform = () => true
+      G0.isWindowsPlatform = () => false
+      const macService = makeService([{ id: 'demo.reopen', keys: ['⇧', '⌘', 'T'] }])
+      G0.installShortcutIntegration(macService)
+      check('shortcut catalog: macOS keys redirect reopenClosedTab',
+        macService.__ideCommandActions?.['demo.reopen'] === 'reopenClosedTab',
+        JSON.stringify(macService.__ideCommandActions))
     } finally {
       G0.isMacPlatform = savedMac
       G0.isWindowsPlatform = savedWin
@@ -866,6 +891,28 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const parsedSession = G.workspaceSession.parse(JSON.stringify(builtSession))
   check('workspace session parse round-trips', parsedSession !== null && parsedSession.activePath === 'src/b.ts' && parsedSession.tabs.length === 2 && parsedSession.cursor.line === 12)
   check('workspace session key keeps Windows roots distinct', G.workspaceSession.key('C:\\work\\app') === 'ide-code:tabs:v1:C:\\work\\app' && G.workspaceSession.key('C:\\work\\app') !== G.workspaceSession.key('C:\\work\\APP'))
+
+  /* 未保存草稿与重开关闭标签：只存真实可写文件、按项目隔离、栈上限生效 */
+  check('draft eligibility: normal files only', G.ideDraftEligible({ path: 'src/a.js', content: 'x' }) === true &&
+    G.ideDraftEligible({ path: 'ide-config.js', content: 'x' }) === true &&
+    G.ideDraftEligible({ path: 'ide-graph', kind: 'graph', content: 'x' }) === false &&
+    G.ideDraftEligible({ path: 'ide-diff:a::b', kind: 'diff', content: 'x', diff: { compare: true, editable: true } }) === false &&
+    G.ideDraftEligible({ path: 'src/a.js', kind: 'diff', content: 'x', diff: { editable: true } }) === true &&
+    G.ideDraftEligible({ path: '~typescript/lib.d.ts', content: 'x' }) === false &&
+    G.ideDraftEligible({ path: 'src/a.js', content: 'x', binary: true }) === false &&
+    G.ideDraftEligible({ path: 'src/a.js', content: 'x', tooLarge: true }) === false &&
+    G.ideDraftEligible({ path: 'src/a.js', content: 'x', external: true }) === false)
+  check('draft eligibility rejects malformed tab', G.ideDraftEligible(null) === false && G.ideDraftEligible({ path: '' }) === false && G.ideDraftEligible({ path: 'src/a.js' }) === false)
+  const reopen = G.createReopenHistory(2)
+  check('reopen history records and caps per project', reopen.record('/projA', { path: 'a.js', line: 1, column: 2 }) === true &&
+    reopen.record('/projA', { path: 'b.js', line: 3, column: 4 }) === true &&
+    reopen.record('/projA', { path: 'c.js', line: 5, column: 6 }) === true && reopen.size('/projA') === 2 && reopen.peek('/projA')?.path === 'c.js')
+  check('reopen history pops most recent first and isolates projects', reopen.pop('/projA')?.path === 'c.js' && reopen.pop('/projA')?.path === 'b.js' && reopen.pop('/projA') === null && reopen.size('/projB') === 0)
+  const roundedReopen = reopen.record('/projB', { path: 'x.js', line: 2.9, column: 0 }) === true && reopen.record('/projB', { path: '' }) === false && reopen.record('/projB', null) === false
+  const poppedReopen = reopen.pop('/projB')
+  check('reopen history rejects invalid entries and round-trips integers', roundedReopen && poppedReopen?.line === 2 && poppedReopen?.column === 1, JSON.stringify(poppedReopen))
+  reopen.record('/projA', { path: 'keep.js', line: 1, column: 1 }); reopen.clear('/projA')
+  check('reopen history clear removes only that project and commands expose reopen', reopen.size('/projA') === 0 && G.COMMAND_ENTRIES.some((entry) => entry[0] === 'reopenClosedTab') && G.SHORTCUTS.some((entry) => entry.action === 'reopenClosedTab'))
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)
