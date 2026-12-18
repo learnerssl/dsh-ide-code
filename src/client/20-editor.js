@@ -3619,7 +3619,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       const preferAbove = monaco.editor.ContentWidgetPositionPreference !== undefined && monaco.editor.ContentWidgetPositionPreference !== null
         ? [monaco.editor.ContentWidgetPositionPreference.ABOVE]
         : []
-      if (hunks.length > 0 && preferAbove.length > 0 && typeof propsRef.current.onDiffStageHunk === 'function') {
+      if (
+        hunks.length > 0 && preferAbove.length > 0
+        && (typeof propsRef.current.onDiffStageHunk === 'function' || typeof propsRef.current.onDiffDiscardHunk === 'function')
+      ) {
         const modifiedEditor = instance.getModifiedEditor()
         const stagedView = tab.diff.staged === true
         for (const hunk of hunks) {
@@ -3627,21 +3630,33 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           const row = Math.min(Math.max(1, Number(hunk.newStart) || 1), Math.max(1, modifiedModel.getLineCount()))
           const dom = document.createElement('div')
           dom.className = 'ide-hunk-action'
-          const button = document.createElement('button')
-          button.type = 'button'
-          button.className = 'ide-hunk-btn'
-          button.textContent = G.t(stagedView ? 'diff.unstageHunk' : 'diff.stageHunk')
-          button.setAttribute('data-hunk-index', String(hunk.index))
-          button.addEventListener('click', (event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            try {
-              propsRef.current.onDiffStageHunk?.(tab.path, { index: hunk.index, header: hunk.header, id: hunk.id })
-            } catch {
-              /* ignore */
-            }
-          })
-          dom.appendChild(button)
+          const addButton = (action, label, discard) => {
+            const button = document.createElement('button')
+            button.type = 'button'
+            button.className = discard ? 'ide-hunk-btn ide-hunk-discard' : 'ide-hunk-btn'
+            button.textContent = label
+            button.setAttribute('data-hunk-index', String(hunk.index))
+            button.setAttribute('data-hunk-action', action)
+            button.addEventListener('click', (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              try {
+                const hunkRef = { index: hunk.index, header: hunk.header, id: hunk.id }
+                if (action === 'discard') propsRef.current.onDiffDiscardHunk?.(tab.path, hunkRef)
+                else propsRef.current.onDiffStageHunk?.(tab.path, hunkRef)
+              } catch {
+                /* ignore */
+              }
+            })
+            dom.appendChild(button)
+          }
+          if (typeof propsRef.current.onDiffStageHunk === 'function') {
+            addButton('stage', G.t(stagedView ? 'diff.unstageHunk' : 'diff.stageHunk'), false)
+          }
+          /* 暂存区视图的「放弃」就是取消暂存，已有前一个按钮；只在工作树视图提供真正丢弃 */
+          if (!stagedView && typeof propsRef.current.onDiffDiscardHunk === 'function') {
+            addButton('discard', G.t('diff.discardHunk'), true)
+          }
           const widget = {
             getId: () => `ide-hunk-${stagedView ? 'staged' : 'work'}-${hunk.index}-${hunk.id}`,
             getDomNode: () => dom,

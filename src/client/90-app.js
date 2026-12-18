@@ -1888,6 +1888,48 @@ G.IdeApp = function IdeApp(props) {
     if (message !== '') setBanner(message)
   }, [project, openDiffForChange, refreshGit])
 
+  /* 放弃工作树里的一块改动：只改工作树，不动已暂存内容；先确认，再用与暂存相同的指纹校验防错位 */
+  const discardDiffHunk = useCallback(async (path, hunk) => {
+    if (project === null || hunk === null || typeof hunk !== 'object') return
+    const tab = (tabsRef.current ?? []).find((item) => item.path === path)
+    const diff = tab?.diff
+    if (diff === null || diff === undefined || typeof diff.gitPath !== 'string' || typeof diff.gitRepoRel !== 'string') return
+    if (window.confirm(G.t('diff.discardHunkConfirm')) !== true) return
+    const repoRoot = typeof diff.gitRepo === 'string' && diff.gitRepo !== '' ? diff.gitRepo : undefined
+    const change = { path: diff.gitPath, staged: diff.staged === true, repo: repoRoot, repoRel: diff.gitRepoRel }
+    const gitBody = repoRoot !== undefined ? { root: project.root, repo: repoRoot } : { root: project.root }
+    /* 尚未落盘的输入必须先写盘，后续 git diff 才能拿到与按钮一致的 hunk；保存失败就不丢弃 */
+    if (diff.editable === true && editorBuffersRef.current.has(path)) {
+      try {
+        const saved = await saveFileRef.current?.(path)
+        if (saved === false) return
+      } catch {
+        return
+      }
+    }
+    let message = ''
+    try {
+      await G.api('git.discardHunk', {
+        ...gitBody,
+        path: diff.gitPath,
+        index: hunk.index,
+        header: hunk.header,
+        id: hunk.id,
+      })
+    } catch (error) {
+      message = G.errorText(error)
+    }
+    if (message === '') editorBuffersRef.current.delete(path)
+    setGitRefreshToken((token) => token + 1)
+    void refreshGit()
+    try {
+      await openDiffForChange(change, { closeIfUnchanged: true })
+    } catch {
+      /* openDiffForChange 自己会显示读取失败 */
+    }
+    if (message !== '') setBanner(message)
+  }, [project, openDiffForChange, refreshGit])
+
   const compareFiles = useCallback(async (leftPath, rightPath) => {
     if (project === null || leftPath === rightPath) return
     try {
@@ -3476,6 +3518,7 @@ G.IdeApp = function IdeApp(props) {
                       onChange: changeFile,
                       onSave: handleEditorSave,
                       onDiffStageHunk: stageDiffHunk,
+                      onDiffDiscardHunk: discardDiffHunk,
                       backdropMode: backdropActive,
                       onCursor: handleEditorCursor,
                     }),

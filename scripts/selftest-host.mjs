@@ -646,6 +646,37 @@ try {
   check('unstageHunk restores HEAD index when all hunks are undone', indexRestored.text === hunkBase)
   const afterHunkUnstage = await call(router, 'git.status', { root })
   check('worktree keeps both edits after unstaging hunks', afterHunkUnstage.changes.some((change) => change.path === hunkPath && change.staged !== true), JSON.stringify(afterHunkUnstage.changes.filter((change) => change.path === hunkPath)))
+
+  /* 放弃工作树 hunk：只撤回选中的块，索引完全不动；陈旧指纹不落盘 */
+  const discardDiff = await call(router, 'git.diff', { root, path: hunkPath })
+  check('discardHunk sees both worktree hunks', discardDiff.hunks.length === 2, JSON.stringify(discardDiff.hunks))
+  let discardStaleCode = ''
+  try {
+    await call(router, 'git.discardHunk', { root, path: hunkPath, index: discardDiff.hunks[0].index, header: discardDiff.hunks[0].header, id: '0'.repeat(40) })
+  } catch (error) {
+    discardStaleCode = error.code
+  }
+  check('discardHunk rejects a stale hunk fingerprint', discardStaleCode === 'hunk-stale', discardStaleCode)
+  check('discardHunk stale leaves worktree untouched', readFileSync(join(projectDir, hunkPath), 'utf8') === hunkEdited)
+  await call(router, 'git.discardHunk', { root, path: hunkPath, index: discardDiff.hunks[0].index, header: discardDiff.hunks[0].header, id: discardDiff.hunks[0].id })
+  const worktreeAfterDiscard = readFileSync(join(projectDir, hunkPath), 'utf8')
+  check('discardHunk reverts only the selected worktree hunk', !worktreeAfterDiscard.includes('line 2 edited') && worktreeAfterDiscard.includes('line 18 edited'), JSON.stringify(worktreeAfterDiscard.split('\n')))
+  const indexAfterDiscard = await call(router, 'git.show', { root, path: hunkPath, rev: 'index' })
+  check('discardHunk leaves index untouched', indexAfterDiscard.text === hunkBase)
+  const discardRemaining = await call(router, 'git.diff', { root, path: hunkPath })
+  check('discardHunk leaves the other worktree hunk', discardRemaining.hunks.length === 1, JSON.stringify(discardRemaining.hunks))
+  await call(router, 'git.stageHunk', { root, path: hunkPath, staged: false, index: discardRemaining.hunks[0].index, header: discardRemaining.hunks[0].header, id: discardRemaining.hunks[0].id })
+  const stagedOne = await call(router, 'git.show', { root, path: hunkPath, rev: 'index' })
+  const mixedLines = stagedOne.text.split('\n')
+  mixedLines[1] = 'line 2 again'
+  await call(router, 'fs.write', { root, path: hunkPath, content: mixedLines.join('\n') })
+  const mixedDiff = await call(router, 'git.diff', { root, path: hunkPath })
+  check('mixed staged/unstaged diff has one worktree hunk', mixedDiff.hunks.length === 1, JSON.stringify(mixedDiff.hunks))
+  await call(router, 'git.discardHunk', { root, path: hunkPath, index: mixedDiff.hunks[0].index, header: mixedDiff.hunks[0].header, id: mixedDiff.hunks[0].id })
+  const mixedWorktree = readFileSync(join(projectDir, hunkPath), 'utf8')
+  const mixedIndex = await call(router, 'git.show', { root, path: hunkPath, rev: 'index' })
+  check('discardHunk restores worktree to staged version and keeps the staged hunk', mixedWorktree === stagedOne.text && mixedIndex.text === stagedOne.text && mixedIndex.text.includes('line 18 edited'), JSON.stringify({ mixedWorktree, mixedIndex: mixedIndex.text }))
+  execFileSync('git', ['reset', '-q', 'HEAD', '--', hunkPath], { cwd: projectDir })
   await call(router, 'git.discard', { root, paths: [hunkPath] })
 
   /* CRLF + 非 ASCII：补丁走字节通道，不能因 UTF-8 解码 / 系统换行策略破坏行尾或把别的块带进索引 */
@@ -666,6 +697,13 @@ try {
   const crlfIndex = execFileSync('git', ['show', `:${crlfPath}`], { cwd: projectDir }).toString('utf8')
   const crlfExpectedFirst = crlfBase.replace('第 2 行', '第 2 行（已改）')
   check('CRLF stageHunk stages one hunk and preserves CRLF + UTF-8', crlfIndex === crlfExpectedFirst, JSON.stringify(crlfIndex))
+  const crlfRemainingDiff = await call(router, 'git.diff', { root, path: crlfPath })
+  check('CRLF remaining worktree diff has one hunk', crlfRemainingDiff.hunks.length === 1, JSON.stringify(crlfRemainingDiff.hunks))
+  await call(router, 'git.discardHunk', { root, path: crlfPath, index: crlfRemainingDiff.hunks[0].index, header: crlfRemainingDiff.hunks[0].header, id: crlfRemainingDiff.hunks[0].id })
+  const crlfWorktree = readFileSync(join(projectDir, crlfPath), 'utf8')
+  check('CRLF discardHunk reverts only worktree hunk preserving CRLF + UTF-8', crlfWorktree === crlfExpectedFirst, JSON.stringify(crlfWorktree))
+  const crlfIndexAfterDiscard = execFileSync('git', ['show', `:${crlfPath}`], { cwd: projectDir }).toString('utf8')
+  check('CRLF discardHunk leaves index untouched', crlfIndexAfterDiscard === crlfExpectedFirst)
   execFileSync('git', ['reset', '-q', 'HEAD', '--', crlfPath], { cwd: projectDir })
   execFileSync('git', ['checkout', '--', crlfPath], { cwd: projectDir })
 

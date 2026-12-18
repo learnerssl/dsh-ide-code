@@ -535,6 +535,29 @@ export function register(router, env) {
     return { ok: true, staged, path, index, remaining: parsed.hunks.length - 1 }
   })
 
+  /**
+   * 放弃工作树里选中的 hunk：以暂存区为基线反向应用，只改工作树，不动索引。
+   * 已暂存的内容只能走 stageHunk(staged=true) 撤回索引，不会被这里连带撤销。
+   */
+  router.method('git.discardHunk', async (body) => {
+    const { root } = await repoContext(env, body)
+    const path = typeof body.path === 'string' ? body.path : ''
+    if (path === '' || path.includes('\0') || path.startsWith('/') || /^[A-Za-z]:/.test(path) || path.includes('\\') || path.split('/').some((part) => part === '..')) throw badRequest('path is invalid')
+    const index = body.index
+    if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
+    const bytes = await gitSpawn(root, [...diffArgs(false), '--', path], Buffer.alloc(0))
+    const parsed = parseGitPatchHunks(bytes)
+    const hunk = parsed.hunks[index]
+    /* 与 stageHunk 同源的陈旧校验：按钮出现后文件又被改动，绝不按旧行号改工作树 */
+    if (hunk === undefined || typeof body.header !== 'string' || typeof body.id !== 'string' || body.header !== hunk.header || body.id !== hunk.id) {
+      throw new ApiError('hunk-stale', '改动已变化，请刷新 diff 后重试', 409)
+    }
+    if (hunk.patch.length === 0) throw badRequest('hunk is invalid')
+    const patch = Buffer.concat([parsed.preamble, hunk.patch])
+    await gitSpawn(root, ['apply', '--reverse', '--whitespace=nowarn', '-'], patch)
+    return { ok: true, path, index, remaining: parsed.hunks.length - 1 }
+  })
+
   /** 某次提交的详情：提交信息 + 改动文件列表（name-status）。 */
   router.method('git.commitFiles', async (body) => {
     const { root } = await repoContext(env, body)
