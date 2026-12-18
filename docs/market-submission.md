@@ -44,13 +44,13 @@
 - ✅ `package.json` 声明 `dsh.bundle` → `cordis.patch.yml` 在仓库根
 - ✅ 无原生构建依赖，不会因 `ERR_PNPM_IGNORED_BUILDS` 卡住用户 profile
 - ✅ `docs/icon-180.png` 为 GitHub 图床可用的位图
-- ✅ 已发布 npm `dsh-ide-code`，最新 1.13.0
+- ✅ 已发布 npm `dsh-ide-code`，最新 1.14.0
 - ✅ 仓库创建满 1 天（2026-12-14T06:39:17Z）
 - ✅ 仓库已加 `dsh-plugin` topic
 - ⏳ PR [#23282](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/23282) 等待 CI 与维护者合并
 
 ## 坑
 
-- `dsh plugin add dsh-ide-code` 不会装 24 小时内发布的版本，要写死当前版本（如 `dsh-ide-code@1.13.0`）。
+- `dsh plugin add dsh-ide-code` 不会装 24 小时内发布的版本，要写死当前版本（如 `dsh-ide-code@1.14.0`）。
 - 描述会被维护者对着代码核对，不写无法验证的数量与 API 名，也不写营销词。
 - 条目的 `category` 选偏了维护者会直接改，不会打回。

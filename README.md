@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-178%20%2F%20431%20%2F%2012%20%2F%2099-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-202%20%2F%20444%20%2F%2018%20%2F%2099-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.13.0
+dsh plugin --profile desktop add dsh-ide-code@1.14.0
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.13.0
+dsh plugin --profile web add dsh-ide-code@1.14.0
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -97,9 +97,9 @@ dsh plugin --profile web add dsh-ide-code@1.13.0
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.13.0
+dsh plugin --profile desktop add dsh-ide-code@1.14.0
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.13.0
+dsh plugin --profile web add dsh-ide-code@1.14.0
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -114,7 +114,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.13.0.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.14.0.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
@@ -235,6 +235,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.14.0**：新增跳转历史、Markdown 预览、LSP 跨文件重命名 / 快速修复 / 工作区符号与任务运行器增强；修复桌面图片预览、跨项目竞态、文件写盘边界、LSP / 终端 / 聊天流并发与 Diff 快捷键，并补齐 Windows / Linux / macOS 回归测试。
 - **1.13.0**：新增跨语言能力矩阵 `shared/languages.js` 作为单一来源，接入 Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 的外部 LSP 与外部格式化器；状态栏与命令面板显示当前语言能力（内置 / 已连接 / 缺失 / 仅高亮）；README 增加由脚本生成的完整语言能力矩阵。
 - **1.12.2**：工作树 diff 每个改动块新增「放弃此块」，按 hunk 指纹校验后只反向应用该块，已暂存内容、同文件其他块与索引都不受影响。
 - **1.12.0**：diff 按块暂存 / 取消暂存；每个工作区独立记住上次打开的标签与光标位置。
@@ -253,7 +254,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 ```sh
 npm run build:client                      # 重建 client.js
-npm test                                  # selftest-client + selftest-host + selftest-languages + test-editor
+npm test                                  # 九套全量自测（含 LSP 回归）
 git tag -a v<version> -m "<主题>" && git push origin HEAD --tags
 npm publish --registry=https://registry.npmjs.org
 ```
@@ -269,7 +270,7 @@ npm install --omit=dev
 # 构建 client.js（浏览器端零件按文件名顺序拼接）
 npm run build:client
 
-# 自测（178 + 431 + 12 + 99）
+# 全量自测（九套）
 npm test
 
 # 修改 host/*.js 后无需重启（请求级热重载）；修改 client 后重新构建并刷新页面
