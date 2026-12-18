@@ -38,6 +38,6 @@
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-- `npm test` 九套全绿（当前计数 202 / 444 / 18 / 99 / 16 / 84 / 48 / 19 + LSP 回归）；
+- `npm test` 九套全绿（当前计数 204 / 444 / 18 / 99 / 16 / 84 / 48 / 19 + LSP 回归）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/`；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。

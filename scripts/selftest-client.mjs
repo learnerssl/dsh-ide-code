@@ -326,27 +326,9 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
     const entry = G0.SHORTCUTS.find((item) => item.action === action)
     return entry !== undefined && entry.shift === true
   }))
-  /* 桌面原生快捷键目录：macOS/Windows 只转发已注册绑定，Cmd+P / Cmd+T 必须进入原生目录。 */
-  if (typeof G0.ensureNativeIdeShortcuts === 'function') {
-    const nativeCommands = new Map()
-    const fakeService = { register(command) { nativeCommands.set(command.id, command); return () => nativeCommands.delete(command.id) } }
-    const savedMode = G0.mode.get()
-    try {
-      G0.mode.set(false)
-      G0.ensureNativeIdeShortcuts(fakeService)
-      const quickOpen = nativeCommands.get('ide.ide.quickOpen')
-      const symbols = nativeCommands.get('ide.ide.workspaceSymbol')
-      const macP = quickOpen?.defaults?.['desktop:macos']
-      const winT = symbols?.defaults?.['desktop:windows']
-      check('shortcut native: quickOpen / workspaceSymbol registered with primary+P/T',
-        macP?.code === 'KeyP' && macP.modifiers.includes('primary') && winT?.code === 'KeyT' && winT.modifiers.includes('primary'),
-        JSON.stringify({ macP, winT }))
-      check('shortcut native: classic mode resolver passes through', quickOpen?.resolve({ region: 'page', modal: null, target: null }).status === 'pass')
-      check('shortcut native: re-install with same service does not duplicate', G0.ensureNativeIdeShortcuts(fakeService) === 0)
-    } finally {
-      G0.mode.set(savedMode)
-    }
-  }
+  /* 回归：1.14.0 把 IDE 快捷键写进 DSH 原生注册表，默认键位与内置命令冲突导致 web boot 失败。
+     修复版不得调用 service.register，改为在 IDE 模式下改派内置命令的 resolve。 */
+  check('shortcut native: no service.register call', typeof G0.ensureNativeIdeShortcuts === 'undefined')
   if (typeof G0.installShortcutIntegration === 'function' && typeof G0.isWindowsPlatform === 'function') {
     const savedMac = G0.isMacPlatform
     const savedWin = G0.isWindowsPlatform
@@ -379,6 +361,77 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
       G0.isMacPlatform = savedMac
       G0.isWindowsPlatform = savedWin
       G0.mode.set(savedMode)
+    }
+    /* 回归：DSH 0.3.0-rc.4 内置的五个冲突命令必须经 resolve 改派，且不能新增原生注册。 */
+    {
+      const savedMac = G0.isMacPlatform
+      const savedWin = G0.isWindowsPlatform
+      const savedMode = G0.mode.get()
+      const savedQuery = documentStub.querySelector
+      const savedDispatch = windowStub.__ideIdeShortcutDispatch
+      let nativeRegisterCalls = 0
+      let disposedStale = 0
+      const originalCalls = []
+      const dispatched = []
+      const conflictRows = [
+        { id: 'session.search', keys: ['⌘', 'K'] },
+        { id: 'workspace.files', keys: ['⌘', 'P'] },
+        { id: 'browser.new', keys: ['⌘', 'T'] },
+        { id: 'session.toggleRead', keys: ['⇧', '⌘', 'U'] },
+        { id: 'pane.fullscreen.toggle', keys: ['⌥', '⌘', 'Enter'] },
+      ]
+      const commands = new Map(conflictRows.map((row) => [row.id, {
+        id: row.id,
+        resolve: () => ({ status: 'handled', run: () => originalCalls.push(row.id) }),
+      }]))
+      const fakeService = {
+        register() { nativeRegisterCalls += 1; throw new Error('conflicting native register must not be called') },
+        __ideNativeShortcutDisposers: [() => { disposedStale += 1 }, () => { disposedStale += 1 }],
+        registry: {
+          commands,
+          catalog: { getSnapshot: () => conflictRows, subscribe: () => {} },
+          dispatch: () => ({ status: 'pass' }),
+        },
+      }
+      try {
+        G0.isMacPlatform = () => true
+        G0.isWindowsPlatform = () => false
+        G0.mode.set(true)
+        documentStub.querySelector = (selector) => selector === '.ide-overlay-root' ? {} : null
+        windowStub.__ideIdeShortcutDispatch = (action) => { dispatched.push(action) }
+        G0.installShortcutIntegration(fakeService)
+        const expected = {
+          'session.search': 'clearTerminal',
+          'workspace.files': 'quickOpen',
+          'browser.new': 'workspaceSymbol',
+          'session.toggleRead': 'panelSsh',
+          'pane.fullscreen.toggle': 'insertSelectionRef',
+        }
+        const mapped = Object.entries(expected).every(([id, action]) => fakeService.__ideCommandActions?.[id] === action)
+        for (const id of Object.keys(expected)) {
+          const result = commands.get(id).resolve({ region: 'page', modal: null, target: null })
+          if (result?.status === 'handled') result.run()
+        }
+        check('shortcut conflict: five built-in commands mapped by catalog keys', mapped, JSON.stringify(fakeService.__ideCommandActions))
+        check('shortcut conflict: IDE dispatch replaces built-ins, original not run',
+          dispatched.join('|') === 'clearTerminal|quickOpen|workspaceSymbol|panelSsh|insertSelectionRef' && originalCalls.length === 0,
+          JSON.stringify({ dispatched, originalCalls }))
+        check('shortcut conflict: no native register, stale 1.14.0 disposers released',
+          nativeRegisterCalls === 0 && disposedStale === 2, JSON.stringify({ nativeRegisterCalls, disposedStale }))
+        G0.mode.set(false)
+        const nativeResult = commands.get('workspace.files').resolve({ region: 'page', modal: null, target: null })
+        nativeResult.run()
+        check('shortcut conflict: classic mode restores built-in command',
+          nativeResult?.status === 'handled' && originalCalls.join('|') === 'workspace.files' && dispatched.length === 5,
+          JSON.stringify({ originalCalls, dispatched }))
+      } finally {
+        G0.isMacPlatform = savedMac
+        G0.isWindowsPlatform = savedWin
+        G0.mode.set(savedMode)
+        documentStub.querySelector = savedQuery
+        if (savedDispatch === undefined) delete windowStub.__ideIdeShortcutDispatch
+        else windowStub.__ideIdeShortcutDispatch = savedDispatch
+      }
     }
   }
 }

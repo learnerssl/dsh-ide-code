@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.14.1（2026-12-18）
+
+### 修复
+
+- **修复 1.14.0 启动时与 DSH 内置快捷键冲突导致 web boot 失败**：1.14.0 把 IDE 快捷键命令注册进 DSH 原生快捷键表，与 `pane.fullscreen.toggle`（`⌥⌘↵`）、`session.search`（`⌘K`）、`workspace.files`（`⌘P`）、`browser.new`（`⌘T`）和 `session.toggleRead`（`⌘⇧U`）的默认绑定重叠，DSH 注册表检测到冲突后抛错，导致 `dsh-client-ui-workspace`、`dsh-client-ui-sidebar-right` 等内置插件启动失败。现移除原生快捷键注册；IDE 模式下改为在命令派发层改派实际占用这些按键的 DSH 内置命令，未被占用的键继续走页面快捷键桥，经典模式保持原生行为。新增回归断言防止再次注册。
+
 ## 1.14.0（2026-12-18）
 
 ### 新增

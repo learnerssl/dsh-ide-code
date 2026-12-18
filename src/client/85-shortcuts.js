@@ -203,10 +203,10 @@ let ideKeyDiagnosticsLeft = 80
 /** 剩余「快捷键命中」日志次数。 */
 let ideShortcutFiredLogsLeft = 40
 
-/* ── 注册到 DSH 原生快捷键服务（桌面端由 Electron main 拦截物理按键） ──────
+/* ── IDE 快捷键命令表与原生快捷键占用表 ────────────────────────────────
  * 桌面端配置型快捷键由 main 进程的 before-input-event 拦截后通过 IPC 回送，
- * 页面里根本收不到 keydown（这正是之前「快捷键全不好用、⌘B 收经典侧栏」的原因）。
- * 通过 ctx.shortcuts.register 注册后：绑定进入 main 的按键索引 + DSH 快捷键设置页。 */
+ * 页面里根本收不到 keydown。这里只保留物理键位用于识别 DSH 已占用的命令并改派，
+ * 绝不把 IDE 命令注册进原生快捷键表：默认键位冲突会让 DSH 内置插件启动失败。 */
 
 /** 本插件的 IDE 命令表：action ↔ 默认绑定。 */
 const IDE_SHORTCUT_COMMANDS = [
@@ -221,7 +221,7 @@ const IDE_SHORTCUT_COMMANDS = [
   { action: 'panelSsh', id: 'ide.ide.panelSsh', labelKey: 'shortcuts.ssh', code: 'KeyU', modifiers: ['primary', 'shift'], regions: ['page', 'editable'] },
   { action: 'newTerminal', id: 'ide.ide.newTerminal', labelKey: 'shortcuts.newTerminal', code: 'Backquote', modifiers: ['control', 'shift'], regions: ['page', 'editable', 'terminal'] },
   { action: 'shortcuts', id: 'ide.ide.shortcuts', labelKey: 'shortcuts.help', code: 'Slash', modifiers: ['primary', 'shift'], regions: ['page', 'editable', 'terminal'] },
-  /* 1.8.0 新增：注册到 DSH 快捷键服务，桌面端主进程才会把这些键转发给 IDE */
+  /* 以下键位用于识别桌面端被原生快捷键占用的命令（见 commandActions 与 catalog 改派） */
   { action: 'quickOpen', id: 'ide.ide.quickOpen', labelKey: 'palette.quickOpen', code: 'KeyP', modifiers: ['primary'], regions: ['page', 'editable', 'terminal'] },
   { action: 'commands', id: 'ide.ide.commands', labelKey: 'palette.palette', code: 'KeyP', modifiers: ['primary', 'shift'], regions: ['page', 'editable', 'terminal'] },
   { action: 'quickOutline', id: 'ide.ide.quickOutline', labelKey: 'palette.quickOutline', code: 'KeyO', modifiers: ['primary', 'shift'], regions: ['page', 'editable'] },
@@ -230,9 +230,6 @@ const IDE_SHORTCUT_COMMANDS = [
   { action: 'rerunTask', id: 'ide.ide.rerunTask', labelKey: 'tasks.rerunLast', code: 'KeyT', modifiers: ['primary', 'alt'], regions: ['page', 'editable', 'terminal'] },
   { action: 'insertSelectionRef', id: 'ide.ide.insertSelectionRef', labelKey: 'palette.insertSelectionRef', code: 'Enter', modifiers: ['primary', 'alt'], regions: ['page', 'editable'] },
 ]
-
-/** 本模块这一代的原生快捷键注册令牌；整页重载后模块变量重建，用于替换旧注册。 */
-const nativeShortcutOwner = {}
 
 /** 把 IDE 命令的物理键位渲染成 DSH 快捷键目录的 keys 文案，用于识别原生已占用的命令。 */
 function ideShortcutDisplay(cmd) {
@@ -259,92 +256,31 @@ function ideShortcutDisplay(cmd) {
 }
 
 /**
- * 把 IDE 独有键位注册到 DSH 原生快捷键服务。
- * 桌面端（尤其 macOS/Windows）只把原生目录里的绑定转发给页面，未注册的 Cmd+P/Cmd+T
- * 在到达 DOM 前就被系统/Electron 处理掉了；与 DSH 既有命令冲突的组合跳过，交给命令改派。
- */
-G.ensureNativeIdeShortcuts = function ensureNativeIdeShortcuts(service) {
-  if (service === null || service === undefined || typeof service.register !== 'function') return 0
-  if (service.__ideNativeShortcutOwner === nativeShortcutOwner && Array.isArray(service.__ideNativeShortcutDisposers)) return 0
-  const previous = Array.isArray(service.__ideNativeShortcutDisposers) ? service.__ideNativeShortcutDisposers : []
-  for (const dispose of previous) {
-    try { if (typeof dispose === 'function') dispose() } catch { /* ignore */ }
-  }
-  const disposers = []
-  const skipped = []
-  for (const cmd of IDE_SHORTCUT_COMMANDS) {
-    try {
-      const dispose = service.register({
-        id: cmd.id,
-        label: () => String(typeof G.translate === 'function' ? G.translate(cmd.labelKey) : cmd.labelKey),
-        aliases: [],
-        defaults: ideDesktopDefaults(cmd.code, cmd.modifiers),
-        regions: cmd.regions,
-        modals: [],
-        resolve(context) {
-          try {
-            const ideActive = G.mode.get() === true
-              && typeof document !== 'undefined'
-              && document.querySelector('.ide-overlay-root') !== null
-              && typeof window.__ideIdeShortcutDispatch === 'function'
-            if (ideActive !== true) return { status: 'pass' }
-            if (document.querySelector('.ide-modal-backdrop, .ide-session-backdrop, .ide-branch-dialog-backdrop') !== null && cmd.action !== 'shortcuts') {
-              return { status: 'blocked', reason: 'IDE modal open' }
-            }
-            return {
-              status: 'handled',
-              run: () => {
-                try { window.__ideIdeShortcutDispatch(cmd.action) } catch (error) { console.error('[ide-code] native IDE shortcut failed', error) }
-              },
-            }
-          } catch {
-            return { status: 'pass' }
-          }
-        },
-      })
-      if (typeof dispose === 'function') disposers.push(dispose)
-    } catch (error) {
-      /* 与 DSH 原生/其它插件默认键位重叠：保留原命令，经 catalog 命令改派处理 */
-      skipped.push(`${cmd.id}: ${String(error && error.message ? error.message : error).slice(0, 120)}`)
-    }
-  }
-  service.__ideNativeShortcutOwner = nativeShortcutOwner
-  service.__ideNativeShortcutDisposers = disposers
-  try {
-    if (typeof window !== 'undefined') window.__ideNativeShortcutRegistration = { registered: disposers.length, skipped }
-  } catch { /* ignore */ }
-  return disposers.length
-}
-
-/** 桌面三平台的默认绑定（web 端不设默认，避免和浏览器冲突）。 */
-function ideDesktopDefaults(code, modifiers) {
-  const binding = { code, modifiers }
-  return { 'desktop:macos': binding, 'desktop:windows': binding, 'desktop:linux': binding }
-}
-
-/**
- * 把 IDE 命令注册进 DSH 原生快捷键服务。
- * @param {object} scope 已注入 shortcuts 服务的 Cordis 作用域
- * @returns {boolean} 是否注册成功
- */
-/**
  * 与 DSH 原生快捷键系统集成（不修改它的配置，经典模式保持原生行为）。
  *
  * 桌面端 Electron main 会在按键到达页面前拦截「已配置」的快捷键并回送 IPC，
- * 页面里的 keydown 收不到这些字母键。这里做三件事：
- *   1. 撤销旧版本可能残留的 registry.dispatch 补丁；
- *   2. 把 IDE 独有键位注册进原生快捷键服务（ensureNativeIdeShortcuts），
- *      冲突时跳过并交给下面的命令改派；
- *   3. 在 IDE 模式下，把被经典模式/其它插件占用的命令（⌘K/⌘B/⌘S/⌘W/⌘/…）
- *      在 resolve 处改派为 IDE 动作（经典模式下原样执行）。
- * 不写 keybindings 配置；注册返回的 disposer 随服务记录，重装时先释放旧注册。
+ * 页面里的 keydown 收不到这些字母键。这里不新增原生快捷键注册：DSH 的注册表按
+ * 所有 runtime/platform 检查默认键位冲突并抛错，IDE 与内置组合重叠会拖垮内置插件启动。
+ * 改为做三件事：
+ *   1. 撤销旧版本可能残留的 registry.dispatch 补丁，并释放 1.14.0 遗留的原生注册；
+ *   2. 清扫上一轮命令包装，经典模式保持 DSH 原生行为；
+ *   3. 在 IDE 模式下，把被经典模式/其它插件占用的命令（⌘K/⌘P/⌘T/⌘⇧U/⌥⌘↵…）
+ *      在 resolve 处改派为 IDE 动作（经典模式下原样执行）；未被内置占用的键位由页面 keydown 桥处理。
+ * 不写 keybindings 配置，也不调用 service.register。
  */
 G.installShortcutIntegration = function installShortcutIntegration(service) {
   try {
     const registry = service === null || service === undefined ? undefined : service.registry
     if (registry === null || registry === undefined) return false
-    /* 桌面端只转发原生快捷键目录里的绑定；先把 IDE 独有键位（Cmd/Ctrl+P、Cmd/Ctrl+T 等）注册进去。 */
-    try { G.ensureNativeIdeShortcuts(service) } catch { /* ignore */ }
+    /* 1.14.0 曾把 IDE 命令注册进原生快捷键表，与内置默认键冲突导致 web boot 失败；
+       热更新到修复版时，如果同一个 service 上还留着那一代注册，先全部释放。 */
+    try {
+      const staleNativeDisposers = Array.isArray(service.__ideNativeShortcutDisposers) ? service.__ideNativeShortcutDisposers : []
+      for (const dispose of staleNativeDisposers) {
+        try { if (typeof dispose === 'function') dispose() } catch { /* ignore */ }
+      }
+      if (staleNativeDisposers.length > 0) service.__ideNativeShortcutDisposers = []
+    } catch { /* ignore */ }
 
     // 1) 撤销旧版本（如果有）对 dispatch 的补丁
     if (registry.__idePatched === true) {
@@ -427,7 +363,15 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
 
     // 3) IDE 模式内的命令改派表（被原生占用的组合 → IDE 动作）
     const commandActions = {
+      /* 以下五个是 DSH 内置默认快捷键与 IDE 组合重叠的命令（2026-12-18 对照 0.3.0-rc.4 源码）：
+         session.search/primary+K、workspace.files/primary+P、browser.new/primary+T、
+         session.toggleRead/primary+Shift+U、pane.fullscreen.toggle/primary+Alt+Enter。
+         不能在原生层新增同名默认绑定；IDE 模式下改派这些内置命令的 resolve。 */
       'session.search': 'clearTerminal',
+      'workspace.files': 'quickOpen',
+      'browser.new': 'workspaceSymbol',
+      'session.toggleRead': 'panelSsh',
+      'pane.fullscreen.toggle': 'insertSelectionRef',
       'sidebar.left.toggle': 'toggleSidebar',
       'edrv.save': 'save',
       'edrv.closeTab': 'closeTab',
@@ -455,7 +399,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
       'edrv.nextTab': 'nextTab',
     }
     /* DSH 升级/用户自定义可能把 IDE 键位改绑到别的命令 id：以当前快捷键目录为准，
-       把实际占用这些物理组合的命令也改派成对应 IDE 动作；未被占用的键位已由原生注册处理。 */
+       把实际占用这些物理组合的命令也改派成对应 IDE 动作；未被占用的键位由页面 keydown 桥处理。 */
     try {
       const rows = registry.catalog !== null && registry.catalog !== undefined && typeof registry.catalog.getSnapshot === 'function'
         ? registry.catalog.getSnapshot()
