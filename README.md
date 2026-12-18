@@ -14,9 +14,22 @@
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
+## 快速开始
+
+```sh
+# 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
+dsh plugin --profile desktop add dsh-ide-code@1.13.0
+# 浏览器版 dsh web
+dsh plugin --profile web add dsh-ide-code@1.13.0
+```
+
+装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
+
+> 写死版本号可确保装到指定版本，不受市场 / pnpm 发布等待期影响；升级时换成目标版本号重跑即可。
+
 ## 目录
 
-- [这是什么](#这是什么) · [特性一览](#特性一览) · [安装](#安装) · [功能](#功能) · [更新日志](#更新日志) · [发布](#发布维护者) · [开发](#开发) · [License](#license) · [作者的话](#作者的话给程序员的几点忠告)
+- [快速开始](#快速开始) · [这是什么](#这是什么) · [特性一览](#特性一览) · [安装](#安装) · [功能](#功能) · [更新日志](#更新日志) · [发布](#发布维护者) · [开发](#开发) · [License](#license) · [作者的话](#作者的话给程序员的几点忠告)
 
 ## 这是什么
 
@@ -80,6 +93,19 @@
 
 ## 安装
 
+插件市场（DSH 桌面端：设置 → 插件 → 发现，搜索 `dsh-ide-code`）或命令行：
+
+```sh
+# 桌面端
+dsh plugin --profile desktop add dsh-ide-code@1.13.0
+# 浏览器版 dsh web
+dsh plugin --profile web add dsh-ide-code@1.13.0
+```
+
+- `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
+- 新版发布 24 小时内，市场可能因发布等待期仍提供旧版；要立刻装新版就写死版本号（如上）。
+- 装完重启 DSH。
+
 本包与任何同样占用 `/ide-code/*` 路由的插件不能同时启用（DSH 会报 duplicate route），如已安装请先卸载：
 
 ```sh
@@ -88,7 +114,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin add ./dsh-ide-code-1.0.0.tgz` 安装。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.13.0.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 

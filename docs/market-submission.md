@@ -28,8 +28,8 @@
    category: dev
    icon: https://raw.githubusercontent.com/learnerssl/dsh-ide-code/master/docs/icon-180.png
    description:
-     en: IDE mode for DeepSeek Harness that turns the main panel into a Monaco workbench with a file tree, Git, SSH and a terminal while the official conversation stays docked on the right.
-     zh: 给 DeepSeek Harness 的 IDE 模式：把主面板变成 Monaco 工作台，左侧文件树、Git、SSH 与真实终端，右侧保留官方会话。
+     en: "IDE mode for DeepSeek Harness: turns the main panel into a VS Code-style Monaco editor workbench with a file tree, Git panel, SSH, real terminal and project-wide search, while the official chat stays docked on the right. Language services and formatting for JavaScript/TypeScript, PHP, Python and more (external LSPs for Go, Java, Rust, C/C++)."
+     zh: 给 DeepSeek Harness 的 IDE 模式：把主面板变成 VS Code 风格的 Monaco 编辑器工作台，带文件树、Git 面板、SSH、真实终端与全项目搜索，右侧保留官方会话。支持 JavaScript/TypeScript、PHP、Python 的语言服务与格式化，Go / Java / Rust / C/C++ 等接入本机语言服务器。
    ```
 
    本地预检（跑的是 CI 同一套校验）：
