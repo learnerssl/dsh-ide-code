@@ -22,6 +22,7 @@ const effects = []
 const routes = []
 const upgrades = []
 const ctx = {
+  on() { return () => {} },
   effect(fn, label) {
     const dispose = fn() ?? (() => {})
     effects.push({ dispose, label })

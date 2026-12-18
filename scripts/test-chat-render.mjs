@@ -14,14 +14,20 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 let passed = 0
 const failures = []
+const tests = []
 function test(name, fn) {
-  try {
-    fn()
-    passed += 1
-    console.log(`  ✓ ${name}`)
-  } catch (error) {
-    failures.push({ name, error })
-    console.error(`  ✗ ${name}\n    ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+  tests.push({ name, fn })
+}
+async function runTests() {
+  for (const { name, fn } of tests) {
+    try {
+      await fn()
+      passed += 1
+      console.log(`  ✓ ${name}`)
+    } catch (error) {
+      failures.push({ name, error })
+      console.error(`  ✗ ${name}\n    ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+    }
   }
 }
 
@@ -579,7 +585,7 @@ test('Enter 发送：请求体带上下文与会话历史，输入框清空并�
   }
 })
 
-test('流式 delta 追加 / done 收尾并落盘历史', () => {
+test('流式 delta 追加 / done 收尾并落盘历史', async () => {
   const flow = mountAndSend({ text: '这段代码做什么' })
   try {
     flow.stream.onEvent({ type: 'thinking' })
@@ -587,8 +593,9 @@ test('流式 delta 追加 / done 收尾并落盘历史', () => {
     assert.equal(findNodes(flow.view.nodes, 'ide-chat-thinking').length, 1)
 
     flow.stream.onEvent({ type: 'delta', text: '这段代码' })
-    flow.flush()
     flow.stream.onEvent({ type: 'delta', text: '定义了常量 a。' })
+    // delta 渲染有 60ms 节流，等定时器触发后再断言（并 flush 一次）
+    await new Promise((resolve) => setTimeout(resolve, 120))
     flow.flush()
     assert.match(flow.view.text, /这段代码定义了常量 a。/)
     assert.equal(findNodes(flow.view.nodes, 'ide-chat-thinking').length, 0, '收到增量后思考状态结束')
@@ -685,6 +692,8 @@ test('Shift+Enter 不发送；空输入 Enter 不发送', () => {
 })
 
 /* ── 收尾 ───────────────────────────────────────────────────────────── */
+
+await runTests()
 
 for (const cleanup of cleanups.splice(0)) {
   try {

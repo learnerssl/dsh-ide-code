@@ -83,6 +83,7 @@ const fakeDefaultModel = {
 }
 
 const ctx = {
+  on() { return () => {} },
   get(name) {
     if (name === 'subprocess') return fakeSubprocess
     if (name === 'llm') return fakeLlm

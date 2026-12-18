@@ -314,9 +314,10 @@ console.log('terminal.create / list / close（假 subprocess）')
   }
   check('unregistered root rejected', rejected)
 
-  // dispose 清理全部 PTY
+  // dispose 只关本代服务面，不 terminate PTY（热重载由下一代接管）；列表清空
+  const terminatedBeforeDispose = spawned.map((item) => item.terminated)
   for (const dispose of router.disposers) dispose()
-  check('dispose terminates every pty', spawned.every((item) => item.terminated >= 1), spawned.map((item) => item.terminated).join(','))
+  check('dispose leaves live ptys for hot reload', spawned.every((item, index) => item.terminated === terminatedBeforeDispose[index]), spawned.map((item) => item.terminated).join(','))
   check('dispose clears list', (await (async () => { try { return await call('terminal.list', { root }) } catch { return { terminals: [] } } })()).terminals.length === 0)
 }
 

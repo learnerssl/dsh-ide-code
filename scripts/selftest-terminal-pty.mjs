@@ -64,6 +64,7 @@ function makeRouter() {
     ws(channel, handler) {
       router.sockets.push({ channel, handler })
     },
+    stream() {},
     onDispose(fn) {
       router.disposers.push(fn)
     },

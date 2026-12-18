@@ -138,6 +138,7 @@ function expand(vnode, depth = 0) {
 
 /* ── 3. 在沙箱中执行拼接后的 factory ───────────────────────────────────── */
 const parts = ['00-core.js', '10-icons.js', '30-terminal.js']
+const sharedSource = readFileSync(join(packageRoot, 'shared', 'languages.js'), 'utf8').replace(/^export\s+/gm, '')
 const header = `window.__ModuleLoader__.load({
   id: 'dsh-ide-code',
   factory(require) {
@@ -151,7 +152,7 @@ const footer = `
   },
 })
 `
-const source = header + parts.map((name) => `\n/* ── ${name} ── */\n${readPart(name)}\n`).join('') + footer
+const source = header + `\n/* ── shared/languages.js ── */\n${sharedSource}\n` + parts.map((name) => `\n/* ── ${name} ── */\n${readPart(name)}\n`).join('') + footer
 
 function fakeElement(tagName) {
   return {

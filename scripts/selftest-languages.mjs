@@ -102,6 +102,33 @@ try {
     assert.equal(result.content, 'X = 1\r\nPRINT(X)\r\n')
     assert.equal(result.formatter, 'ruff')
   })
+  const writeFake = (name, js) => {
+    if (process.platform === 'win32') {
+      writeFileSync(join(binDir, `${name}.js`), js, 'utf8')
+      writeFileSync(join(binDir, `${name}.cmd`), `@echo off\r\nnode "%~dp0${name}.js" %*\r\n`, 'utf8')
+    } else {
+      const file = join(binDir, name)
+      writeFileSync(file, `#!/usr/bin/env node\n${js}\n`, 'utf8')
+      chmodSync(file, 0o755)
+    }
+  }
+  writeFake('gofmt', 'process.stdin.setEncoding("utf8"); let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>process.stdout.write(d.replace(/\\s+$/, "") + "\\n"))')
+  writeFake('clang-format', 'const args=process.argv.slice(2).join("|"); process.stdin.setEncoding("utf8"); let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>process.stdout.write("ARGS:"+args+"\\n"+d))')
+  writeFake('ktlint', 'process.stdin.setEncoding("utf8"); let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>process.exit(1))')
+  await test('Go 经 gofmt stdin → stdout', async () => {
+    const result = await formatDocument({ root, path: 'main.go', content: 'package main\n\nfunc main(){}\n' }, env)
+    assert.equal(result.formatter, 'gofmt')
+    assert.equal(result.content, 'package main\n\nfunc main(){}\n')
+  })
+  await test('C 经 clang-format 附带真实文件名的 --assume-filename', async () => {
+    const result = await formatDocument({ root, path: 'demo.c', content: 'int main() {}\n' }, env)
+    assert.equal(result.formatter, 'clang-format')
+    assert.match(result.content, /--assume-filename=.*demo\.c/)
+  })
+  await test('外部工具非零退出返回 format-failed 且不改写文件', async () => {
+    const original = 'fun main() {}\n'
+    await assert.rejects(formatDocument({ root, path: 'demo.kt', content: original }, env), (error) => error?.code === 'format-failed')
+  })
   await test('Python 无外部工具时返回 format-tool-missing，不改写文件', async () => {
     if (resolveExecutable('ruff', '') !== '' || resolveExecutable('black', '') !== '') {
       console.log('       (本机 PATH 已有 ruff/black，跳过缺失分支)')
