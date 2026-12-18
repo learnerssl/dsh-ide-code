@@ -948,5 +948,15 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('limitSearchRender drops empty files', noMatches.files.length === 0 && noMatches.total === 0, JSON.stringify(noMatches))
 }
 
+/* 双端：任务命令用 CR 提交（cmd/ConPTY 与 POSIX PTY 都认）；提交提示不硬编码单一平台修饰键。 */
+{
+  const appSource = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
+  check('terminal task submit uses CR (cross-platform)', appSource.includes('${task.id}\\r') && !appSource.includes('${task.id}\\n'), 'terminal:send payload')
+  const coreSource = readFileSync(join(root, 'src/client/00-core.js'), 'utf8')
+  const messages = [...coreSource.matchAll(/'git\.commitNeedsMessage':\s*'([^']*)'/g)].map((match) => match[1])
+  check('commit hint keeps both locales', messages.length === 2, JSON.stringify(messages))
+  check('commit hint is platform-neutral (no hardcoded ⌘)', messages.length === 2 && messages.every((message) => !message.includes('⌘')), JSON.stringify(messages))
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

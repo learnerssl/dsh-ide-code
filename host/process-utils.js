@@ -84,6 +84,31 @@ export function taskkillArgs(pid) {
   return ['/PID', String(pid), '/T', '/F']
 }
 
+/**
+ * 终止子进程及其整棵进程树。Windows 上 .cmd/.bat 由 cmd.exe 包装，裸 child.kill
+ * 只结束壳、真正的服务进程会变孤儿；taskkill /T /F 才能连子树一起结束。
+ * `platform` / `taskkill` 可注入仅供自测，生产走真实平台与 spawnSync。
+ */
+export function killProcessTree(child, options = {}) {
+  const platform = options.platform ?? process.platform
+  const taskkill = options.taskkill ?? ((args) => {
+    try {
+      spawnSync('taskkill', args, { stdio: 'ignore', windowsHide: true })
+    } catch {
+      /* ignore */
+    }
+  })
+  if (platform === 'win32' && typeof child?.pid === 'number') {
+    taskkill(taskkillArgs(child.pid))
+    return
+  }
+  try {
+    child?.kill('SIGKILL')
+  } catch {
+    /* ignore */
+  }
+}
+
 /** 通过 stdin 喂内容、收集 stdout；非零退出带 stderr 摘要。 */
 export function runWithStdin(exe, args, input, options = {}) {
   const { cwd, timeoutMs = 15000, maxBytes = 8 * 1024 * 1024, env } = options

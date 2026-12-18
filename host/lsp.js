@@ -22,7 +22,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ApiError, badRequest } from './context.js'
-import { resolveExecutable, spawnExternal } from './process-utils.js'
+import { killProcessTree, resolveExecutable, spawnExternal } from './process-utils.js'
 import { IDE_LANGUAGE_CAPABILITIES, IDE_LSP_SERVERS, IDE_LSP_LANGUAGES_LIST } from '../shared/languages.js'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -146,7 +146,7 @@ async function ensureServer(server, entry = serverEntry(server)) {
         let stderr = ''
         child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
         const timer = setTimeout(() => {
-          try { child.kill('SIGKILL') } catch { /* ignore */ }
+          killProcessTree(child)
           rejectPromise(new Error(`安装 ${server} 超时（npm install）`))
         }, 180000)
         child.on('error', (error) => {
@@ -379,11 +379,7 @@ function terminateSession(session) {
     } catch {
       /* ignore */
     }
-    try {
-      session.child.kill('SIGKILL')
-    } catch {
-      /* ignore */
-    }
+    killProcessTree(session.child)
     await session.exited
   })()
   terminating.set(session, task)

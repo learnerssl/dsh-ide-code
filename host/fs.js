@@ -160,10 +160,7 @@ async function readClipboardFilePaths() {
         'end run',
       ].join('\n')
       const fallback = await runCommand('osascript', ['-e', listScript], { timeout: 5000, maxBuffer: 2 * 1024 * 1024 }).catch(() => ({ stdout: '' }))
-      return String(fallback.stdout ?? '')
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line !== '')
+      return clipboardFilePaths(fallback.stdout ?? '')
     }
     if (process.platform === 'win32') {
       const script = [
@@ -206,6 +203,26 @@ function parseClipboardPaths(stdout) {
   } catch {
     return []
   }
+}
+
+/**
+ * 剪贴板逐行 POSIX 路径（AppleScript `POSIX path of f & linefeed`）：只剥行尾 CR。
+ * macOS 合法文件名可含首尾空格，trim 会把路径改坏指向不存在的文件。
+ */
+export function clipboardFilePaths(text) {
+  return String(text ?? '')
+    .split('\n')
+    .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+    .filter((line) => line !== '')
+}
+
+/** 上传文件名清洗：去控制字符、取末段，Windows 额外替换非法字符并去尾部空格/点。 */
+export function safeUploadName(rawName, platform = process.platform) {
+  const leaf = String(rawName ?? '').split(/[/\\]/).filter(Boolean).pop() || ''
+  let base = leaf.replace(/[\u0000-\u001f\u007f]/g, '')
+  if (platform === 'win32') base = base.replace(/[<>:"/\\|?*]/g, '_').replace(/[ .]+$/g, '')
+  base = base.trim()
+  return base === '' || base === '.' || base === '..' ? 'file' : base
 }
 
 /** 把项目内文件/文件夹路径写进系统剪贴板（file URL），供另一个IDE编程实例/系统粘贴。 */
@@ -1578,8 +1595,7 @@ export function register(router, env) {
     for (const file of body.files) {
       if (file === null || typeof file !== 'object') continue
       const rawName = typeof file.name === 'string' ? file.name : ''
-      const base = rawName.split(/[/\\]/).filter(Boolean).pop() || 'file'
-      const safeBase = base.replace(/[\u0000-\u001f\u007f]/g, '').trim() || 'file'
+      const safeBase = safeUploadName(rawName)
       const data = Buffer.from(typeof file.data === 'string' ? file.data : '', 'base64')
       /* 40MB：base64 后约 53MB，连同 JSON 外壳仍能塞进 64MB 的 fs.upload 请求体
          （旧的 300MB 声明在 8MB 默认 body 上限下必然 413） */

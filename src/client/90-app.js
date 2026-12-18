@@ -3665,7 +3665,8 @@ G.IdeApp = function IdeApp(props) {
     /* 等终端面板挂载（首次打开时才创建会话）再投递命令 */
     window.setTimeout(() => {
       try {
-        G.bus.emit('terminal:send', { text: `${task.id}\n` })
+        /* CR 而非 LF：Windows ConPTY/cmd 与 POSIX PTY 都以 CR 提交一行；LF 在 cmd 下不会执行。 */
+        G.bus.emit('terminal:send', { text: `${task.id}\r` })
       } catch {
         /* ignore */
       }

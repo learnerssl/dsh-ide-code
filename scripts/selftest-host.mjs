@@ -22,6 +22,7 @@ import * as project from '../host/project.js'
 import { ProjectRegistry } from '../host/context.js'
 import * as ssh from '../host/ssh.js'
 import { quoteCmdToken } from '../host/process-utils.js'
+import * as processUtils from '../host/process-utils.js'
 import * as terminal from '../host/terminal.js'
 import { resolveShellPath, terminalShellArgs, terminalTitleFor } from '../host/terminal-pty.js'
 
@@ -2324,6 +2325,40 @@ try {
   check('Windows 默认回落 powershell.exe', (await resolveShellPath({ platform: 'win32', env: {}, exists: noShellExists })) === 'powershell.exe')
   check('Windows 优先使用 COMSPEC', (await resolveShellPath({ platform: 'win32', env: { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' }, exists: noShellExists })) === 'C:\\Windows\\System32\\cmd.exe')
   check('Apple Silicon macOS 默认 /bin/zsh', (await resolveShellPath({ platform: 'darwin', env: {}, exists: noShellExists })) === '/bin/zsh')
+/* 双端兼容：Windows 进程树终止、剪贴板路径首尾空格、上传文件名非法字符。 */
+{
+  console.log('cross-platform process kill / clipboard / upload name')
+  /* Windows LSP/安装进程由 cmd.exe 包装，kill 只结束壳；必须 taskkill /T /F 杀整棵树。 */
+  check('killProcessTree exported for LSP and npm install', typeof processUtils.killProcessTree === 'function')
+  if (typeof processUtils.killProcessTree === 'function') {
+    const killed = []
+    processUtils.killProcessTree({ pid: 4321, kill: () => killed.push('signal') }, {
+      platform: 'win32',
+      taskkill: (args) => killed.push(`taskkill:${args.join(' ')}`),
+    })
+    check('win32 kills whole process tree via taskkill', killed.length === 1 && killed[0] === 'taskkill:/PID 4321 /T /F', JSON.stringify(killed))
+    const unixKilled = []
+    processUtils.killProcessTree({ pid: 99, kill: (signal) => unixKilled.push(signal) }, { platform: 'darwin', taskkill: () => unixKilled.push('taskkill') })
+    check('macOS kills child directly with SIGKILL', unixKilled.length === 1 && unixKilled[0] === 'SIGKILL', JSON.stringify(unixKilled))
+  }
+
+  /* 剪贴板 POSIX 路径：只剥行尾 CR，保留 macOS 合法的首尾空格文件名。 */
+  check('clipboardFilePaths exported', typeof fs.clipboardFilePaths === 'function')
+  if (typeof fs.clipboardFilePaths === 'function') {
+    const clipPaths = fs.clipboardFilePaths('/tmp/trail.txt \r\n/tmp/keep .txt\n\n/tmp/crlf.txt\r\n')
+    check('clipboard paths keep edge spaces, strip only CR', JSON.stringify(clipPaths) === JSON.stringify(['/tmp/trail.txt ', '/tmp/keep .txt', '/tmp/crlf.txt']), JSON.stringify(clipPaths))
+  }
+
+  /* 上传文件名：Windows 非法字符替换、去首尾空格/点；macOS 保留上述特殊字符。 */
+  check('safeUploadName exported', typeof fs.safeUploadName === 'function')
+  if (typeof fs.safeUploadName === 'function') {
+    const winName = fs.safeUploadName('  report<final>:2026?.txt.  ', 'win32')
+    check('win32 upload name strips illegal chars and edge dots', winName === 'report_final__2026_.txt', winName)
+    const macName = fs.safeUploadName('  report<final>:2026?.txt.  ', 'darwin')
+    check('macOS upload name keeps special chars', macName === 'report<final>:2026?.txt.', macName)
+    check('upload name falls back on empty/unsafe', fs.safeUploadName('   ', 'win32') === 'file' && fs.safeUploadName('..', 'darwin') === 'file')
+  }
+}
 } finally {
   rmSync(sandbox, { recursive: true, force: true })
 }
