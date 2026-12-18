@@ -2183,6 +2183,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     /* Markdown 预览：只覆盖显示层，源码与 Monaco 模型保持原样，切回源码不丢编辑状态。 */
     const [markdownPreview, setMarkdownPreview] = useState(false)
     const markdownPreviewEnabled = markdownActive && markdownPreview
+    /* 主编辑器在 diff / Markdown 预览时只是 display:none，editorRef 仍非空；快捷键必须按可见视图路由 */
+    const editorViewRef = useRef({ diff: false, main: false })
+    editorViewRef.current = { diff: activeIsDiff, main: status !== 'error' && !activeIsDiff && !markdownPreviewEnabled }
     const markdownHtml = useMemo(() => {
       if (!markdownPreviewEnabled) return ''
       return G.markdown.render(activeTab?.content ?? '', {
@@ -3980,13 +3983,15 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           }
           const editor = editorRef.current
           const monaco = monacoRef.current
-          if ((editor === null || editor === undefined) && diffEditorRef.current !== null && diffEditorRef.current !== undefined) {
+          const view = editorViewRef.current
+          if (view.diff === true) {
             try {
-              diffEditorRef.current.getModifiedEditor().trigger('ide-shortcut', commandId, null)
-              return
+              const diffEditor = diffEditorRef.current
+              if (diffEditor !== null && diffEditor !== undefined) diffEditor.getModifiedEditor().trigger('ide-shortcut', commandId, null)
             } catch { /* ignore */ }
+            return
           }
-          if (editor !== null && monaco !== null) {
+          if (view.main === true && editor !== null && monaco !== null) {
             editor.trigger('ide-shortcut', commandId, null)
             if (commandId.includes('moveLines')) {
               window.setTimeout(() => {

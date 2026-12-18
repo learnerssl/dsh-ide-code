@@ -5,7 +5,7 @@
  * 用法：node scripts/selftest-host.mjs
  */
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -192,6 +192,37 @@ try {
   const afterConcurrent = await call(router, 'fs.read', { root, path: 'src/main.ts' })
   check('concurrent write leaves winner content', ['A\n', 'B\n'].includes(afterConcurrent.content), JSON.stringify(afterConcurrent.content))
   await call(router, 'fs.write', { root, path: 'src/main.ts', content: 'const answer = 42\n', expectedRevision: afterConcurrent.revision })
+
+  /* 写队列按规范化真实路径排队：./ 别名与大小写别名并发不能绕过同一文件的串行与 revision 校验 */
+  await call(router, 'fs.create', { root, path: 'alias-dot.txt', kind: 'file' })
+  const dotAliasBase = (await call(router, 'fs.read', { root, path: 'alias-dot.txt' })).revision
+  const dotAlias = await Promise.allSettled([
+    call(router, 'fs.write', { root, path: 'alias-dot.txt', content: 'dot-a\n', expectedRevision: dotAliasBase }),
+    call(router, 'fs.write', { root, path: './alias-dot.txt', content: 'dot-b\n', expectedRevision: dotAliasBase }),
+  ])
+  const summarizeSettled = (results) => results.map((item) => item.status === 'fulfilled' ? 'ok' : item.reason?.code)
+  check('fs.write ./ 别名并发串行（第二个 revision-conflict）', dotAlias.filter((item) => item.status === 'fulfilled').length === 1 && dotAlias.filter((item) => item.status === 'rejected' && item.reason?.code === 'revision-conflict').length === 1, JSON.stringify(summarizeSettled(dotAlias)))
+  /* 大小写不敏感探测不依赖平台名：用当前可写项目根里的实际文件做 stat 比较 */
+  const aliasProbePath = join(root, 'case-probe.txt')
+  writeFileSync(aliasProbePath, 'probe\n')
+  let caseInsensitiveProbe = false
+  try {
+    const probeLower = statSync(aliasProbePath)
+    const probeUpper = statSync(join(root, 'CASE-PROBE.TXT'))
+    caseInsensitiveProbe = probeLower.dev === probeUpper.dev && probeLower.ino === probeUpper.ino
+  } catch {
+    caseInsensitiveProbe = false
+  }
+  if (caseInsensitiveProbe) {
+    const caseAliasBase = (await call(router, 'fs.read', { root, path: 'alias-dot.txt' })).revision
+    const caseAlias = await Promise.allSettled([
+      call(router, 'fs.write', { root, path: 'alias-dot.txt', content: 'case-a\n', expectedRevision: caseAliasBase }),
+      call(router, 'fs.write', { root, path: 'ALIAS-DOT.TXT', content: 'case-b\n', expectedRevision: caseAliasBase }),
+    ])
+    check('fs.write 大小写别名并发串行（第二个 revision-conflict）', caseAlias.filter((item) => item.status === 'fulfilled').length === 1 && caseAlias.filter((item) => item.status === 'rejected' && item.reason?.code === 'revision-conflict').length === 1, JSON.stringify(summarizeSettled(caseAlias)))
+  }
+  rmSync(aliasProbePath, { force: true })
+  rmSync(join(root, 'alias-dot.txt'), { force: true })
   let outside = false
   try {
     await call(router, 'fs.read', { root, path: '../../../etc/passwd' })
@@ -241,6 +272,37 @@ try {
   await call(router, 'fs.untrash', { root, path: 'trash-me.txt', id: trashed.id })
   check('untrash 恢复文件', readFileSync(join(root, 'trash-me.txt'), 'utf8') === 'bye\n')
   for (const name of ['gbk.txt', 'run.sh', 'real.txt', 'link.txt', 'trash-me.txt']) rmSync(join(root, name), { force: true })
+
+  /* 仅大小写改名：同一真实文件的 target 别名不应被 target-exists 挡住；真正不同且已存在的目标仍拒绝 */
+  writeFileSync(join(root, 'case-rename.txt'), 'case\n')
+  writeFileSync(join(root, 'case-probe.txt'), 'probe\n')
+  let caseInsensitiveRename = false
+  try {
+    const probeLower = statSync(join(root, 'case-probe.txt'))
+    const probeUpper = statSync(join(root, 'CASE-PROBE.TXT'))
+    caseInsensitiveRename = probeLower.dev === probeUpper.dev && probeLower.ino === probeUpper.ino
+  } catch {
+    caseInsensitiveRename = false
+  }
+  if (caseInsensitiveRename) {
+    const renamed = await call(router, 'fs.rename', { root, path: 'case-rename.txt', nextPath: 'Case-Rename.txt' })
+    const renamedList = await call(router, 'fs.list', { root, path: '' })
+    check('fs.rename 支持仅大小写改名', renamed.path === 'Case-Rename.txt' && readFileSync(join(root, 'Case-Rename.txt'), 'utf8') === 'case\n' && renamedList.entries.some((entry) => entry.name === 'Case-Rename.txt'), JSON.stringify(renamed))
+    rmSync(join(root, 'Case-Rename.txt'), { force: true })
+  }
+  rmSync(join(root, 'case-rename.txt'), { force: true })
+  rmSync(join(root, 'case-probe.txt'), { force: true })
+  writeFileSync(join(root, 'rename-existing-src.txt'), 'src\n')
+  writeFileSync(join(root, 'rename-existing-dst.txt'), 'dst\n')
+  let renameExistingRejected = false
+  try {
+    await call(router, 'fs.rename', { root, path: 'rename-existing-src.txt', nextPath: 'rename-existing-dst.txt' })
+  } catch (error) {
+    renameExistingRejected = error.code === 'target-exists'
+  }
+  check('fs.rename 真正不同且已存在的目标仍返回 target-exists', renameExistingRejected && readFileSync(join(root, 'rename-existing-src.txt'), 'utf8') === 'src\n' && readFileSync(join(root, 'rename-existing-dst.txt'), 'utf8') === 'dst\n')
+  rmSync(join(root, 'rename-existing-src.txt'), { force: true })
+  rmSync(join(root, 'rename-existing-dst.txt'), { force: true })
 
   console.log('fs.languageOf (Monaco 语言映射)')
   const languageCases = [
@@ -794,6 +856,23 @@ try {
   const restoredDoc = await call(router, 'fs.read', { root, path: 'src/main.ts' })
   check('discard restores tracked file to HEAD', restoredDoc.content === 'const answer = 42\n', JSON.stringify(restoredDoc.content))
 
+  /* 未跟踪分支：项目内指向外部的目录软链必须拒绝，外部真实文件不能被移走 */
+  const discardOutsideDir = join(sandbox, 'discard-outside-dir')
+  mkdirSync(discardOutsideDir, { recursive: true })
+  const discardVictim = join(discardOutsideDir, 'victim.txt')
+  writeFileSync(discardVictim, 'keep me\n')
+  const discardOutsideLink = join(root, 'discard-outside-link')
+  symlinkSync(discardOutsideDir, discardOutsideLink, process.platform === 'win32' ? 'junction' : 'dir')
+  let discardOutsideRejected = false
+  try {
+    await call(router, 'git.discard', { root, paths: ['discard-outside-link/victim.txt'] })
+  } catch (error) {
+    discardOutsideRejected = error.code === 'bad-request'
+  }
+  check('git.discard 拒绝经外部目录软链触达的未跟踪文件且不移走外部文件', discardOutsideRejected && readFileSync(discardVictim, 'utf8') === 'keep me\n', JSON.stringify({ rejected: discardOutsideRejected, exists: existsSync(discardVictim) }))
+  rmSync(discardOutsideLink, { force: true })
+  rmSync(discardOutsideDir, { recursive: true, force: true })
+
   /* 撤销全部：未跟踪新文件删除 + 已跟踪改动还原 */
   await call(router, 'fs.create', { root, path: 'src/temp-all.ts', kind: 'file' })
   await call(router, 'fs.write', { root, path: 'src/temp-all.ts', content: 'to be removed\n' })
@@ -906,6 +985,34 @@ try {
   await call(router, 'fs.delete', { root, path: 'inc.md' })
   await call(router, 'fs.delete', { root, path: 'inc.txt' })
   await call(router, 'fs.delete', { root, path: 'replace.txt' })
+  /* 软链搜索/替换：解析后必须在项目内；替换写回真实目标并保留软链与权限 */
+  const symlinkOutsideDir = join(sandbox, 'symlink-outside-target')
+  mkdirSync(symlinkOutsideDir, { recursive: true })
+  const outsideSecret = join(symlinkOutsideDir, 'secret.txt')
+  writeFileSync(outsideSecret, 'ZzLinkToken outside\n')
+  const symlinkReal = join(root, 'symlink-real.txt')
+  writeFileSync(symlinkReal, 'ZzLinkToken inside\n')
+  /* Windows 创建文件软链需要开发者模式/管理员权限，chmod 也不映射 POSIX 权限位；POSIX 平台跑完整断言。 */
+  if (process.platform !== 'win32') {
+  chmodSync(symlinkReal, 0o755)
+  symlinkSync(outsideSecret, join(root, 'symlink-external.txt'))
+  symlinkSync('symlink-real.txt', join(root, 'symlink-internal.txt'))
+  const symlinkSearch = await call(router, 'fs.search', { root, query: 'ZzLinkToken' })
+  const symlinkSearchPaths = symlinkSearch.files.map((file) => file.path)
+  check('fs.search 跳过指向项目外的软链', !symlinkSearchPaths.includes('symlink-external.txt'), JSON.stringify(symlinkSearchPaths))
+  check('fs.search 仍可搜索项目内软链与真实文件', symlinkSearchPaths.includes('symlink-internal.txt') && symlinkSearchPaths.includes('symlink-real.txt'), JSON.stringify(symlinkSearchPaths))
+  const symlinkReplace = await call(router, 'fs.replace', { root, query: 'ZzLinkToken', replacement: 'ZzLinkDone' })
+  check('fs.replace 跳过指向项目外的软链且不改外部文件', !symlinkReplace.replacedFiles.includes('symlink-external.txt') && readFileSync(outsideSecret, 'utf8') === 'ZzLinkToken outside\n', JSON.stringify(symlinkReplace))
+  check('fs.replace 写回软链真实目标并保留软链与权限', lstatSync(join(root, 'symlink-internal.txt')).isSymbolicLink() && lstatSync(join(root, 'symlink-external.txt')).isSymbolicLink() && readFileSync(symlinkReal, 'utf8') === 'ZzLinkDone inside\n' && (statSync(symlinkReal).mode & 0o777) === 0o755, JSON.stringify({ internalLink: lstatSync(join(root, 'symlink-internal.txt')).isSymbolicLink(), externalLink: lstatSync(join(root, 'symlink-external.txt')).isSymbolicLink(), content: readFileSync(symlinkReal, 'utf8'), mode: (statSync(symlinkReal).mode & 0o777).toString(8) }))
+  writeFileSync(symlinkReal, 'ZzLinkSingle inside\n')
+  chmodSync(symlinkReal, 0o755)
+  const symlinkSingle = await call(router, 'fs.replace', { root, query: 'ZzLinkSingle', replacement: 'ZzLinkSingleDone', target: { path: 'symlink-internal.txt', line: 1, column: 1 } })
+  check('fs.replace 单点替换经内部软链仍保留软链与权限', symlinkSingle.replacedCount === 1 && lstatSync(join(root, 'symlink-internal.txt')).isSymbolicLink() && readFileSync(symlinkReal, 'utf8') === 'ZzLinkSingleDone inside\n' && (statSync(symlinkReal).mode & 0o777) === 0o755, JSON.stringify({ count: symlinkSingle.replacedCount, link: lstatSync(join(root, 'symlink-internal.txt')).isSymbolicLink(), content: readFileSync(symlinkReal, 'utf8'), mode: (statSync(symlinkReal).mode & 0o777).toString(8) }))
+  const externalTarget = await call(router, 'fs.replace', { root, query: 'ZzLinkToken', replacement: 'pwn', target: { path: 'symlink-external.txt', line: 1, column: 1 } })
+  check('fs.replace 指定外部软链目标被跳过且不改外部文件', externalTarget.replacedCount === 0 && externalTarget.stale === true && externalTarget.replacedFiles.length === 0 && readFileSync(outsideSecret, 'utf8') === 'ZzLinkToken outside\n', JSON.stringify({ result: externalTarget, outside: readFileSync(outsideSecret, 'utf8') }))
+  for (const name of ['symlink-external.txt', 'symlink-internal.txt', 'symlink-real.txt']) rmSync(join(root, name), { force: true })
+  }
+  rmSync(symlinkOutsideDir, { recursive: true, force: true })
   writeFileSync(join(projectDir, 'src/main.ts'), 'const answer = 43\n')
   const diff = await call(router, 'git.diff', { root, path: 'src/main.ts' })
   check('diff contains change', diff.patch.includes('43'))
@@ -2024,6 +2131,20 @@ try {
   check('windows open-with 命令行含 %1 与脚本', winCommand.includes('"%1"') && winCommand.includes('-File "C:\\Users\\x\\IdeCodeOpen\\open.ps1"'), winCommand)
   /* PowerShell 5 的 Set-Content -Encoding UTF8 会写 BOM，导致 pending 首行不是绝对路径 */
   check('windows open-with 脚本不用 Set-Content', openWith.windowsOpenScript().includes('WriteAllLines') && !openWith.windowsOpenScript().includes('Set-Content'))
+  /* pending 逐行协议：只剥行尾 \r，保留路径首尾空格；含换行文件名协议不支持 */
+  const parsedPending = openWith.parsePendingPaths('/tmp/trail-space.txt \r\n/tmp/keep-space .txt\n\n/tmp/crlf.txt\r\n')
+  check('pending 解析保留首尾空格且只剥离行尾 CR', JSON.stringify(parsedPending) === JSON.stringify(['/tmp/trail-space.txt ', '/tmp/keep-space .txt', '/tmp/crlf.txt']), JSON.stringify(parsedPending))
+  if (process.platform !== 'win32') {
+    const pendingDir = join(sandbox, 'open-pending')
+    mkdirSync(pendingDir, { recursive: true })
+    const trailingFile = join(pendingDir, 'trail-space.txt ')
+    writeFileSync(trailingFile, 'x\n')
+    const pendingFile = join(pendingDir, 'pending.txt')
+    writeFileSync(pendingFile, `${trailingFile}\r\n`, 'utf8')
+    const pendingRead = await openWith.readPending(pendingFile)
+    check('readPending 保留文件名尾部空格并解析为 file 条目', pendingRead.entries.length === 1 && pendingRead.entries[0].path === realpathSync(trailingFile) && pendingRead.entries[0].kind === 'file', JSON.stringify(pendingRead.entries))
+    rmSync(pendingDir, { recursive: true, force: true })
+  }
   check('windows open-with 注册表路径带冒号', openWith.WIN_VERB_KEY.startsWith('HKCU:\\'))
   check('cmd 引号转义为双引号', quoteCmdToken('a "b" c') === '"a ""b"" c"', quoteCmdToken('a "b" c'))
   const monaco = await router.assets.find((item) => item.prefix === 'monaco').resolver('loader.js')

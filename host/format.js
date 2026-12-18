@@ -237,10 +237,12 @@ function prepare(body, env) {
  * 不要求工具原地改文件，也不自动下载。
  */
 async function runExternal(content, target, absolute, root) {
+  if (content === '') return content
   const spec = IDE_FORMAT_TOOLS[target.tool]
   const candidates = Array.isArray(spec?.fallback) ? spec.fallback : (spec === undefined ? [] : [spec])
   const eol = detectEol(content)
   const tried = []
+  let lastError = null
   for (const candidate of candidates) {
     const exe = resolveExecutable(candidate.command, root)
     tried.push(candidate.command)
@@ -255,15 +257,22 @@ async function runExternal(content, target, absolute, root) {
       result = await runWithStdin(exe, args, content, { cwd: root, timeoutMs: 20000 })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      throw new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+      lastError = new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+      continue
     }
     if (result.code !== 0) {
       const detail = result.stderr.trim().split(/\r?\n/)[0] || `exit ${result.code}`
-      throw new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+      lastError = new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+      continue
     }
-    if (result.stdout === '') return content
+    if (result.stdout === '') {
+      const detail = result.stderr.trim().split(/\r?\n/)[0] || '输出为空'
+      lastError = new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+      continue
+    }
     return eol === '' ? result.stdout : applyEol(result.stdout, eol)
   }
+  if (lastError !== null) throw lastError
   throw new ApiError(
     'format-tool-missing',
     `缺少格式化工具：${spec?.label ?? target.tool}（${tried.join(' / ')}）；请安装后重试`,
@@ -396,13 +405,28 @@ function applyEol(text, eol) {
   return text.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n')
 }
 
+function mergePlugins(required, configured) {
+  const entries = Array.isArray(configured) ? configured.flat(Infinity) : (configured === undefined || configured === null ? [] : [configured])
+  const merged = []
+  const seen = new Set()
+  for (const plugin of [...required, ...entries]) {
+    if (plugin === undefined || plugin === null) continue
+    const key = typeof plugin === 'string' ? `path:${plugin}` : (plugin instanceof URL ? `url:${plugin.href}` : plugin)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(plugin)
+  }
+  return merged
+}
+
 async function runPrettier(content, parser, absolute, config) {
   const eol = detectEol(content)
   try {
     const source = parser === 'php' ? await expandEmbeddedBlocks(content) : content
     /* svelte 不在 Prettier 内置 parser 表里，必须显式挂插件 */
-    const plugins = [PHP_PLUGIN]
-    if (parser === 'svelte') plugins.push(await loadSveltePlugin())
+    const requiredPlugins = [PHP_PLUGIN]
+    if (parser === 'svelte') requiredPlugins.push(await loadSveltePlugin())
+    const plugins = mergePlugins(requiredPlugins, config.plugins)
     const formatted = await prettierFormat(source, {
       ...config,
       parser,

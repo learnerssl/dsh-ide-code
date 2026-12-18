@@ -92,8 +92,10 @@ export async function tsDefinition(body, env) {
   if (!['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].includes(extension)) return { matches: [] }
   const line = Math.max(1, Math.trunc(Number(body.line) || 1))
   const column = Math.max(1, Math.trunc(Number(body.column) || 1))
-  let content = typeof body.content === 'string' ? body.content : ''
-  if (content === '') {
+  let content
+  if (typeof body.content === 'string') {
+    content = body.content
+  } else {
     try {
       content = await readFile(absolute, 'utf8')
     } catch {

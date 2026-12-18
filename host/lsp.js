@@ -367,8 +367,32 @@ function intelephenseStorage() {
   return base
 }
 
-async function startSession(root, language, config) {
+const terminating = new WeakMap()
+
+/** 终止会话并等子进程真正退出；重复调用复用同一个 Promise。 */
+function terminateSession(session) {
+  const existing = terminating.get(session)
+  if (existing !== undefined) return existing
+  const task = (async () => {
+    try {
+      session.rpc.notify('exit', {})
+    } catch {
+      /* ignore */
+    }
+    try {
+      session.child.kill('SIGKILL')
+    } catch {
+      /* ignore */
+    }
+    await session.exited
+  })()
+  terminating.set(session, task)
+  return task
+}
+
+async function startSession(root, language, config, isCancelled = () => false) {
   const launch = await resolveLaunch(language, root, config, true)
+  if (isCancelled()) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
   const server = launch.server
   const child = spawnExternal(launch.exe, launch.args, {
     cwd: root,
@@ -376,7 +400,18 @@ async function startSession(root, language, config) {
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const rpc = new JsonRpcClient(child, root, server)
-  const session = { root, server, language, child, rpc, ready: null, documents: new Map() }
+  const exited = new Promise((resolvePromise) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      resolvePromise()
+    }
+    child.once('exit', finish)
+    child.once('close', finish)
+    child.once('error', finish)
+  })
+  const session = { root, server, language, child, rpc, ready: null, documents: new Map(), exited }
   session.ready = (async () => {
     const rootUri = pathToFileURL(root).href
     const params = {
@@ -422,10 +457,10 @@ async function startSession(root, language, config) {
     return true
   })()
   session.ready.catch(() => {
-    try { child.kill('SIGKILL') } catch { /* ignore */ }
     /* 只清理自己这一条：并发重试可能已经换了新 session，盲目按 key 删会把健康的那条弄丢 */
     const key = `${server}\u0000${root}`
     if (sessions.get(key) === session) sessions.delete(key)
+    void terminateSession(session)
   })
   return session
 }
@@ -445,19 +480,40 @@ async function getSession(root, language) {
   }
   if (session !== undefined) sessions.delete(key)
   const inflight = starting.get(key)
-  if (inflight !== undefined) return inflight
-  const config = await loadUserServers()
+  if (inflight !== undefined) return await inflight.promise
+  const entry = { root, cancelled: false, session: null, promise: null }
   const promise = (async () => {
-    const next = await startSession(root, language, config)
+    const config = await loadUserServers()
+    if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+    const next = await startSession(root, language, config, () => entry.cancelled)
+    entry.session = next
+    /* drop 可能发生在启动途中：结果到了也不能再挂回 sessions，先收尾再报错。 */
+    if (entry.cancelled) {
+      await terminateSession(next)
+      throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+    }
     sessions.set(key, next)
-    await next.ready
+    try {
+      await next.ready
+    } catch (error) {
+      if (sessions.get(key) === next) sessions.delete(key)
+      await terminateSession(next)
+      throw error
+    }
+    if (entry.cancelled) {
+      if (sessions.get(key) === next) sessions.delete(key)
+      await terminateSession(next)
+      throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+    }
     return next
   })()
-  starting.set(key, promise)
+  entry.promise = promise
+  /* 同步占位，必须在第一次 await 之前登记，否则同 root 的并发请求会各起一个进程。 */
+  starting.set(key, entry)
   try {
     return await promise
   } finally {
-    if (starting.get(key) === promise) starting.delete(key)
+    if (starting.get(key) === entry) starting.delete(key)
   }
 }
 
@@ -468,47 +524,40 @@ async function getSession(root, language) {
  * `project.forget` 之后没人再用它们，实测不释放时开两个临时项目就能在 `ps` 里看到
  * 两对子进程一直挂着。所以 forget 时要显式收尾。
  */
-export function dropSessions(root) {
-  if (typeof root !== 'string' || root === '') return 0
-  workspaceSymbolsCache.delete(root)
+function dropSessionsWhere(matches) {
   let closed = 0
-  for (const [key, session] of sessions) {
-    if (session.root !== root) continue
+  const stopped = new Set()
+  for (const [key, session] of [...sessions]) {
+    if (!matches(session.root)) continue
     sessions.delete(key)
     closed += 1
-    try {
-      session.rpc.notify('exit', {}) 
-    } catch {
-      /* ignore */
-    }
-    try {
-      session.child.kill('SIGKILL')
-    } catch {
-      /* ignore */
+    stopped.add(session)
+    void terminateSession(session)
+  }
+  for (const [key, entry] of [...starting]) {
+    if (!matches(entry.root)) continue
+    entry.cancelled = true
+    starting.delete(key)
+    if (entry.session === null) {
+      closed += 1
+    } else if (!stopped.has(entry.session)) {
+      closed += 1
+      void terminateSession(entry.session)
     }
   }
   return closed
 }
 
+export function dropSessions(root) {
+  if (typeof root !== 'string' || root === '') return 0
+  workspaceSymbolsCache.delete(root)
+  return dropSessionsWhere((sessionRoot) => sessionRoot === root)
+}
+
 /** Host 卸载/重启时收尾所有语言服务：插件被卸载后不能再留一堆 158MB 的常驻进程。 */
 export function dropAllSessions() {
   workspaceSymbolsCache.clear()
-  let closed = 0
-  for (const [key, session] of [...sessions]) {
-    sessions.delete(key)
-    closed += 1
-    try {
-      session.rpc.notify('exit', {})
-    } catch {
-      /* ignore */
-    }
-    try {
-      session.child.kill('SIGKILL')
-    } catch {
-      /* ignore */
-    }
-  }
-  return closed
+  return dropSessionsWhere(() => true)
 }
 
 function languageIdOf(language) {
@@ -554,8 +603,10 @@ async function openDocument(body, env, beforeSync) {
   if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
-  let content = typeof body.content === 'string' ? body.content : ''
-  if (content === '') {
+  let content
+  if (typeof body.content === 'string') {
+    content = body.content
+  } else {
     try {
       content = await readFile(absolute, 'utf8')
     } catch {
@@ -565,7 +616,7 @@ async function openDocument(body, env, beforeSync) {
   const session = await getSession(root, language)
   /* 诊断接口必须在下发 didOpen/didChange 之前就把等待者登记好，
      否则推送可能比订阅更早到达而被错过，只能白等到超时。 */
-  if (typeof beforeSync === 'function') beforeSync(session, pathToFileURL(absolute).href, content)
+  if (typeof beforeSync === 'function') await beforeSync(session, pathToFileURL(absolute).href, content)
   const changed = syncDocument(session, absolute, content, languageIdOf(language))
   /* Intelephense 建完索引前定义/补全一律空，先等（上限 8s，超时照常查）。 */
   if (server === 'intelephense') await session.rpc.waitForIndex(8000)
@@ -1336,6 +1387,31 @@ function dropAnnotationNoise(diagnostics, content) {
 /** 空诊断的稳定窗口：短于此值就当作「还在分析」，先等下一次推送再下结论。 */
 const DIAGNOSTIC_SETTLE_MS = 1500
 
+/** 同一会话同一 URI 的诊断串行化：从同步文档到读完结果由一把异步锁覆盖。
+ *  不依赖 publishDiagnostics 的 version（intelephense 不返回，无法区分迟到推送属于哪一代）。 */
+const diagnosticLocks = new WeakMap()
+
+async function lockDiagnostics(rpc, uri) {
+  let locks = diagnosticLocks.get(rpc)
+  if (locks === undefined) {
+    locks = new Map()
+    diagnosticLocks.set(rpc, locks)
+  }
+  const previous = locks.get(uri) ?? Promise.resolve()
+  let release
+  const gate = new Promise((resolvePromise) => { release = resolvePromise })
+  const tail = previous.then(() => gate)
+  locks.set(uri, tail)
+  await previous
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    release()
+    if (locks.get(uri) === tail) locks.delete(uri)
+  }
+}
+
 /**
  * 语义诊断。
  *
@@ -1352,33 +1428,39 @@ const DIAGNOSTIC_SETTLE_MS = 1500
  */
 async function diagnostics(body, env) {
   let prior = null
-  const context = await openDocument(body, env, (session, uri) => {
-    prior = session.rpc.diagnostics.get(uri) ?? null
-  })
-  const rpc = context.session.rpc
-  const delivered = rpc.diagnostics.get(context.uri) ?? null
-  /* 同步之后是否真的收到了新推送（推送对象换过）。内容没变时不发 didChange，
-     所以「对象没换」是常态，不能当作「还没分析完」。 */
-  const fresh = delivered !== null && delivered !== prior
-  /* 空结果要多等一会儿再信：intelephense 在索引还没建完时会先推一次空数组，
-     随后才推真结果；刚拿到空就复用会让有错误的文件看起来是干净的。 */
-  const emptyAge = delivered === null ? -1 : Date.now() - delivered.at
-  const staleEmpty = delivered !== null && delivered.items.length === 0 && emptyAge < DIAGNOSTIC_SETTLE_MS
-  /* 等多久：只有「本次同步产生了新内容」才值得等满 4s —— 那时服务端确实在分析。
-     内容没变还空着，说明这一份要么早就分析过（推送丢了/没推），要么根本不会推；
-     实测干净文件连查 5 次会出现一次 4004ms 打满，就是在白等一个不会来的推送。
-     给 1.2s 让「刚好在路上的推送」落袋，剩下的直接返回手里已有的结果。 */
-  const waitMs = context.changed === true ? 4000 : 1200
-  /* 内容没变、手里又已经有一份「够旧」的结果：这已经是最终答案，不必再等。
-     典型场景是保存流水线的基线（磁盘原文）与正文交替调用，双方都把对方的推送顶掉，
-     每轮都要白等 1.2s —— 实测连按三次 ⌘S，基线各花 1100/1093/1098ms，全耗在这。 */
-  const settled = delivered !== null && staleEmpty !== true && context.changed !== true
-  if (settled !== true && (delivered === null || (context.changed === true && fresh !== true) || staleEmpty)) {
-    await rpc.waitForDiagnostics(context.uri, waitMs)
+  let release = null
+  try {
+    const context = await openDocument(body, env, async (session, uri) => {
+      release = await lockDiagnostics(session.rpc, uri)
+      prior = session.rpc.diagnostics.get(uri) ?? null
+    })
+    const rpc = context.session.rpc
+    const delivered = rpc.diagnostics.get(context.uri) ?? null
+    /* 同步之后是否真的收到了新推送（推送对象换过）。内容没变时不发 didChange，
+       所以「对象没换」是常态，不能当作「还没分析完」。 */
+    const fresh = delivered !== null && delivered !== prior
+    /* 空结果要多等一会儿再信：intelephense 在索引还没建完时会先推一次空数组，
+       随后才推真结果；刚拿到空就复用会让有错误的文件看起来是干净的。 */
+    const emptyAge = delivered === null ? -1 : Date.now() - delivered.at
+    const staleEmpty = delivered !== null && delivered.items.length === 0 && emptyAge < DIAGNOSTIC_SETTLE_MS
+    /* 等多久：只有「本次同步产生了新内容」才值得等满 4s —— 那时服务端确实在分析。
+       内容没变还空着，说明这一份要么早就分析过（推送丢了/没推），要么根本不会推；
+       实测干净文件连查 5 次会出现一次 4004ms 打满，就是在白等一个不会来的推送。
+       给 1.2s 让「刚好在路上的推送」落袋，剩下的直接返回手里已有的结果。 */
+    const waitMs = context.changed === true ? 4000 : 1200
+    /* 内容没变、手里又已经有一份「够旧」的结果：这已经是最终答案，不必再等。
+       典型场景是保存流水线的基线（磁盘原文）与正文交替调用，双方都把对方的推送顶掉，
+       每轮都要白等 1.2s —— 实测连按三次 ⌘S，基线各花 1100/1093/1098ms，全耗在这。 */
+    const settled = delivered !== null && staleEmpty !== true && context.changed !== true
+    if (settled !== true && (delivered === null || (context.changed === true && fresh !== true) || staleEmpty)) {
+      await rpc.waitForDiagnostics(context.uri, waitMs)
+    }
+    const raw = rpc.diagnostics.get(context.uri)?.items ?? []
+    const diagnostics = dropAnnotationNoise(diagnosticsOf(context.root, raw), context.content)
+    return { diagnostics, language: context.language, server: context.server }
+  } finally {
+    if (release !== null) release()
   }
-  const raw = rpc.diagnostics.get(context.uri)?.items ?? []
-  const diagnostics = dropAnnotationNoise(diagnosticsOf(context.root, raw), context.content)
-  return { diagnostics, language: context.language, server: context.server }
 }
 
 async function warm(body, env) {

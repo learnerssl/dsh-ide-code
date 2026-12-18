@@ -437,6 +437,9 @@ G.IdeApp = function IdeApp(props) {
   const restoreTaskRef = useRef(null)
   const sessionGenerationRef = useRef(0)
   const sessionSaveTimerRef = useRef(null)
+  /* 标签身份与最新一次「打开文件」请求：异步读盘/写盘返回后据此丢弃过期响应，不能按相对路径误伤同名新标签 */
+  const tabIdentityRef = useRef(0)
+  const openSeqRef = useRef(0)
   /* 选区（给右侧 AI 用）单独更新；光标位置/行数走 G.cursorStore，避免每次按键重渲染整个 IDE。 */
   const [selection, setSelection] = useState(null)
   /* 编辑器内容缓冲：Monaco 每次按键只写这里，300ms 停顿后才同步进 tabs（保存/自动保存直接读缓冲）。 */
@@ -600,14 +603,14 @@ G.IdeApp = function IdeApp(props) {
 
   /* ── 项目打开 ──────────────────────────────────────────────────────── */
   const applyProject = useCallback(async (value) => {
-    /* 换项目会清空缓冲与标签：先把仍脏的文件尽力写盘，否则这段输入随缓冲一起消失 */
+    /* 换项目会清空缓冲与标签：先把仍脏的文件写盘；有任何一个写盘失败就中止切换，保住未保存内容 */
     if (project !== null && project !== undefined) {
       for (const tab of tabsRef.current ?? []) {
         if (tab === null || tab === undefined || tab.dirty !== true) continue
         try {
-          await saveFileRef.current?.(tab.path)
+          if ((await saveFileRef.current?.(tab.path)) !== true) return false
         } catch {
-          /* 单个文件保存失败不阻断切换，用户仍可在旧项目里找回 */
+          return false
         }
       }
     }
@@ -647,14 +650,15 @@ G.IdeApp = function IdeApp(props) {
     setRefreshToken((token) => token + 1)
     setGitRefreshToken((token) => token + 1)
     setSshRefreshToken((token) => token + 1)
+    return true
   }, [syncNavAvailability])
 
   const openProjectPath = useCallback(async (path) => {
     setBootError('')
     const value = await G.api('project.open', { path })
-    await applyProject(value)
+    if ((await applyProject(value)) === false) throw new Error(t('app.switchProjectUnsaved'))
     return value
-  }, [applyProject])
+  }, [applyProject, t])
 
   // 启动：恢复上次项目 → 当前会话工作目录 → 空状态
   useEffect(() => {
@@ -876,6 +880,9 @@ G.IdeApp = function IdeApp(props) {
     if (project === null) return
     const path = ideNormalizeProjectPath(rawPath)
     if (path === '') return
+    const root = project.root
+    const generation = sessionGenerationRef.current
+    const openSeq = ++openSeqRef.current
     const preview = options !== null && options !== undefined && options.preview === true
     const navFrom = options?.history === false || options?.silent === true ? null : captureNavLocation()
     flushBuffersRef.current?.()
@@ -890,6 +897,7 @@ G.IdeApp = function IdeApp(props) {
       } catch {
         /* ignore */
       }
+      if (openSeq !== openSeqRef.current || G.projectRoot !== root || sessionGenerationRef.current !== generation) return false
       const existingPath = ideNormalizeProjectPath(existing.path)
       if (navFrom !== null && navFrom.path !== existingPath) recordNav(navFrom, { path: existingPath, line: 1, column: 1 })
       activePathRef.current = existingPath
@@ -897,10 +905,10 @@ G.IdeApp = function IdeApp(props) {
       return true
     }
     try {
-      const doc = await G.api('fs.read', { root: project.root, path })
-      /* 读盘期间切了项目：旧项目的内容不能写进新项目的标签区（会被当成新项目的文件） */
-      if (G.projectRoot !== project.root) return false
-      const nextTab = { ...doc, savedContent: doc.content, dirty: false, savedRevision: doc.revision }
+      const doc = await G.api('fs.read', { root, path })
+      /* 读盘期间切了项目、或又点了别的文件：旧响应不能写进新标签区或抢走焦点 */
+      if (G.projectRoot !== root || sessionGenerationRef.current !== generation || openSeq !== openSeqRef.current) return false
+      const nextTab = { ...doc, identity: ++tabIdentityRef.current, savedContent: doc.content, dirty: false, savedRevision: doc.revision }
       const targetPath = ideNormalizeProjectPath(doc.path ?? path)
       if (preview === true) {
         /* 预览标签全局只有一个：找到干净的那个原地替换，不新增标签 */
@@ -1169,6 +1177,8 @@ G.IdeApp = function IdeApp(props) {
   /* 原子恢复标签集合：按快照顺序、去重、最后激活指定文件（避免 openFile 并发产生重复标签） */
   const applyTabs = useCallback(async (paths, active) => {
     if (project === null || !Array.isArray(paths)) return
+    const root = project.root
+    const generation = sessionGenerationRef.current
     flushBuffersRef.current?.()
     const docs = []
     const seen = new Set()
@@ -1176,12 +1186,14 @@ G.IdeApp = function IdeApp(props) {
       if (typeof path !== 'string' || path === '' || seen.has(path)) continue
       seen.add(path)
       try {
-        const doc = await G.api('fs.read', { root: project.root, path })
-        docs.push({ ...doc, savedContent: doc.content, dirty: false, savedRevision: doc.revision })
+        const doc = await G.api('fs.read', { root, path })
+        if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
+        docs.push({ ...doc, identity: ++tabIdentityRef.current, savedContent: doc.content, dirty: false, savedRevision: doc.revision })
       } catch {
         /* 快照里的文件可能已被删除：忽略 */
       }
     }
+    if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
     editorBuffersRef.current.clear()
     setTabs(docs)
     const wanted = typeof active === 'string' && docs.some((doc) => doc.path === active) ? active : (docs.length > 0 ? docs[docs.length - 1].path : null)
@@ -1263,12 +1275,16 @@ G.IdeApp = function IdeApp(props) {
      有未保存修改（dirty）时绝不覆盖用户内容。 */
   const reloadTabFromDisk = useCallback(async (path) => {
     if (project === null) return false
+    const root = project.root
+    const generation = sessionGenerationRef.current
     const tab = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
     if (tab === undefined || tab.kind === 'diff' || tab.kind === 'graph' || tab.kind === 'history') return false
+    const identity = tab.identity
     try {
-      const doc = await G.api('fs.read', { root: project.root, path })
-      const latest = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
-      if (latest === undefined || latest.dirty === true) return false
+      const doc = await G.api('fs.read', { root, path })
+      if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return false
+      const latest = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path && item.identity === identity)
+      if (latest === undefined || latest.dirty === true || editorBuffersRef.current.has(path)) return false
       if (latest.revision === doc.revision && latest.content === doc.content) return false
       editorBuffersRef.current.delete(path)
       patchTab(path, {
@@ -1400,9 +1416,16 @@ G.IdeApp = function IdeApp(props) {
    */
   const saveFile = useCallback(async (path, options) => {
     if (project === null) return false
+    const root = project.root
+    const generation = sessionGenerationRef.current
+    if (G.projectRoot !== root) return false
     const tab = tabsRef.current.find((item) => item !== null && item.path === path)
     if (tab === undefined) return false
     if (tab.external === true) return false
+    const identity = tab.identity
+    const sameTab = () => G.projectRoot === root
+      && sessionGenerationRef.current === generation
+      && (tabsRef.current ?? []).some((item) => item !== null && item !== undefined && item.path === path && item.identity === identity)
     /* 缓冲里可能有比 tabs 更新的内容（按键后 300ms 内保存/自动保存） */
     const content = typeof options?.content === 'string'
       ? options.content
@@ -1414,11 +1437,13 @@ G.IdeApp = function IdeApp(props) {
     }
     try {
       const result = await G.api('fs.write', {
-        root: project.root,
+        root,
         path: tab.path,
         content,
         expectedRevision: tab.revision,
       })
+      /* 写盘期间关了标签或换了项目：旧响应不能按相对路径覆盖当前同名新标签，也不能清掉它的缓冲 */
+      if (!sameTab()) return false
       const pending = editorBuffersRef.current.get(path)
       if (pending === undefined || pending === content) {
         editorBuffersRef.current.delete(path)
@@ -1434,6 +1459,7 @@ G.IdeApp = function IdeApp(props) {
       void refreshGit()
       return true
     } catch (error) {
+      if (!sameTab()) return false
       if (error.code === 'revision-conflict') {
         /* 磁盘被外部改过：给两个出口，别逼用户放弃自己的改动 */
         setBanner(t('editor.saveConflict'))
@@ -1442,9 +1468,11 @@ G.IdeApp = function IdeApp(props) {
           title: t('editor.saveOverwriteHint'),
           run: () => {
             void (async () => {
+              if (!sameTab()) return
               const latest = editorBuffersRef.current.has(path) ? editorBuffersRef.current.get(path) : content
               try {
-                const result = await G.api('fs.write', { root: project.root, path, content: latest })
+                const result = await G.api('fs.write', { root, path, content: latest })
+                if (!sameTab()) return
                 editorBuffersRef.current.delete(path)
                 patchTab(path, { content: latest, revision: result.revision, savedRevision: result.revision, savedContent: latest, dirty: false, size: result.size })
                 setBanner('')
@@ -1452,7 +1480,7 @@ G.IdeApp = function IdeApp(props) {
                 setGitRefreshToken((token) => token + 1)
                 void refreshGit()
               } catch (nextError) {
-                setBanner(G.errorText(nextError))
+                if (sameTab()) setBanner(G.errorText(nextError))
               }
             })()
           },
@@ -1686,14 +1714,21 @@ G.IdeApp = function IdeApp(props) {
   }, [])
 
   const onSearchFilesChanged = useCallback(async (paths) => {
+    const root = project?.root ?? null
+    const generation = sessionGenerationRef.current
     if (project !== null && Array.isArray(paths) && paths.length > 0) {
       for (const path of paths.slice(0, 30)) {
         const tab = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
         if (tab === undefined) continue
+        const identity = tab.identity
         /* 仍有未保存编辑的标签不能被替换结果覆盖（例如保存失败后未中止的场景）。 */
         if (editorBuffersRef.current.has(path) || tab.dirty === true) continue
         try {
-          const doc = await G.api('fs.read', { root: project.root, path })
+          const doc = await G.api('fs.read', { root, path })
+          if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
+          /* 回读期间用户又开始输入、关了标签或切了项目：替换结果过期，不能覆盖当前缓冲 */
+          const latest = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path && item.identity === identity)
+          if (latest === undefined || latest.dirty === true || editorBuffersRef.current.has(path)) continue
           editorBuffersRef.current.delete(path)
           patchTab(path, {
             content: doc.content,
@@ -1708,6 +1743,7 @@ G.IdeApp = function IdeApp(props) {
         }
       }
     }
+    if (root !== null && (G.projectRoot !== root || sessionGenerationRef.current !== generation)) return
     setRefreshToken((token) => token + 1)
     setGitRefreshToken((token) => token + 1)
     void refreshGit()
@@ -2326,6 +2362,7 @@ G.IdeApp = function IdeApp(props) {
     const content = doc !== null && doc !== undefined && typeof doc.content === 'string' ? doc.content : ''
     const tab = {
       path: pseudoPath,
+      identity: ++tabIdentityRef.current,
       content,
       savedContent: content,
       revision: 'external',
@@ -2593,7 +2630,7 @@ G.IdeApp = function IdeApp(props) {
           /* 保持当前项目不变，只新建 */
         }
         const created = await G.api('project.create', { parent: parent.trim(), name: name.trim() })
-        applyProject(created)
+        if ((await applyProject(created)) === false) throw new Error(t('app.switchProjectUnsaved'))
       } else if (modal.type === 'newFile' || modal.type === 'newFolder') {
         if (project === null) throw new Error(t('explorer.openProjectFirst'))
         if (value.trim() === '') throw new Error(t('explorer.fileName'))

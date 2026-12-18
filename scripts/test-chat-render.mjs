@@ -351,8 +351,8 @@ const G = {
     if (method === 'chat.info') return { provider: 'deepseek-official', model: 'deepseek-flash', ready: true }
     return null
   },
-  stream: (method, body, onEvent) => {
-    streamCalls.push({ method, body, onEvent })
+  stream: (method, body, onEvent, onEnd) => {
+    streamCalls.push({ method, body, onEvent, onEnd })
     return () => {
       abortCalls.push(true)
     }
@@ -564,6 +564,49 @@ function mountAndSend(options) {
   }
 }
 
+/** 用可推进假定时器替换 window.setTimeout/clearTimeout，避免真实等待 150s。 */
+function withFakeTimers(fn) {
+  const realSetTimeout = window.setTimeout
+  const realClearTimeout = window.clearTimeout
+  const timers = new Map()
+  let now = 0
+  let nextId = 1
+  window.setTimeout = (callback, ms) => {
+    const id = nextId
+    nextId += 1
+    timers.set(id, { callback, at: now + (typeof ms === 'number' ? ms : 0) })
+    return id
+  }
+  window.clearTimeout = (id) => {
+    timers.delete(id)
+  }
+  const advance = (ms) => {
+    const target = now + Math.max(0, ms)
+    for (;;) {
+      let selectedId = null
+      let selected = null
+      for (const [id, timer] of timers) {
+        if (timer.at > target) continue
+        if (selected === null || timer.at < selected.at || (timer.at === selected.at && id < selectedId)) {
+          selected = timer
+          selectedId = id
+        }
+      }
+      if (selected === null) break
+      timers.delete(selectedId)
+      now = selected.at
+      selected.callback()
+    }
+    now = target
+  }
+  try {
+    return fn({ advance, pending: () => timers.size, now: () => now })
+  } finally {
+    window.setTimeout = realSetTimeout
+    window.clearTimeout = realClearTimeout
+  }
+}
+
 console.log('\n[interaction] 发送 / 流式 / 停止 / 错误')
 
 test('Enter 发送：请求体带上下文与会话历史，输入框清空并进入流式状态', () => {
@@ -688,6 +731,160 @@ test('Shift+Enter 不发送；空输入 Enter 不发送', () => {
     assert.equal(streamCalls.length, 0, '空输入不应发送')
   } finally {
     harness.root.unmount()
+  }
+})
+
+console.log('\n[lifecycle] 看门狗 / 卸载与切换 / EOF 收尾')
+
+test('看门狗：持续 delta/thinking 重置计时，正常长回复超过 150s 不中止', () => {
+  withFakeTimers((clock) => {
+    const flow = mountAndSend({ text: '给我一段长回答' })
+    try {
+      clock.advance(40_000)
+      flow.stream.onEvent({ type: 'thinking' })
+      clock.advance(40_000)
+      flow.stream.onEvent({ type: 'delta', text: '第一段' })
+      clock.advance(40_000)
+      flow.stream.onEvent({ type: 'thinking' })
+      clock.advance(40_000)
+      flow.stream.onEvent({ type: 'delta', text: '第二段' })
+      clock.advance(60)
+      flow.flush()
+      // 已过去 160.06s（超过 150s 总时长），但期间持续有活动
+      assert.equal(abortCalls.length, 0, '持续活动不应触发看门狗中止')
+      assert.ok(findStopButton(flow.view.nodes) !== null, '仍应处于流式状态')
+      assert.doesNotMatch(flow.view.text, /响应超时/)
+      assert.match(flow.view.text, /第一段第二段/)
+
+      // 最后一次活动在 160s，推进到 309s（活动后 149s）仍不应超时
+      clock.advance(149_000)
+      assert.equal(abortCalls.length, 0)
+      assert.ok(findStopButton(flow.view.nodes) !== null)
+      // 再推进 1s 达到活动后 150s，才触发无活动超时
+      clock.advance(1_000)
+      flow.flush()
+      assert.equal(abortCalls.length, 1, '无活动 150s 后应中止')
+      assert.ok(findStopButton(flow.view.nodes) === null)
+      assert.match(flow.view.text, /响应超时/)
+    } finally {
+      flow.unmount()
+    }
+  })
+})
+
+test('看门狗：真正无活动 150s 超时中止并报错', () => {
+  withFakeTimers((clock) => {
+    const flow = mountAndSend({ text: '没有回复' })
+    try {
+      clock.advance(149_999)
+      assert.equal(abortCalls.length, 0)
+      assert.ok(findStopButton(flow.view.nodes) !== null)
+      clock.advance(1)
+      flow.flush()
+      assert.equal(abortCalls.length, 1)
+      assert.ok(findStopButton(flow.view.nodes) === null)
+      assert.match(flow.view.text, /响应超时/)
+    } finally {
+      flow.unmount()
+    }
+  })
+})
+
+test('卸载：60ms 攒批中的最后 delta 先提交并落盘，不存空白 assistant', () => {
+  const flow = mountAndSend({ text: '卸载前的问题' })
+  flow.stream.onEvent({ type: 'delta', text: '已收到但还没到 60ms 的最后一段' })
+  // 不等 60ms 攒批定时器，立刻卸载
+  flow.unmount()
+  const store = JSON.parse(localStorage.getItem('ide-code:chat:v1:/repo'))
+  assert.equal(store.conversations.length, 1)
+  const assistant = store.conversations[0].messages[1]
+  assert.equal(assistant.role, 'assistant')
+  assert.equal(assistant.content, '已收到但还没到 60ms 的最后一段')
+  assert.notEqual(assistant.content, '')
+  assert.notEqual(assistant.content, '（已停止）')
+})
+
+test('切换项目：60ms 攒批中的最后 delta 先提交并保存到旧项目', () => {
+  localStorage.removeItem('ide-code:chat:v1:/repo2')
+  const flow = mountAndSend({ text: '切换前的问题' })
+  try {
+    flow.stream.onEvent({ type: 'delta', text: '切换前最后一段' })
+    // 模拟父组件切换项目：更新 root prop 后重渲染
+    flow.harness.root.props.project = { root: '/repo2', name: 'repo2' }
+    flow.harness.root.rerender()
+    // 项目切换 effect 里的 setStreaming/setConversations 触发状态更新，下一轮渲染体现出来
+    flow.harness.root.rerender()
+    flow.flush()
+    const oldStore = JSON.parse(localStorage.getItem('ide-code:chat:v1:/repo'))
+    const assistant = oldStore.conversations[0].messages[1]
+    assert.equal(assistant.content, '切换前最后一段')
+    assert.notEqual(assistant.content, '')
+    assert.equal(abortCalls.length, 1, '切换项目应中止旧流')
+    assert.ok(findStopButton(flow.view.nodes) === null)
+  } finally {
+    flow.unmount()
+  }
+})
+
+test('流干净 EOF（无 done，调用 onEnd）：结束 streaming、保留内容并解锁输入', () => {
+  const flow = mountAndSend({ text: 'EOF 测试' })
+  try {
+    flow.stream.onEvent({ type: 'delta', text: '已收到的内容' })
+    assert.equal(typeof flow.stream.onEnd, 'function', 'G.stream 应收到第 4 个 onEnd 回调')
+    flow.stream.onEnd()
+    flow.flush()
+    assert.ok(findStopButton(flow.view.nodes) === null, 'EOF 后应退出流式状态')
+    assert.match(flow.view.text, /已收到的内容/)
+    assert.equal(findNodes(flow.view.nodes, 'ide-chat-error').length, 0)
+    const store = JSON.parse(localStorage.getItem('ide-code:chat:v1:/repo'))
+    assert.equal(store.conversations[0].messages[1].content, '已收到的内容')
+
+    // 输入不应被永久锁住：可以立即再次发送
+    const textarea = firstNode(flow.view.nodes, 'ide-chat-input')
+    textarea.props.onChange({ target: { value: '第二条' } })
+    flow.flush()
+    firstNode(flow.view.nodes, 'ide-chat-input').props.onKeyDown({
+      key: 'Enter',
+      shiftKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+    })
+    flow.flush()
+    assert.equal(streamCalls.length, 2, 'EOF 收尾后应能再次发送')
+  } finally {
+    flow.unmount()
+  }
+})
+
+test('done 后 onEnd 幂等：不重复写存储、不报错、不覆盖内容', () => {
+  const flow = mountAndSend({ text: 'done 测试' })
+  try {
+    flow.stream.onEvent({ type: 'delta', text: '完成内容' })
+    flow.stream.onEvent({ type: 'done' })
+    flow.flush()
+    const before = localStorage.getItem('ide-code:chat:v1:/repo')
+    const assistant = JSON.parse(before).conversations[0].messages[1]
+    assert.equal(assistant.content, '完成内容')
+    assert.equal(assistant.error, undefined)
+
+    let writes = 0
+    const originalSetItem = globalThis.localStorage.setItem
+    globalThis.localStorage.setItem = (...args) => {
+      writes += 1
+      return originalSetItem.apply(globalThis.localStorage, args)
+    }
+    try {
+      flow.stream.onEnd()
+      flow.flush()
+    } finally {
+      globalThis.localStorage.setItem = originalSetItem
+    }
+    assert.equal(writes, 0, 'done 已收尾，onEnd 不应再次持久化')
+    assert.equal(localStorage.getItem('ide-code:chat:v1:/repo'), before)
+    assert.equal(findNodes(flow.view.nodes, 'ide-chat-error').length, 0)
+    assert.ok(findStopButton(flow.view.nodes) === null)
+  } finally {
+    flow.unmount()
   }
 })
 

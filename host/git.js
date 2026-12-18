@@ -5,7 +5,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
-import { readdir, rm } from 'node:fs/promises'
+import { readdir, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
 import { moveToTrash } from './fs.js'
@@ -456,6 +456,11 @@ export function register(router, env) {
          误点「还原」以后还能从系统临时目录捞回来 */
       const target = resolve(root, path)
       if (target === root || !within(root, target)) throw badRequest('path is invalid')
+      /* 纯词法检查拦不住「项目内指向项目外的目录软链」：移入回收站前校验解析软链后的真实目标，
+         外部真实文件绝不能被移走 */
+      const realRoot = await realpath(root).catch(() => root)
+      const realTarget = await realpath(target).catch(() => undefined)
+      if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) throw badRequest('path is invalid')
       await moveToTrash(target)
       removed.push(path)
     }

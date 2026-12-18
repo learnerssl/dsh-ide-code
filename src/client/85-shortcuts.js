@@ -20,6 +20,19 @@ G.isMacPlatform = function isMacPlatform() {
   }
 }
 
+/** 是否 Windows（DSH 快捷键目录在 Windows 用 '+' 分隔按键文案，Linux/macOS 直接拼接）。 */
+G.isWindowsPlatform = function isWindowsPlatform() {
+  try {
+    const desktop = typeof document !== 'undefined' && document.documentElement ? document.documentElement.dataset?.platform : undefined
+    const device = typeof desktop === 'string' && desktop !== ''
+      ? desktop
+      : (typeof navigator !== 'undefined' && navigator !== null && typeof navigator.platform === 'string' ? navigator.platform : '')
+    return /win/i.test(device)
+  } catch {
+    return false
+  }
+}
+
 /** 主修饰键是否按下。 */
 function ideShortcutModifier(event) {
   return G.isMacPlatform() ? event.metaKey === true : event.ctrlKey === true
@@ -218,6 +231,91 @@ const IDE_SHORTCUT_COMMANDS = [
   { action: 'insertSelectionRef', id: 'ide.ide.insertSelectionRef', labelKey: 'palette.insertSelectionRef', code: 'Enter', modifiers: ['primary', 'alt'], regions: ['page', 'editable'] },
 ]
 
+/** 本模块这一代的原生快捷键注册令牌；整页重载后模块变量重建，用于替换旧注册。 */
+const nativeShortcutOwner = {}
+
+/** 把 IDE 命令的物理键位渲染成 DSH 快捷键目录的 keys 文案，用于识别原生已占用的命令。 */
+function ideShortcutDisplay(cmd) {
+  const mac = G.isMacPlatform()
+  const has = (name) => cmd.modifiers.includes(name)
+  const parts = []
+  if (mac === true) {
+    if (has('control')) parts.push('⌃')
+    if (has('alt')) parts.push('⌥')
+    if (has('shift')) parts.push('⇧')
+    if (has('primary') || has('meta')) parts.push('⌘')
+  } else {
+    if (has('primary') || has('control')) parts.push('Ctrl')
+    if (has('alt')) parts.push('Alt')
+    if (has('shift')) parts.push('Shift')
+    if (has('meta')) parts.push('Meta')
+  }
+  let key = cmd.code
+  if (/^Key[A-Z]$/.test(key)) key = key.slice(3)
+  else if (/^Digit[0-9]$/.test(key)) key = key.slice(5)
+  else if (key === 'Backquote') key = '`'
+  else if (key === 'Slash') key = '/'
+  return mac !== true && G.isWindowsPlatform() === true ? [...parts, key].join('+') : parts.join('') + key
+}
+
+/**
+ * 把 IDE 独有键位注册到 DSH 原生快捷键服务。
+ * 桌面端（尤其 macOS/Windows）只把原生目录里的绑定转发给页面，未注册的 Cmd+P/Cmd+T
+ * 在到达 DOM 前就被系统/Electron 处理掉了；与 DSH 既有命令冲突的组合跳过，交给命令改派。
+ */
+G.ensureNativeIdeShortcuts = function ensureNativeIdeShortcuts(service) {
+  if (service === null || service === undefined || typeof service.register !== 'function') return 0
+  if (service.__ideNativeShortcutOwner === nativeShortcutOwner && Array.isArray(service.__ideNativeShortcutDisposers)) return 0
+  const previous = Array.isArray(service.__ideNativeShortcutDisposers) ? service.__ideNativeShortcutDisposers : []
+  for (const dispose of previous) {
+    try { if (typeof dispose === 'function') dispose() } catch { /* ignore */ }
+  }
+  const disposers = []
+  const skipped = []
+  for (const cmd of IDE_SHORTCUT_COMMANDS) {
+    try {
+      const dispose = service.register({
+        id: cmd.id,
+        label: () => String(typeof G.translate === 'function' ? G.translate(cmd.labelKey) : cmd.labelKey),
+        aliases: [],
+        defaults: ideDesktopDefaults(cmd.code, cmd.modifiers),
+        regions: cmd.regions,
+        modals: [],
+        resolve(context) {
+          try {
+            const ideActive = G.mode.get() === true
+              && typeof document !== 'undefined'
+              && document.querySelector('.ide-overlay-root') !== null
+              && typeof window.__ideIdeShortcutDispatch === 'function'
+            if (ideActive !== true) return { status: 'pass' }
+            if (document.querySelector('.ide-modal-backdrop, .ide-session-backdrop, .ide-branch-dialog-backdrop') !== null && cmd.action !== 'shortcuts') {
+              return { status: 'blocked', reason: 'IDE modal open' }
+            }
+            return {
+              status: 'handled',
+              run: () => {
+                try { window.__ideIdeShortcutDispatch(cmd.action) } catch (error) { console.error('[ide-code] native IDE shortcut failed', error) }
+              },
+            }
+          } catch {
+            return { status: 'pass' }
+          }
+        },
+      })
+      if (typeof dispose === 'function') disposers.push(dispose)
+    } catch (error) {
+      /* 与 DSH 原生/其它插件默认键位重叠：保留原命令，经 catalog 命令改派处理 */
+      skipped.push(`${cmd.id}: ${String(error && error.message ? error.message : error).slice(0, 120)}`)
+    }
+  }
+  service.__ideNativeShortcutOwner = nativeShortcutOwner
+  service.__ideNativeShortcutDisposers = disposers
+  try {
+    if (typeof window !== 'undefined') window.__ideNativeShortcutRegistration = { registered: disposers.length, skipped }
+  } catch { /* ignore */ }
+  return disposers.length
+}
+
 /** 桌面三平台的默认绑定（web 端不设默认，避免和浏览器冲突）。 */
 function ideDesktopDefaults(code, modifiers) {
   const binding = { code, modifiers }
@@ -230,19 +328,23 @@ function ideDesktopDefaults(code, modifiers) {
  * @returns {boolean} 是否注册成功
  */
 /**
- * 与 DSH 原生快捷键系统集成（不修改它的定义/配置，避免影响经典模式）。
+ * 与 DSH 原生快捷键系统集成（不修改它的配置，经典模式保持原生行为）。
  *
  * 桌面端 Electron main 会在按键到达页面前拦截「已配置」的快捷键并回送 IPC，
- * 页面里的 keydown 收不到这些字母键。这里只做两件事：
+ * 页面里的 keydown 收不到这些字母键。这里做三件事：
  *   1. 撤销旧版本可能残留的 registry.dispatch 补丁；
- *   2. 在 IDE 模式下，把被经典模式/其它插件占用的命令（⌘K/⌘B/⌘S/⌘W/⌘/…）
+ *   2. 把 IDE 独有键位注册进原生快捷键服务（ensureNativeIdeShortcuts），
+ *      冲突时跳过并交给下面的命令改派；
+ *   3. 在 IDE 模式下，把被经典模式/其它插件占用的命令（⌘K/⌘B/⌘S/⌘W/⌘/…）
  *      在 resolve 处改派为 IDE 动作（经典模式下原样执行）。
- * 不调用 shortcuts.register / 不写 keybindings 配置，因此不会让 main 的快捷键索引失效。
+ * 不写 keybindings 配置；注册返回的 disposer 随服务记录，重装时先释放旧注册。
  */
 G.installShortcutIntegration = function installShortcutIntegration(service) {
   try {
     const registry = service === null || service === undefined ? undefined : service.registry
     if (registry === null || registry === undefined) return false
+    /* 桌面端只转发原生快捷键目录里的绑定；先把 IDE 独有键位（Cmd/Ctrl+P、Cmd/Ctrl+T 等）注册进去。 */
+    try { G.ensureNativeIdeShortcuts(service) } catch { /* ignore */ }
 
     // 1) 撤销旧版本（如果有）对 dispatch 的补丁
     if (registry.__idePatched === true) {
@@ -352,18 +454,20 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
       'edrv.prevTab': 'prevTab',
       'edrv.nextTab': 'nextTab',
     }
-    /* DSH 升级/用户自定义可能把 Cmd+K 改绑到别的命令 id：以当前快捷键目录为准，
-       把实际占用「主修饰键+K」的命令也改派成 clearTerminal（默认仍是 session.search）。 */
+    /* DSH 升级/用户自定义可能把 IDE 键位改绑到别的命令 id：以当前快捷键目录为准，
+       把实际占用这些物理组合的命令也改派成对应 IDE 动作；未被占用的键位已由原生注册处理。 */
     try {
       const rows = registry.catalog !== null && registry.catalog !== undefined && typeof registry.catalog.getSnapshot === 'function'
         ? registry.catalog.getSnapshot()
         : []
-      const wanted = G.isMacPlatform() ? '⌘K' : 'Ctrl+K'
+      const wantedByKeys = new Map([[ideShortcutDisplay({ modifiers: ['primary'], code: 'KeyK' }), 'clearTerminal']])
+      for (const cmd of IDE_SHORTCUT_COMMANDS) wantedByKeys.set(ideShortcutDisplay(cmd), cmd.action)
       for (const row of Array.isArray(rows) ? rows : []) {
         const keys = Array.isArray(row?.keys) ? row.keys : []
-        if (keys.join('') !== wanted) continue
+        const action = wantedByKeys.get(keys.join(''))
+        if (action === undefined) continue
         if (typeof row?.id !== 'string' || row.id === '') continue
-        if (typeof commandActions[row.id] !== 'string') commandActions[row.id] = 'clearTerminal'
+        if (typeof commandActions[row.id] !== 'string') commandActions[row.id] = action
       }
     } catch {
       /* ignore */

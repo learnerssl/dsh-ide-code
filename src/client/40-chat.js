@@ -614,11 +614,14 @@ G.ChatPanel = function ChatPanel(props) {
   /* 项目切换：换一个项目就换一份会话库（同一个项目跨刷新保留）。 */
   useEffect(() => {
     if (loadedRootRef.current === root) return
-    loadedRootRef.current = root
-    rootRef.current = root
     const current = streamRef.current
+    /* 先把 60ms 攒批里的增量落进状态并保存到旧项目，再中止流、切到新项目 */
     if (current !== null) {
-      streamRef.current = null
+      flushDelta()
+      persist(conversationsRef.current, activeIdRef.current)
+    }
+    streamRef.current = null
+    if (current !== null) {
       try {
         if (typeof current.abort === 'function') current.abort()
       } catch {
@@ -637,6 +640,8 @@ G.ChatPanel = function ChatPanel(props) {
     }
     deltaAccRef.current = ''
     deltaTargetRef.current = null
+    loadedRootRef.current = root
+    rootRef.current = root
     const store = ideChatLoadStore(root)
     conversationsRef.current = store.conversations
     activeIdRef.current = store.activeId
@@ -645,11 +650,13 @@ G.ChatPanel = function ChatPanel(props) {
     setHistoryOpen(false)
     setNotice('')
     stickRef.current = true
-  }, [root])
+  }, [root, persist])
 
   /* 卸载：中止进行中的请求，并把已收到的部分内容落盘。 */
   useEffect(() => () => {
     mountedRef.current = false
+    /* 先把 60ms 攒批里的增量落进状态，避免最后一段丢在被清空的 acc 里 */
+    flushDelta()
     if (deltaTimerRef.current !== 0) {
       window.clearTimeout(deltaTimerRef.current)
       deltaTimerRef.current = 0
@@ -769,10 +776,28 @@ G.ChatPanel = function ChatPanel(props) {
     }, true)
   }, [clearWatchdog, flushDelta, mutateConversation])
 
+  const armWatchdog = useCallback((conversationId, assistantId) => {
+    clearWatchdog()
+    watchdogRef.current = window.setTimeout(() => {
+      watchdogRef.current = 0
+      const current = streamRef.current
+      if (current === null || current.assistantId !== assistantId) return
+      const abort = current.abort
+      finishStream(conversationId, assistantId, '响应超时：长时间没有收到 AI 回复，请重试。')
+      try {
+        if (typeof abort === 'function') abort()
+      } catch {
+        /* ignore */
+      }
+    }, IDE_CHAT_WATCHDOG_MS)
+  }, [clearWatchdog, finishStream])
+
   const handleStreamEvent = useCallback((conversationId, assistantId, event) => {
     const current = streamRef.current
     if (current === null || current.assistantId !== assistantId) return
     if (event === null || typeof event !== 'object') return
+    /* 任何流活动都重置「无活动超时」看门狗，避免正常长回复被总时长 150s 误杀 */
+    armWatchdog(conversationId, assistantId)
     if (event.type === 'thinking') {
       setThinking(true)
       return
@@ -796,23 +821,7 @@ G.ChatPanel = function ChatPanel(props) {
       return
     }
     if (event.type === 'done') finishStream(conversationId, assistantId, '')
-  }, [finishStream, flushDelta, t])
-
-  const armWatchdog = useCallback((conversationId, assistantId) => {
-    clearWatchdog()
-    watchdogRef.current = window.setTimeout(() => {
-      watchdogRef.current = 0
-      const current = streamRef.current
-      if (current === null || current.assistantId !== assistantId) return
-      const abort = current.abort
-      finishStream(conversationId, assistantId, '响应超时：长时间没有收到 AI 回复，请重试。')
-      try {
-        if (typeof abort === 'function') abort()
-      } catch {
-        /* ignore */
-      }
-    }, IDE_CHAT_WATCHDOG_MS)
-  }, [clearWatchdog, finishStream])
+  }, [armWatchdog, finishStream, flushDelta, t])
 
   const sendMessage = useCallback((overrideText) => {
     const raw = typeof overrideText === 'string' ? overrideText : input
@@ -850,7 +859,12 @@ G.ChatPanel = function ChatPanel(props) {
     streamRef.current = { conversationId: updated.id, assistantId, abort: null }
     armWatchdog(updated.id, assistantId)
     try {
-      const abort = G.stream('chat.stream', payload, (event) => handleStreamEvent(updated.id, assistantId, event))
+      const abort = G.stream(
+        'chat.stream',
+        payload,
+        (event) => handleStreamEvent(updated.id, assistantId, event),
+        () => finishStream(updated.id, assistantId, ''),
+      )
       const current = streamRef.current
       if (current !== null && current.assistantId === assistantId) current.abort = abort
     } catch (error) {

@@ -65,7 +65,7 @@ function severityOf(category) {
   return 2
 }
 
-async function diagnoseWithTsc(body, env) {
+async function diagnoseWithTsc(body, env, content) {
   if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
   const project = env.projects.ensure(body.root)
   const root = project.root
@@ -75,15 +75,6 @@ async function diagnoseWithTsc(body, env) {
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''
   if (!['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].includes(extension)) return { diagnostics: [] }
-  let content = typeof body.content === 'string' ? body.content : ''
-  if (content === '') {
-    try {
-      content = await readFile(absolute, 'utf8')
-    } catch {
-      throw new ApiError('not-found', `文件不存在：${rawPath}`, 404)
-    }
-  }
-
   const virtual = new Map([
     [canonical(absolute), content],
     [GLOBALS_FILE, GLOBALS_TEXT],
@@ -665,7 +656,7 @@ export async function diagnose(body, env) {
       /* 配置/插件加载失败时回落 tsc，避免完全没诊断 */
     }
   }
-  return diagnoseWithTsc(body, env)
+  return diagnoseWithTsc(body, env, content)
 }
 
 /**

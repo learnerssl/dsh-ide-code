@@ -737,6 +737,10 @@ G.SearchPanel = function SearchPanel(props) {
   const [tip, setTip] = useState(null)
   const inputRef = useRef(null)
   const requestRef = useRef(0)
+  const rootRef = useRef(root)
+  rootRef.current = root
+  const queryRef = useRef(query)
+  queryRef.current = query
 
   const focusInput = useCallback(() => {
     const node = inputRef.current
@@ -760,11 +764,12 @@ G.SearchPanel = function SearchPanel(props) {
     }
     const seq = requestRef.current + 1
     requestRef.current = seq
+    const searchRoot = root
     setStatus('loading')
     setError('')
     try {
       const found = await G.api('fs.search', {
-        root,
+        root: searchRoot,
         query: text,
         options: {
           caseSensitive,
@@ -776,16 +781,18 @@ G.SearchPanel = function SearchPanel(props) {
           maxMatches: 500,
         },
       })
-      if (seq !== requestRef.current) return
+      if (seq !== requestRef.current || rootRef.current !== searchRoot) return
       setResult(found)
       setStatus('ready')
     } catch (err) {
-      if (seq !== requestRef.current) return
+      if (seq !== requestRef.current || rootRef.current !== searchRoot) return
       setResult(null)
       setError(G.errorText(err))
       setStatus('error')
     }
   }, [root, caseSensitive, regex, wholeWord, includeText, excludeText])
+  const runSearchRef = useRef(runSearch)
+  runSearchRef.current = runSearch
 
   /* 输入防抖搜索（回车立即搜索） */
   useEffect(() => {
@@ -806,6 +813,22 @@ G.SearchPanel = function SearchPanel(props) {
   useEffect(() => {
     setIgnored(new Set())
   }, [query, caseSensitive, regex, wholeWord, includeText, excludeText])
+
+  /* 换工作区：旧结果、错误和待确认的替换全部作废，不能把旧项目的查询带到新项目 */
+  useEffect(() => {
+    requestRef.current += 1
+    setResult(null)
+    setStatus('idle')
+    setError('')
+    setReplaceError('')
+    setConfirming(null)
+    setIgnored(new Set())
+  }, [root])
+
+  /* 搜索条件或替换词变了：旧确认摘要已不代表当前请求 */
+  useEffect(() => {
+    setConfirming(null)
+  }, [query, replacement, caseSensitive, regex, wholeWord, preserveCase, includeText, excludeText])
 
   /* 快捷键/按钮打开搜索面板时聚焦输入框 */
   useEffect(() => {
@@ -858,50 +881,71 @@ G.SearchPanel = function SearchPanel(props) {
   }
 
   const applyReplace = useCallback(async (payload) => {
-    if (typeof root !== 'string' || root === '' || replacing) return
+    const targetRoot = payload?.root
+    if (typeof targetRoot !== 'string' || targetRoot === '' || replacing || rootRef.current !== targetRoot) return
     setReplacing(true)
     setReplaceError('')
     try {
       const before = await props.onBeforeReplace?.()
+      if (rootRef.current !== targetRoot) return
       if (before === false) {
         setReplaceError(t('search.saveBeforeReplaceFailed'))
         return
       }
       const value = await G.api('fs.replace', payload)
+      if (rootRef.current !== targetRoot) return
       if (value?.stale === true) {
         setReplaceError(t('search.stale'))
         setIgnored(new Set())
-        await runSearch(query)
+        await runSearchRef.current?.(queryRef.current)
         return
       }
       const files = Array.isArray(value?.replacedFiles) ? value.replacedFiles : []
       await props.onFilesChanged?.(files)
+      if (rootRef.current !== targetRoot) return
       setIgnored(new Set())
-      await runSearch(query)
+      await runSearchRef.current?.(queryRef.current)
     } catch (err) {
-      setReplaceError(G.errorText(err))
+      if (rootRef.current === targetRoot) setReplaceError(G.errorText(err))
     } finally {
       setReplacing(false)
     }
-  }, [root, replacing, props.onBeforeReplace, props.onFilesChanged, t, runSearch, query])
+  }, [replacing, props.onBeforeReplace, props.onFilesChanged, t])
 
   const requestReplaceAll = () => {
     if (view === null || view.total === 0 || replacing) return
     setReplaceError('')
-    setConfirming({ count: view.total, files: view.files.length })
+    /* 确认框必须绑定发起时的完整请求：工作区/查询/替换词在确认前变化都不能改用它 */
+    setConfirming({
+      count: view.total,
+      files: view.files.length,
+      payload: {
+        root,
+        query: query.trim(),
+        replacement,
+        options: { caseSensitive, regex, wholeWord, preserveCase, include: includeText, exclude: excludeText },
+        /* 面板上被「忽略」的匹配不能被替换，否则确认数 ≠ 实际改动数 */
+        dismissed: [...ignored],
+      },
+    })
   }
   const doReplaceAll = () => {
     const pending = confirming
     setConfirming(null)
-    if (pending === null) return
-    void applyReplace({
-      root,
-      query: query.trim(),
-      replacement,
-      options: { caseSensitive, regex, wholeWord, preserveCase, include: includeText, exclude: excludeText },
-      /* 面板上被「忽略」的匹配不能被替换，否则确认数 ≠ 实际改动数 */
-      dismissed: [...ignored],
-    })
+    if (pending === null || pending.payload === null || pending.payload === undefined) return
+    const payload = pending.payload
+    const changed = payload.root !== root
+      || payload.query !== query.trim()
+      || payload.replacement !== replacement
+      || payload.options.caseSensitive !== caseSensitive
+      || payload.options.regex !== regex
+      || payload.options.wholeWord !== wholeWord
+      || payload.options.preserveCase !== preserveCase
+      || payload.options.include !== includeText
+      || payload.options.exclude !== excludeText
+      || payload.dismissed.length !== ignored.size
+    if (changed) return
+    void applyReplace(payload)
   }
   const replaceFile = (file) => {
     if (replacing) return
@@ -1290,16 +1334,24 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   onStatusRef.current = props.onStatus
   const rootRef = useRef(root)
   rootRef.current = root
+  const repoRef = useRef(repoParam)
+  repoRef.current = repoParam
+  const statusSeqRef = useRef(0)
 
   const refresh = useCallback(async () => {
     const target = rootRef.current
     if (!target) {
+      statusSeqRef.current += 1
       setStatus(null)
       return
     }
+    const seq = statusSeqRef.current + 1
+    statusSeqRef.current = seq
     setError('')
     try {
       const value = await G.api('git.status', { root: target, repo: repoParam })
+      /* 项目或仓库已切换：旧仓库的状态不能显示到新面板，也不能回传给父级 */
+      if (seq !== statusSeqRef.current || rootRef.current !== target || repoRef.current !== repoParam) return
       setStatus(value)
       try {
         onStatusRef.current?.(repoParam !== undefined ? { ...value, repo: repoParam } : value)
@@ -1307,6 +1359,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
         /* 通知失败不影响面板 */
       }
     } catch (err) {
+      if (seq !== statusSeqRef.current || rootRef.current !== target || repoRef.current !== repoParam) return
       setError(G.errorText(err))
       // 失败也不要停在「加载中」：给一个空状态让错误可见
       setStatus((current) => current ?? { isGit: true, branch: '', ahead: 0, behind: 0, changes: [] })

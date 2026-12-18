@@ -64,11 +64,12 @@ const ReactStub = {
     return { type, props: merged }
   },
   useState(initial) {
-    const index = currentHooks.index
-    currentHooks.index += 1
-    if (!(index in currentHooks.states)) currentHooks.states[index] = typeof initial === 'function' ? initial() : initial
-    return [currentHooks.states[index], (next) => {
-      currentHooks.states[index] = typeof next === 'function' ? next(currentHooks.states[index]) : next
+    const hooks = currentHooks
+    const index = hooks.index
+    hooks.index += 1
+    if (!(index in hooks.states)) hooks.states[index] = typeof initial === 'function' ? initial() : initial
+    return [hooks.states[index], (next) => {
+      hooks.states[index] = typeof next === 'function' ? next(hooks.states[index]) : next
     }]
   },
   useRef(initial) {
@@ -307,6 +308,233 @@ if (loadedModule !== undefined) {
       } catch (error) {
         check(`IdeTerminalView 渲染：${scenario.name}`, false, error instanceof Error ? error.stack : String(error))
       }
+    }
+  }
+}
+
+console.log('客户端 SSE 重连竞态（vm 真实 effect 驱动）')
+{
+  const testApi = sandbox.__IDE_TEST__
+  const G2 = testApi?.G
+  const View = testApi?.IdeTerminalView
+  if (G2 === undefined || typeof View !== 'function') {
+    check('客户端重连回归环境可用', false, '缺少 __IDE_TEST__.G / IdeTerminalView')
+  } else {
+    const originalApi = G2.api
+    const originals = {
+      fetch: sandbox.fetch,
+      AbortController: sandbox.AbortController,
+      TextDecoder: sandbox.TextDecoder,
+      setTimeout: sandbox.setTimeout,
+      clearTimeout: sandbox.clearTimeout,
+      windowSetTimeout: windowStub.setTimeout,
+      windowClearTimeout: windowStub.clearTimeout,
+      locationHref: sandbox.location.href,
+    }
+    const restore = (target, key, value) => {
+      if (value === undefined) delete target[key]
+      else target[key] = value
+    }
+    const fakeTimers = new Map()
+    let timerSeq = 0
+    const fakeSetTimeout = (fn, delay) => {
+      timerSeq += 1
+      fakeTimers.set(timerSeq, { fn, delay })
+      return timerSeq
+    }
+    const fakeClearTimeout = (id) => {
+      fakeTimers.delete(id)
+    }
+    const fireOneTimer = () => {
+      const next = fakeTimers.entries().next()
+      if (next.done) return false
+      const [id, entry] = next.value
+      fakeTimers.delete(id)
+      entry.fn()
+      return true
+    }
+    const settle = () => new Promise((resolve) => setImmediate(resolve))
+    const ticketRequests = []
+    let failInput = true
+    const fetchCalls = []
+
+    windowStub.setTimeout = fakeSetTimeout
+    windowStub.clearTimeout = fakeClearTimeout
+    sandbox.setTimeout = fakeSetTimeout
+    sandbox.clearTimeout = fakeClearTimeout
+    sandbox.AbortController = AbortController
+    sandbox.TextDecoder = TextDecoder
+    sandbox.location.href = 'http://127.0.0.1:53091/'
+    G2.api = (method) => {
+      if (method === 'terminal.wsTicket') {
+        return new Promise((resolve, reject) => {
+          ticketRequests.push({ resolve, reject })
+        })
+      }
+      if (method === 'terminal.input' && failInput) return Promise.reject(new Error('input offline'))
+      return Promise.resolve({ ok: true })
+    }
+    sandbox.fetch = (url, options = {}) => {
+      const signal = options.signal
+      const chunks = []
+      let readerEnded = false
+      let pendingRead = null
+      let readError = null
+      const record = {
+        url: String(url),
+        signal,
+        aborted: false,
+        ended: false,
+        pushEvent(payload) {
+          if (record.aborted || record.ended) return
+          const bytes = new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`)
+          if (pendingRead !== null) {
+            const pending = pendingRead
+            pendingRead = null
+            pending.resolve({ value: bytes, done: false })
+          } else {
+            chunks.push(bytes)
+          }
+        },
+        end() {
+          readerEnded = true
+          record.ended = true
+          if (pendingRead !== null) {
+            const pending = pendingRead
+            pendingRead = null
+            pending.resolve({ value: undefined, done: true })
+          }
+        },
+      }
+      const reader = {
+        read() {
+          if (readError !== null) return Promise.reject(readError)
+          if (chunks.length > 0) return Promise.resolve({ value: chunks.shift(), done: false })
+          if (readerEnded) return Promise.resolve({ value: undefined, done: true })
+          return new Promise((resolve, reject) => {
+            pendingRead = { resolve, reject }
+          })
+        },
+        cancel() {
+          readerEnded = true
+          return Promise.resolve()
+        },
+      }
+      signal?.addEventListener('abort', () => {
+        record.aborted = true
+        if (pendingRead !== null) {
+          const pending = pendingRead
+          pendingRead = null
+          const error = new Error('aborted')
+          error.name = 'AbortError'
+          readError = error
+          pending.reject(error)
+        }
+      }, { once: true })
+      fetchCalls.push(record)
+      return Promise.resolve({ ok: true, status: 200, body: { getReader: () => reader } })
+    }
+    const activeFetchCalls = () => fetchCalls.filter((call) => signalActive(call))
+    const signalActive = (call) => call.signal.aborted !== true && call.ended !== true
+    const mountView = (id) => {
+      let viewChannel = null
+      const props = {
+        session: { id, title: 'zsh', exited: false },
+        root: '/tmp/ide-demo',
+        active: true,
+        visible: true,
+        theme: 'dark',
+        assets: { status: 'failed', Terminal: null, FitAddon: null, error: '测试降级' },
+        register(_terminalId, channel) {
+          viewChannel = channel
+        },
+        unregister() {},
+        onExit() {},
+        onTitle() {},
+      }
+      const rendered = renderComponent(View, props)
+      let cleanup = null
+      for (const effect of rendered.hooks.effects) {
+        const result = effect()
+        if (typeof result === 'function') {
+          cleanup = result
+          break
+        }
+      }
+      return { rendered, cleanup, channel: viewChannel }
+    }
+    try {
+      // 场景 A：连续 scheduleReconnect、乱序票据、只保留一条活跃流、回放不重复
+      const first = mountView('term-race-a')
+      check('挂载后仅发起首个票据请求', ticketRequests.length === 1, `tickets=${ticketRequests.length}`)
+      first.channel.send('x')
+      first.channel.send('y')
+      await settle()
+      check('连续 scheduleReconnect 仅保留一个重试定时器', fakeTimers.size === 1, `timers=${fakeTimers.size}`)
+      const fired = fireOneTimer()
+      check('重试只发起下一次票据请求', fired && ticketRequests.length === 2, `fired=${fired} tickets=${ticketRequests.length}`)
+      ticketRequests[1]?.resolve({ ticket: 't2' })
+      await settle()
+      check('最新票据打开一条 SSE 流', fetchCalls.length === 1, `fetch=${fetchCalls.length}`)
+      ticketRequests[0]?.resolve({ ticket: 't1' })
+      await settle()
+      check('旧票据 resolve 后不再打开流', fetchCalls.length === 1, `fetch=${fetchCalls.length}`)
+      check('乱序票据后仅一个活跃 controller', activeFetchCalls().length === 1, `active=${activeFetchCalls().length}`)
+      const statesBeforeEvents = first.rendered.hooks.states.slice()
+      for (const call of activeFetchCalls()) {
+        call.pushEvent({ type: 'ready', id: 'term-race-a' })
+        call.pushEvent({ type: 'output', data: 'ONCE', replay: true, offset: 0 })
+      }
+      await settle()
+      const outputText = first.rendered.hooks.states.filter((value) => typeof value === 'string' && value.includes('ONCE')).join('')
+      const occurrences = outputText.split('ONCE').length - 1
+      check('重连后回放输出只出现一次', occurrences === 1, `occurrences=${occurrences} output=${JSON.stringify(outputText)}`)
+      const connectedTrue = first.rendered.hooks.states.some((value, index) => statesBeforeEvents[index] === false && value === true)
+      check('仅最新流收到 ready（连接计数不重复）', connectedTrue && fetchCalls.length === 1, `connected=${String(connectedTrue)} fetch=${fetchCalls.length}`)
+      first.cleanup()
+      check('清理后所有流中止且无残留定时器', fetchCalls.every((call) => call.signal.aborted === true) && fakeTimers.size === 0, `aborted=${fetchCalls.filter((call) => call.signal.aborted).length}/${fetchCalls.length} timers=${fakeTimers.size}`)
+
+      // 场景 B：dispose 后迟到票据无副作用
+      ticketRequests.length = 0
+      fetchCalls.length = 0
+      fakeTimers.clear()
+      const late = mountView('term-race-late')
+      check('迟到票据场景挂载后发起票据请求', ticketRequests.length === 1, `tickets=${ticketRequests.length}`)
+      late.cleanup()
+      ticketRequests[0]?.resolve({ ticket: 'late' })
+      await settle()
+      check('dispose 后迟到票据不打开流', fetchCalls.length === 0 && fakeTimers.size === 0, `fetch=${fetchCalls.length} timers=${fakeTimers.size}`)
+
+      // 场景 C：新代次 startStream 先中止旧流，旧流迟到事件不触发重连
+      ticketRequests.length = 0
+      fetchCalls.length = 0
+      fakeTimers.clear()
+      const third = mountView('term-race-c')
+      ticketRequests[0]?.resolve({ ticket: 'c1' })
+      await settle()
+      check('第三条流建立并保持活跃', fetchCalls.length === 1 && activeFetchCalls().length === 1, `fetch=${fetchCalls.length} active=${activeFetchCalls().length}`)
+      third.channel.send('z')
+      await settle()
+      check('断线重连只排一个重试定时器', fakeTimers.size === 1, `timers=${fakeTimers.size}`)
+      fireOneTimer()
+      await settle()
+      check('新代次 ticket 请求前中止旧 controller', fetchCalls[0]?.signal.aborted === true && fakeTimers.size === 0, `aborted=${String(fetchCalls[0]?.signal.aborted)} timers=${fakeTimers.size}`)
+      check('重试后发起新票据请求', ticketRequests.length === 2, `tickets=${ticketRequests.length}`)
+      ticketRequests[1]?.resolve({ ticket: 'c2' })
+      await settle()
+      check('新流建立后同一时刻仅一个活跃流', fetchCalls.length === 2 && activeFetchCalls().length === 1 && fetchCalls[0].signal.aborted === true, `fetch=${fetchCalls.length} active=${activeFetchCalls().length}`)
+      third.cleanup()
+      check('清理后新流也中止', fetchCalls.every((call) => call.signal.aborted === true), `aborted=${fetchCalls.filter((call) => call.signal.aborted).length}/${fetchCalls.length}`)
+    } finally {
+      G2.api = originalApi
+      restore(sandbox, 'fetch', originals.fetch)
+      restore(sandbox, 'AbortController', originals.AbortController)
+      restore(sandbox, 'TextDecoder', originals.TextDecoder)
+      restore(sandbox, 'setTimeout', originals.setTimeout)
+      restore(sandbox, 'clearTimeout', originals.clearTimeout)
+      restore(windowStub, 'setTimeout', originals.windowSetTimeout)
+      restore(windowStub, 'clearTimeout', originals.windowClearTimeout)
+      restore(sandbox.location, 'href', originals.locationHref)
     }
   }
 }

@@ -259,32 +259,42 @@ async function writeClipboardFilePaths(paths) {
 }
 
 
+/** 已 resolve 的路径是否位于 root 内，按路径段判断。 */
+function withinRoot(root, target) {
+  const rel = relative(root, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
 export async function resolveProjectPath(root, raw, { create = false } = {}) {
   if (typeof raw !== 'string') throw badRequest('path must be a string')
   if (isAbsolute(raw)) throw new ApiError('path-invalid', '不允许绝对路径', 400)
   const absolute = resolve(root, raw === '' ? '.' : raw)
-  const rel = relative(root, absolute)
-  if (rel !== '' && (rel.startsWith(`..${sep}`) || rel === '..' || isAbsolute(rel))) {
+  if (!withinRoot(root, absolute)) {
     throw new ApiError('path-outside', '路径超出项目范围', 403)
   }
   if (create) {
     const parent = await realpath(dirname(absolute)).catch(() => {
       throw new ApiError('parent-missing', '父目录不存在', 404)
     })
-    const relParent = relative(root, parent)
-    if (relParent !== '' && (relParent.startsWith(`..${sep}`) || isAbsolute(relParent))) {
+    if (!withinRoot(root, parent)) {
       throw new ApiError('path-outside', '父目录超出项目范围', 403)
     }
   } else {
     const actual = await realpath(absolute).catch(() => {
       throw new ApiError('not-found', `路径不存在：${raw}`, 404)
     })
-    const relActual = relative(root, actual)
-    if (relActual !== '' && (relActual.startsWith(`..${sep}`) || isAbsolute(relActual))) {
+    if (!withinRoot(root, actual)) {
       throw new ApiError('path-outside', '路径超出项目范围', 403)
     }
   }
   return absolute
+}
+
+/** 解析全部软链后的真实路径；解析失败或落在项目外时返回 undefined（搜索/替换跳过该候选）。 */
+async function resolveRealInside(root, absolute) {
+  const actual = await realpath(absolute).catch(() => undefined)
+  if (actual === undefined || !withinRoot(root, actual)) return undefined
+  return actual
 }
 
 function relativePath(root, absolute) {
@@ -319,15 +329,33 @@ const SEARCH_KEEP_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'b
  * 就地替换正文用原子写：临时文件 + rename，避免进程崩溃或并发写留下半截文件。
  * revision 校验留给调用方（replace 是「读-改-写」，这里只保证写入不撕裂）。
  */
-async function writeTextAtomic(target, text) {
-  const temp = join(dirname(target), `.${randomUUID()}.ide.tmp`)
+async function writeTextAtomic(root, target, text) {
+  /* 写到真实目标而不是软链本身：rename 到软链路径会把链接换成普通文件；
+     临时文件与目标同目录、沿用原权限位，保持原子替换且不丢可执行位 */
+  const actual = await realpath(target).catch(() => undefined)
+  if (actual === undefined || !withinRoot(root, actual)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  const existing = await stat(actual)
+  const temp = join(dirname(actual), `.${randomUUID()}.ide.tmp`)
   await writeFile(temp, text, { encoding: 'utf8', flag: 'wx' })
   try {
-    await rename(temp, target)
+    await chmod(temp, existing.mode & 0o7777)
+    await rename(temp, actual)
   } catch (error) {
     await rm(temp, { force: true })
     throw error
   }
+}
+
+/** 两条路径是否指向同一个目录项（大小写不敏感文件系统上 foo.txt 与 Foo.txt）。 */
+async function sameDirectoryEntry(left, right) {
+  const [a, b] = await Promise.all([lstat(left).catch(() => undefined), lstat(right).catch(() => undefined)])
+  if (a === undefined || b === undefined) return false
+  if (a.ino !== 0 && a.ino === b.ino && a.dev === b.dev) return true
+  /* inode 不可用（部分 Windows 文件系统）时退回 realpath；软链不参与比较，
+     避免把「链接 + 被指向文件」误判成同一目录项而让 rename 覆盖真身 */
+  if (a.isSymbolicLink() || b.isSymbolicLink()) return false
+  const [realLeft, realRight] = await Promise.all([realpath(left).catch(() => undefined), realpath(right).catch(() => undefined)])
+  return realLeft !== undefined && realLeft === realRight
 }
 const SEARCH_EXCLUDE_PREFIXES = ['.venv', '.npm-cache', '.pip-cache', '.electron-cache', '.pnpm', '.yarn', '.cache', '.next-cache']
 function searchDirExcluded(name) {
@@ -752,7 +780,8 @@ export function register(router, env) {
   /**
    * 同一文件的并发写必须串行：revision 校验到 rename 之间有 await 窗口，
    * 两条请求同时通过校验会互相覆盖（后完成 rename 的那条用旧内容胜出）。
-   * 键含 root，跨项目不互斥。
+   * 队列键用 realpath 规范化真实路径：`foo.txt` / `./foo.txt` / 大小写别名 / 指向同一文件的软链
+   * 在大小写不敏感文件系统上落到同一键，不同文件仍各有独立队列。
    */
   const writeQueues = new Map()
   const queueWrite = (key, task) => {
@@ -764,6 +793,10 @@ export function register(router, env) {
       if (writeQueues.get(key) === tail) writeQueues.delete(key)
     })
     return run
+  }
+  const canonicalWriteKey = async (root, rawPath) => {
+    const absolute = await resolveProjectPath(root, rawPath)
+    return await realpath(absolute).catch(() => absolute)
   }
 
   async function writeProjectFile(root, body) {
@@ -808,7 +841,8 @@ export function register(router, env) {
 
   router.method('fs.write', async (body) => {
     const root = await projectOf(env, body)
-    return queueWrite(`${root}\n${String(body.path ?? '')}`, () => writeProjectFile(root, body))
+    const key = await canonicalWriteKey(root, body.path)
+    return queueWrite(key, () => writeProjectFile(root, body))
   })
 
   router.method('fs.create', async (body) => {
@@ -832,12 +866,10 @@ export function register(router, env) {
     dropQuickFiles(root)
     const source = await resolveProjectPath(root, body.path)
     const target = await resolveProjectPath(root, body.nextPath, { create: true })
-    await access(target, constants.F_OK).then(
-      () => {
-        throw new ApiError('target-exists', '目标已存在', 409)
-      },
-      () => undefined,
-    )
+    const occupied = await access(target, constants.F_OK).then(() => true, () => false)
+    /* 大小写不敏感文件系统（APFS / NTFS）上仅改大小写时 target 能访问到同一目录项，必须放行；
+       真正不同的已存在文件仍拒绝覆盖 */
+    if (occupied && !(await sameDirectoryEntry(source, target))) throw new ApiError('target-exists', '目标已存在', 409)
     await rename(source, target)
     return { path: relativePath(root, target) }
   })
@@ -1037,8 +1069,9 @@ export function register(router, env) {
       return raw
     }
     const searchFile = async (rel) => {
-      const absolute = join(root, rel)
-      const info = await stat(absolute).catch(() => undefined)
+      const actual = await resolveRealInside(root, join(root, rel))
+      if (actual === undefined) return []
+      const info = await stat(actual).catch(() => undefined)
       if (info === undefined || !info.isFile()) return []
       if (info.size > fileSizeLimit) {
         skippedLarge += 1
@@ -1046,7 +1079,7 @@ export function register(router, env) {
       }
       let buffer
       try {
-        buffer = await readFile(absolute)
+        buffer = await readFile(actual)
       } catch {
         return []
       }
@@ -1278,7 +1311,7 @@ export function register(router, env) {
       const replacedValue = expandReplacement(found.value, Array.isArray(match) ? match.slice(1) : [])
       const updated = `${text.slice(0, found.index)}${replacedValue}${text.slice(found.index + found.value.length)}`
       try {
-        await writeTextAtomic(absolute, updated)
+        await writeTextAtomic(root, absolute, updated)
       } catch {
         return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
       }
@@ -1314,11 +1347,13 @@ export function register(router, env) {
         break
       }
       const absolute = join(root, rel)
-      const info = await stat(absolute).catch(() => undefined)
+      const actual = await resolveRealInside(root, absolute)
+      if (actual === undefined) continue
+      const info = await stat(actual).catch(() => undefined)
       if (info === undefined || !info.isFile() || info.size > fileSizeLimit) continue
       let buffer
       try {
-        buffer = await readFile(absolute)
+        buffer = await readFile(actual)
       } catch {
         failed.push(rel)
         continue
@@ -1382,7 +1417,7 @@ export function register(router, env) {
         }
       }
       try {
-        await writeTextAtomic(absolute, updated)
+        await writeTextAtomic(root, absolute, updated)
         replacedFiles.push(rel)
         replacedCount += dismissed.size > 0 ? replacedInFile : matches.length
       } catch {

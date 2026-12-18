@@ -326,6 +326,61 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
     const entry = G0.SHORTCUTS.find((item) => item.action === action)
     return entry !== undefined && entry.shift === true
   }))
+  /* 桌面原生快捷键目录：macOS/Windows 只转发已注册绑定，Cmd+P / Cmd+T 必须进入原生目录。 */
+  if (typeof G0.ensureNativeIdeShortcuts === 'function') {
+    const nativeCommands = new Map()
+    const fakeService = { register(command) { nativeCommands.set(command.id, command); return () => nativeCommands.delete(command.id) } }
+    const savedMode = G0.mode.get()
+    try {
+      G0.mode.set(false)
+      G0.ensureNativeIdeShortcuts(fakeService)
+      const quickOpen = nativeCommands.get('ide.ide.quickOpen')
+      const symbols = nativeCommands.get('ide.ide.workspaceSymbol')
+      const macP = quickOpen?.defaults?.['desktop:macos']
+      const winT = symbols?.defaults?.['desktop:windows']
+      check('shortcut native: quickOpen / workspaceSymbol registered with primary+P/T',
+        macP?.code === 'KeyP' && macP.modifiers.includes('primary') && winT?.code === 'KeyT' && winT.modifiers.includes('primary'),
+        JSON.stringify({ macP, winT }))
+      check('shortcut native: classic mode resolver passes through', quickOpen?.resolve({ region: 'page', modal: null, target: null }).status === 'pass')
+      check('shortcut native: re-install with same service does not duplicate', G0.ensureNativeIdeShortcuts(fakeService) === 0)
+    } finally {
+      G0.mode.set(savedMode)
+    }
+  }
+  if (typeof G0.installShortcutIntegration === 'function' && typeof G0.isWindowsPlatform === 'function') {
+    const savedMac = G0.isMacPlatform
+    const savedWin = G0.isWindowsPlatform
+    const savedMode = G0.mode.get()
+    const makeService = (rows) => ({ registry: { commands: new Map(), catalog: { getSnapshot: () => rows } } })
+    try {
+      G0.mode.set(true)
+      G0.isMacPlatform = () => false
+      G0.isWindowsPlatform = () => false
+      const linuxService = makeService([
+        { id: 'session.search', keys: ['Ctrl', 'K'] },
+        { id: 'demo.commands', keys: ['Ctrl', 'Shift', 'P'] },
+      ])
+      G0.installShortcutIntegration(linuxService)
+      check('shortcut catalog: Linux keys redirect session.search/demo.commands',
+        linuxService.__ideCommandActions?.['session.search'] === 'clearTerminal' &&
+        linuxService.__ideCommandActions?.['demo.commands'] === 'commands',
+        JSON.stringify(linuxService.__ideCommandActions))
+      G0.isWindowsPlatform = () => true
+      const windowsService = makeService([
+        { id: 'session.search', keys: ['Ctrl', '+', 'K'] },
+        { id: 'demo.commands', keys: ['Ctrl', '+', 'Shift', '+', 'P'] },
+      ])
+      G0.installShortcutIntegration(windowsService)
+      check('shortcut catalog: Windows keys redirect session.search/demo.commands',
+        windowsService.__ideCommandActions?.['session.search'] === 'clearTerminal' &&
+        windowsService.__ideCommandActions?.['demo.commands'] === 'commands',
+        JSON.stringify(windowsService.__ideCommandActions))
+    } finally {
+      G0.isMacPlatform = savedMac
+      G0.isWindowsPlatform = savedWin
+      G0.mode.set(savedMode)
+    }
+  }
 }
 
 /* ── 跳转历史（后退/前进 + 按项目隔离） ─────────────────────────────────── */
@@ -357,7 +412,10 @@ if (windowStub.__IDE_CODE__?.G?.createNavigationHistory !== undefined) {
 /* ── Git Graph 泳道布局 ─────────────────────────────────────────────────── */
 if (windowStub.__IDE_CODE__?.G?.gitGraphLayout !== undefined) {
   const G0 = windowStub.__IDE_CODE__.G
-  const layout = G0.gitGraphLayout([
+  /* 直接执行客户端源码，避免测试只覆盖尚未重建的 client.js 产物。 */
+  const graphG = {}
+  new Function('G', readFileSync(join(root, 'src/client/46-gitgraph.js'), 'utf8'))(graphG)
+  const layout = graphG.gitGraphLayout([
     { hash: 'c3', parents: ['c2'], subject: 'third' },
     { hash: 'c2', parents: ['c1', 'b1'], subject: 'merge' },
     { hash: 'c1', parents: [], subject: 'first' },
@@ -366,7 +424,57 @@ if (windowStub.__IDE_CODE__?.G?.gitGraphLayout !== undefined) {
   check('gitGraphLayout rows', layout.rows.length === 4 && layout.laneCount >= 2)
   check('gitGraphLayout hashRow', layout.hashRow.get('c1') === 2 && layout.hashRow.get('c3') === 0)
   check('gitGraphLayout merge row', layout.rows[1].commit.parents.length === 2 && layout.rows[1].lane === 0)
-  const single = G0.gitGraphLayout([{ hash: 'a', parents: [] }])
+  check('gitGraphLayout merge fixture lanes unchanged',
+    layout.laneCount === 2 &&
+    JSON.stringify(layout.rows.map((row) => [row.lane, row.lanesBefore, row.lanesAfter])) ===
+      JSON.stringify([[0, ['c3'], ['c2']], [0, ['c2'], ['c1', 'b1']], [0, ['c1', 'b1'], [null, 'b1']], [1, [null, 'b1'], []]]))
+  const linear = graphG.gitGraphLayout([
+    { hash: 'c', parents: ['b'] },
+    { hash: 'b', parents: ['a'] },
+    { hash: 'a', parents: [] },
+  ])
+  check('gitGraphLayout linear lanes unchanged',
+    linear.laneCount === 1 &&
+    JSON.stringify(linear.rows.map((row) => [row.lane, row.lanesBefore, row.lanesAfter])) ===
+      JSON.stringify([[0, ['c'], ['b']], [0, ['b'], ['a']], [0, ['a'], []]]))
+  const merge = graphG.gitGraphLayout([
+    { hash: 'M', parents: ['A', 'B'] },
+    { hash: 'B', parents: [] },
+    { hash: 'A', parents: [] },
+  ])
+  check('gitGraphLayout merge lanes unchanged',
+    merge.laneCount === 2 &&
+    JSON.stringify(merge.rows.map((row) => [row.lane, row.lanesBefore, row.lanesAfter])) ===
+      JSON.stringify([[0, ['M'], ['A', 'B']], [1, ['A', 'B'], ['A']], [0, ['A'], []]]))
+  const repro = graphG.gitGraphLayout([
+    { hash: 'M', parents: ['A', 'B'] },
+    { hash: 'C', parents: ['B'] },
+    { hash: 'B', parents: ['A'] },
+    { hash: 'A', parents: [] },
+  ])
+  check('gitGraphLayout repro lanes deduplicated',
+    repro.laneCount === 3 &&
+    JSON.stringify(repro.rows.map((row) => [row.lane, row.lanesBefore, row.lanesAfter])) ===
+      JSON.stringify([
+        [0, ['M'], ['A', 'B', 'C']],
+        [2, ['A', 'B', 'C'], ['A', 'B']],
+        [1, ['A', 'B'], ['A']],
+        [0, ['A'], []],
+      ]))
+  const activePending = (lanes) => lanes.filter((hash) => hash !== null)
+  check('gitGraphLayout repro has no duplicate active lanes',
+    repro.rows.every((row) => {
+      const before = activePending(row.lanesBefore)
+      const after = activePending(row.lanesAfter)
+      return new Set(before).size === before.length && new Set(after).size === after.length
+    }))
+  check('gitGraphLayout repro parents connect to expected lanes',
+    repro.rows.every((row, rowIndex) => (row.commit.parents ?? []).every((parent) => {
+      const targetRow = repro.hashRow.get(parent)
+      const targetLane = targetRow === undefined ? -1 : repro.rows[targetRow].lane
+      return targetRow > rowIndex && (targetLane === row.lane || row.lanesAfter[targetLane] === parent)
+    })))
+  const single = graphG.gitGraphLayout([{ hash: 'a', parents: [] }])
   check('gitGraphLayout single commit', single.laneCount === 1 && single.rows[0].lane === 0)
   smoke('GitGraphView (no project)', () => G0.GitGraphView({ root: null, refreshToken: 0 }))
   check('LineHistoryView exported', typeof G0.LineHistoryView === 'function')

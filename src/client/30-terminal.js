@@ -511,6 +511,7 @@ function IdeTerminalView(props) {
     let term = null
     let fit = null
     let streamAbort = null
+    let streamToken = 0
     let streamEnded = false
     let inputChain = Promise.resolve()
     let retryTimer = null
@@ -535,6 +536,16 @@ function IdeTerminalView(props) {
     let loggedRawMessages = 0
     const setNoticeSafe = (message) => {
       if (!disposed) setNotice(message)
+    }
+    const abortStream = () => {
+      if (streamAbort === null) return
+      const abort = streamAbort
+      streamAbort = null
+      try {
+        abort()
+      } catch {
+        /* ignore */
+      }
     }
 
     const postInput = (data) => {
@@ -663,13 +674,7 @@ function IdeTerminalView(props) {
           }
         }
         props.onExit(terminalId, code)
-        if (streamAbort !== null) {
-          try {
-            streamAbort()
-          } catch {
-            /* ignore */
-          }
-        }
+        abortStream()
         return
       }
       if (value.type === 'error') {
@@ -691,6 +696,10 @@ function IdeTerminalView(props) {
 
     const scheduleReconnect = () => {
       if (disposed || settled || fatal || streamEnded) return
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
       attempts += 1
       if (attempts > 8) {
         writeNoticeLine(t('common.error'))
@@ -699,6 +708,7 @@ function IdeTerminalView(props) {
       const delay = Math.min(5000, 400 * attempts)
       retryTimer = window.setTimeout(() => {
         retryTimer = null
+        if (disposed || settled || fatal || streamEnded) return
         startStream()
       }, delay)
     }
@@ -731,8 +741,9 @@ function IdeTerminalView(props) {
       }
     }
 
-    const openStream = (ticket, since) => {
-      if (disposed) return
+    const openStream = (ticket, since, token) => {
+      if (disposed || token !== streamToken) return
+      abortStream()
       let base = location.href
       try {
         base = typeof G.serverBase === 'function' ? G.serverBase() : location.href
@@ -743,16 +754,16 @@ function IdeTerminalView(props) {
         if (since !== undefined) url.searchParams.set('since', String(since))
         const controller = new AbortController()
         streamAbort = () => controller.abort()
+        const isCurrent = () => !disposed && token === streamToken && !controller.signal.aborted
         ideTermDebug('terminal-stream', `open ${url.origin} since=${since === undefined ? 'none' : since}`)
         void (async () => {
           try {
             const response = await fetch(url.href, { method: 'GET', mode: 'cors', signal: controller.signal })
+            if (!isCurrent()) return
             if (!response.ok || response.body === null) {
               ideTermDebug('terminal-stream', `http ${response.status}`)
-              if (!controller.signal.aborted) {
-                setConnected(false)
-                scheduleReconnect()
-              }
+              setConnected(false)
+              scheduleReconnect()
               return
             }
             const reader = response.body.getReader()
@@ -760,6 +771,7 @@ function IdeTerminalView(props) {
             let buffer = ''
             for (;;) {
               const { value, done } = await reader.read()
+              if (!isCurrent()) return
               if (done) break
               buffer += decoder.decode(value, { stream: true })
               let index
@@ -774,16 +786,17 @@ function IdeTerminalView(props) {
                   } catch {
                     continue
                   }
+                  if (!isCurrent()) return
                   handleStreamEvent(event)
                 }
               }
             }
-            if (!controller.signal.aborted) {
+            if (isCurrent()) {
               setConnected(false)
               scheduleReconnect()
             }
           } catch (error) {
-            if (controller.signal.aborted) return
+            if (!isCurrent()) return
             ideTermDebug('terminal-stream', `failed ${G.errorText(error)}`)
             setConnected(false)
             scheduleReconnect()
@@ -791,33 +804,28 @@ function IdeTerminalView(props) {
         })()
       } catch (error) {
         ideTermDebug('terminal-stream', `url-failed ${G.errorText(error)}`)
-        scheduleReconnect()
+        if (!disposed && token === streamToken) scheduleReconnect()
       }
     }
 
     const startStream = () => {
       if (disposed) return
-      if (streamAbort !== null) {
-        try {
-          streamAbort()
-        } catch {
-          /* ignore */
-        }
-        streamAbort = null
-      }
+      const token = ++streamToken
+      abortStream()
       streamEnded = false
       const since = receivedBytes > 0 ? receivedBytes : undefined
       G.api('terminal.wsTicket', {})
         .then((value) => {
-          if (disposed) return
+          if (disposed || token !== streamToken) return
           const ticket = value !== null && value !== undefined && typeof value.ticket === 'string' ? value.ticket : ''
           if (ticket === '') {
             scheduleReconnect()
             return
           }
-          openStream(ticket, since)
+          openStream(ticket, since, token)
         })
         .catch((error) => {
+          if (disposed || token !== streamToken) return
           ideTermDebug('terminal-stream', `ticket-failed ${G.errorText(error)}`)
           scheduleReconnect()
         })
@@ -1015,9 +1023,16 @@ function IdeTerminalView(props) {
 
     return () => {
       disposed = true
+      streamToken += 1
       try { offLayoutEnd() } catch { /* ignore */ }
-      if (retryTimer !== null) clearTimeout(retryTimer)
-      if (replayTimer !== null) clearTimeout(replayTimer)
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      if (replayTimer !== null) {
+        clearTimeout(replayTimer)
+        replayTimer = null
+      }
       if (openFrame !== 0) window.cancelAnimationFrame(openFrame)
       if (fitFrame !== 0) window.cancelAnimationFrame(fitFrame)
       if (observer !== null) {
@@ -1036,14 +1051,7 @@ function IdeTerminalView(props) {
       }
       focusHost = null
       focusHandler = null
-      if (streamAbort !== null) {
-        try {
-          streamAbort()
-        } catch {
-          /* ignore */
-        }
-        streamAbort = null
-      }
+      abortStream()
       try {
         offClearRequest()
       } catch {

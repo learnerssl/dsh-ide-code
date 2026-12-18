@@ -5,7 +5,7 @@
  * 下不能直接 spawn；这里按 PATHEXT 找到文件，再通过 cmd.exe 调它。macOS 保持
  * 直接 spawn，不经过 shell。
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, extname, isAbsolute, join } from 'node:path'
@@ -79,6 +79,11 @@ export function spawnExternal(exe, args, options = {}) {
   return spawn(exe, args, { ...options, shell: false })
 }
 
+/** Windows 超时兜底：构造 taskkill 的参数数组，不经过 shell，避免命令注入。 */
+export function taskkillArgs(pid) {
+  return ['/PID', String(pid), '/T', '/F']
+}
+
 /** 通过 stdin 喂内容、收集 stdout；非零退出带 stderr 摘要。 */
 export function runWithStdin(exe, args, input, options = {}) {
   const { cwd, timeoutMs = 15000, maxBytes = 8 * 1024 * 1024, env } = options
@@ -102,7 +107,19 @@ export function runWithStdin(exe, args, input, options = {}) {
       fn()
     }
     const timer = setTimeout(() => {
-      try { child.kill('SIGKILL') } catch { /* ignore */ }
+      if (process.platform === 'win32') {
+        /* .cmd/.bat 经 cmd.exe 包装，child.kill 只会结束 cmd.exe，工具进程树可能变孤儿；
+           taskkill /T /F 结束整棵进程树，失败时忽略（超时仍按原语义 reject）。 */
+        if (typeof child.pid === 'number') {
+          try {
+            spawnSync('taskkill', taskkillArgs(child.pid), { stdio: 'ignore', windowsHide: true })
+          } catch {
+            /* ignore */
+          }
+        }
+      } else {
+        try { child.kill('SIGKILL') } catch { /* ignore */ }
+      }
       finish(() => rejectPromise(new Error(`工具执行超时：${exe}`)))
     }, timeoutMs)
     child.on('error', (error) => finish(() => rejectPromise(error)))

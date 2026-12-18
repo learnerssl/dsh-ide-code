@@ -340,10 +340,13 @@ export function register(router, env) {
   })()
   if (!(globalStore.groups instanceof Map)) globalStore.groups = new Map()
   if (!(globalStore.sessions instanceof Set)) globalStore.sessions = new Set()
+  /** @type {Map<string, number>} root → 正在创建中的终端预留数（跨热重载共享，防止并发超限） */
+  if (!(globalStore.pending instanceof Map)) globalStore.pending = new Map()
   /** @type {Map<string, Map<string, TerminalSession>>} root → (id → session) */
   const groups = globalStore.groups
   /** @type {Set<TerminalSession>} 全部活动终端（含已退出但保留回放的） */
   const sessions = globalStore.sessions
+  const pending = globalStore.pending
   let disposed = false
 
   const groupFor = (root) => {
@@ -390,66 +393,81 @@ export function register(router, env) {
     const project = env.projects.ensure(body?.root)
     const subprocess = requireSubprocess(env)
     const group = groupFor(project.root)
-    if (group.size >= MAX_TERMINALS_PER_ROOT) {
+    const pendingCount = pending.get(project.root) ?? 0
+    if (group.size + pendingCount >= MAX_TERMINALS_PER_ROOT) {
       throw new ApiError('terminal-limit', `单个项目最多同时打开 ${MAX_TERMINALS_PER_ROOT} 个终端，请先关闭已有终端`, 409)
     }
-    const cols = clampInteger(body?.cols, DEFAULT_COLS, MIN_COLS, MAX_COLS)
-    const rows = clampInteger(body?.rows, DEFAULT_ROWS, MIN_ROWS, MAX_ROWS)
-    const signal = context.signal
-    const preferred = await detectPreferredShell(subprocess, signal)
-    const shellPath = await resolveShellPath({
-      explicit: typeof body?.shell === 'string' ? body.shell : undefined,
-      preferred,
-      env: process.env,
-    })
-    let handle
-    try {
-      handle = await subprocess.spawnTerminal({
-        argv: [shellPath, ...terminalShellArgs(process.platform, shellPath)],
-        cwd: project.root,
-        env: (() => {
-          const env = filteredEnvironment(process.env)
-          // zsh 的 PROMPT_SP 会在首屏打印反显 % 的 PROMPT_EOL_MARK（提示上一行没换行）；
-          // 集成终端里这是纯噪音，默认清空（用户自己设置过则尊重用户配置）。
-          if (env.PROMPT_EOL_MARK === undefined) env.PROMPT_EOL_MARK = ''
-          return env
-        })(),
-        rows,
-        cols,
-        terminalType: TERMINAL_TYPE,
-        graceMs: TERMINAL_GRACE_MS,
-        ...(signal === undefined ? {} : { signal }),
-      })
-    } catch (error) {
-      debugLog('terminal-create-failed', { shellPath, message: error instanceof Error ? error.message : String(error) })
-      if (signal?.aborted === true) throw new ApiError('aborted', '终端创建已取消', 499)
-      const message = error instanceof Error ? error.message : String(error)
-      throw new ApiError('terminal-spawn-failed', `无法启动终端（${shellPath}）：${message.slice(0, 2000)}`, 500)
+    pending.set(project.root, pendingCount + 1)
+    let reservationHeld = true
+    const releaseReservation = () => {
+      if (!reservationHeld) return
+      reservationHeld = false
+      const count = pending.get(project.root) ?? 0
+      if (count <= 1) pending.delete(project.root)
+      else pending.set(project.root, count - 1)
     }
-    let session
     try {
-      session = new TerminalSession({
-        id: `term-${randomUUID()}`,
-        root: project.root,
-        title: terminalTitleFor(shellPath),
-        shell: shellPath,
-        handle,
-        cols,
-        rows,
+      const cols = clampInteger(body?.cols, DEFAULT_COLS, MIN_COLS, MAX_COLS)
+      const rows = clampInteger(body?.rows, DEFAULT_ROWS, MIN_ROWS, MAX_ROWS)
+      const signal = context.signal
+      const preferred = await detectPreferredShell(subprocess, signal)
+      const shellPath = await resolveShellPath({
+        explicit: typeof body?.shell === 'string' ? body.shell : undefined,
+        preferred,
+        env: process.env,
       })
-    } catch (error) {
-      // 会话对象构造失败时不要让已分配的 PTY 泄漏
+      let handle
       try {
-        void handle.terminate()
-      } catch {
-        /* ignore */
+        handle = await subprocess.spawnTerminal({
+          argv: [shellPath, ...terminalShellArgs(process.platform, shellPath)],
+          cwd: project.root,
+          env: (() => {
+            const env = filteredEnvironment(process.env)
+            // zsh 的 PROMPT_SP 会在首屏打印反显 % 的 PROMPT_EOL_MARK（提示上一行没换行）；
+            // 集成终端里这是纯噪音，默认清空（用户自己设置过则尊重用户配置）。
+            if (env.PROMPT_EOL_MARK === undefined) env.PROMPT_EOL_MARK = ''
+            return env
+          })(),
+          rows,
+          cols,
+          terminalType: TERMINAL_TYPE,
+          graceMs: TERMINAL_GRACE_MS,
+          ...(signal === undefined ? {} : { signal }),
+        })
+      } catch (error) {
+        debugLog('terminal-create-failed', { shellPath, message: error instanceof Error ? error.message : String(error) })
+        if (signal?.aborted === true) throw new ApiError('aborted', '终端创建已取消', 499)
+        const message = error instanceof Error ? error.message : String(error)
+        throw new ApiError('terminal-spawn-failed', `无法启动终端（${shellPath}）：${message.slice(0, 2000)}`, 500)
       }
-      throw new ApiError('terminal-spawn-failed', `终端初始化失败：${error instanceof Error ? error.message : String(error)}`, 500)
+      let session
+      try {
+        session = new TerminalSession({
+          id: `term-${randomUUID()}`,
+          root: project.root,
+          title: terminalTitleFor(shellPath),
+          shell: shellPath,
+          handle,
+          cols,
+          rows,
+        })
+      } catch (error) {
+        // 会话对象构造失败时不要让已分配的 PTY 泄漏
+        try {
+          void handle.terminate()
+        } catch {
+          /* ignore */
+        }
+        throw new ApiError('terminal-spawn-failed', `终端初始化失败：${error instanceof Error ? error.message : String(error)}`, 500)
+      }
+      group.set(session.id, session)
+      sessions.add(session)
+      releaseReservation()
+      debugLog('terminal-create', { id: session.id, shell: session.shell, pid: handle?.pid ?? null, rows, cols, root: project.root, total: sessions.size })
+      return { id: session.id, title: session.title }
+    } finally {
+      releaseReservation()
     }
-    group.set(session.id, session)
-    sessions.add(session)
-    debugLog('terminal-create', { id: session.id, shell: session.shell, pid: handle?.pid ?? null, rows, cols, root: project.root, total: sessions.size })
-    return { id: session.id, title: session.title }
   })
 
   router.method('terminal.close', async (body) => {

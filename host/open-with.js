@@ -269,24 +269,36 @@ async function uninstallWinOpener() {
   await rm(WIN_LAUNCHER_DIR, { recursive: true, force: true }).catch(() => undefined)
 }
 
+/**
+ * pending 是逐行协议（LF/CRLF）。只剥离行尾 CR，路径本身原样保留：
+ * macOS 合法文件名可含首尾空格，trim 会把路径改坏指向不存在的文件。
+ * 已知限制：文件名含换行无法用行分隔协议表示；修它需改写出协议并兼容旧 pending 文件。
+ */
+export function parsePendingPaths(text) {
+  return String(text)
+    .split('\n')
+    .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+    .filter((line) => line !== '' && isAbsolute(line))
+}
+
 /** 读取 pending 打开请求；不删除，等客户端处理成功后 open.ack 再删（避免启动竞态丢请求）。 */
-async function readPending() {
-  if (!(await exists(PENDING_FILE))) return { token: '', entries: [] }
-  const info = await stat(PENDING_FILE).catch(() => null)
+export async function readPending(file = PENDING_FILE) {
+  if (!(await exists(file))) return { token: '', entries: [] }
+  const info = await stat(file).catch(() => null)
   if (info === null) return { token: '', entries: [] }
   /* 超过 2 分钟的旧请求直接过期，避免反复打开很久以前误触的文件 */
   if (Date.now() - info.mtimeMs > 120000) {
-    await rm(PENDING_FILE, { force: true }).catch(() => {})
+    await rm(file, { force: true }).catch(() => {})
     return { token: '', entries: [] }
   }
   const token = `${Math.round(info.mtimeMs)}:${info.size}`
   let text = ''
   try {
-    text = await readFile(PENDING_FILE, 'utf8')
+    text = await readFile(file, 'utf8')
   } catch {
     text = ''
   }
-  const paths = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '' && isAbsolute(line))
+  const paths = parsePendingPaths(text)
   const entries = []
   for (const path of paths.slice(0, 20)) {
     /* 打开器拿到的路径可能含 symlink/大小写差异；项目根是 realpath，

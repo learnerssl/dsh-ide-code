@@ -19,6 +19,7 @@ import {
   IDE_LSP_SERVERS,
 } from '../shared/languages.js'
 import { languageOf } from '../host/fs.js'
+import { resolvePath } from '../host/code.js'
 import { externalFormatterStatus, formatDocument } from '../host/format.js'
 import { dropSessions, lspConfigPath, registerLsp } from '../host/lsp.js'
 import { resolveExecutable } from '../host/process-utils.js'
@@ -146,6 +147,126 @@ try {
       formatDocument({ root, path: 'demo.astro', content: '<div />\n' }, env),
       (error) => error?.code === 'unsupported-language',
     )
+  })
+
+  const writeStubIn = (binDir, name, js) => {
+    if (process.platform === 'win32') {
+      writeFileSync(join(binDir, `${name}.js`), js, 'utf8')
+      writeFileSync(join(binDir, `${name}.cmd`), `@echo off\r\nnode "%~dp0${name}.js" %*\r\n`, 'utf8')
+    } else {
+      const file = join(binDir, name)
+      writeFileSync(file, `#!/usr/bin/env node\n${js}\n`, 'utf8')
+      chmodSync(file, 0o755)
+    }
+  }
+  const makeFallbackRoot = (name, ruffJs, blackJs) => {
+    const fallbackRoot = join(root, name)
+    const localBin = join(fallbackRoot, 'node_modules', '.bin')
+    mkdirSync(localBin, { recursive: true })
+    writeStubIn(localBin, 'ruff', ruffJs)
+    writeStubIn(localBin, 'black', blackJs)
+    return fallbackRoot
+  }
+  const readStdin = 'process.stdin.setEncoding("utf8"); let d=""; process.stdin.on("data",c=>d+=c);'
+  await test('外部格式化器 ruff 非零退出后继续尝试 black 并采用其输出', async () => {
+    const fallbackRoot = makeFallbackRoot(
+      'fallback-ok',
+      `${readStdin} process.stdin.on("end",()=>{process.stderr.write("ruff boom\\n");process.exit(1)})`,
+      `${readStdin} process.stdin.on("end",()=>process.stdout.write("BLACK:"+d))`,
+    )
+    const result = await formatDocument({ root: fallbackRoot, path: 'demo.py', content: 'x = 1\n' }, env)
+    assert.equal(result.formatter, 'ruff')
+    assert.equal(result.content, 'BLACK:x = 1\n')
+  })
+  await test('外部格式化器非空输入遇到空 stdout 视为失败并继续回退', async () => {
+    const fallbackRoot = makeFallbackRoot(
+      'fallback-empty-stdout',
+      `${readStdin} process.stdin.on("end",()=>process.exit(0))`,
+      `${readStdin} process.stdin.on("end",()=>process.stdout.write("BLACK:"+d))`,
+    )
+    const result = await formatDocument({ root: fallbackRoot, path: 'demo.py', content: 'x = 1\n' }, env)
+    assert.equal(result.content, 'BLACK:x = 1\n')
+  })
+  await test('外部格式化器所有候选失败时抛最后一个错误；空输入原样返回', async () => {
+    const fallbackRoot = makeFallbackRoot(
+      'fallback-fail',
+      `${readStdin} process.stdin.on("end",()=>{process.stderr.write("ruff exploded\\n");process.exit(1)})`,
+      `${readStdin} process.stdin.on("end",()=>{process.stderr.write("black exploded\\n");process.exit(2)})`,
+    )
+    await assert.rejects(
+      formatDocument({ root: fallbackRoot, path: 'demo.py', content: 'x = 1\n' }, env),
+      (error) => error?.code === 'format-failed' && /black exploded/.test(String(error.message)),
+    )
+    const empty = await formatDocument({ root: fallbackRoot, path: 'demo.py', content: '' }, env)
+    assert.equal(empty.content, '')
+  })
+
+  console.log('prettier config plugins')
+  const pluginRoot = join(root, 'prettier-plugin')
+  mkdirSync(pluginRoot, { recursive: true })
+  const pluginPath = join(pluginRoot, 'custom-printer.mjs')
+  writeFileSync(pluginPath, [
+    'export default {',
+    '  printers: {',
+    '    estree: {',
+    "      print() { return 'CUSTOM_PRINTER_OUTPUT' },",
+    '    },',
+    '  },',
+    '}',
+  ].join('\n'), 'utf8')
+  await test('项目配置的 printer 插件在直接调用 Prettier 与 format.document 时都生效', async () => {
+    const { format: prettierFormat } = await import('prettier')
+    assert.equal(
+      await prettierFormat('const x = 1\n', { parser: 'babel', plugins: [pluginPath] }),
+      'CUSTOM_PRINTER_OUTPUT',
+    )
+    writeFileSync(join(pluginRoot, '.prettierrc'), JSON.stringify({ plugins: [pluginPath] }), 'utf8')
+    const viaArray = await formatDocument({ root: pluginRoot, path: 'demo.js', content: 'const x = 1\n' }, env)
+    assert.equal(viaArray.formatter, 'prettier')
+    assert.equal(viaArray.content, 'CUSTOM_PRINTER_OUTPUT')
+    const php = await formatDocument({ root: pluginRoot, path: 'demo.php', content: '<?php echo 1;' }, env)
+    assert.ok(php.content.includes('<?php') && php.content.includes('echo 1'), '内置 PHP 插件应与项目插件合并保留')
+    const pluginStringRoot = join(root, 'prettier-plugin-string')
+    mkdirSync(pluginStringRoot, { recursive: true })
+    writeFileSync(join(pluginStringRoot, '.prettierrc'), JSON.stringify({ plugins: pluginPath }), 'utf8')
+    const viaString = await formatDocument({ root: pluginStringRoot, path: 'demo.js', content: 'const x = 1\n' }, env)
+    assert.equal(viaString.content, 'CUSTOM_PRINTER_OUTPUT')
+    const pluginObjectRoot = join(root, 'prettier-plugin-object')
+    mkdirSync(pluginObjectRoot, { recursive: true })
+    writeFileSync(join(pluginObjectRoot, '.prettierrc.mjs'), [
+      "import plugin from '../prettier-plugin/custom-printer.mjs'",
+      'export default { plugins: plugin }',
+    ].join('\n'), 'utf8')
+    const viaObject = await formatDocument({ root: pluginObjectRoot, path: 'demo.js', content: 'const x = 1\n' }, env)
+    assert.equal(viaObject.content, 'CUSTOM_PRINTER_OUTPUT')
+  })
+  await test('无项目插件或 plugins 为空数组时保持既有 Prettier 行为与选项', async () => {
+    const bareRoot = join(root, 'prettier-bare')
+    mkdirSync(bareRoot, { recursive: true })
+    const bare = await formatDocument({ root: bareRoot, path: 'demo.js', content: 'const x=1\n' }, env)
+    assert.equal(bare.formatter, 'prettier')
+    assert.equal(bare.content, 'const x = 1;\n')
+    const emptyPluginsRoot = join(root, 'prettier-empty-plugins')
+    mkdirSync(emptyPluginsRoot, { recursive: true })
+    writeFileSync(join(emptyPluginsRoot, '.prettierrc'), JSON.stringify({ semi: false, singleQuote: true, plugins: [] }), 'utf8')
+    const configured = await formatDocument({ root: emptyPluginsRoot, path: 'demo.js', content: 'const x = "a";\n' }, env)
+    assert.equal(configured.formatter, 'prettier')
+    assert.equal(configured.content, "const x = 'a'\n")
+  })
+
+  await test('code.resolvePath 按路径段拒绝 ..，允许文件名包含双点', async () => {
+    const projectRoot = mkdtempSync(join(tmpdir(), 'ide-resolve-test-'))
+    try {
+      mkdirSync(join(projectRoot, 'src'), { recursive: true })
+      writeFileSync(join(projectRoot, 'src', 'foo..bar.js'), '', 'utf8')
+      const resolveEnv = { projects: { ensure: (value) => ({ root: value }) } }
+      assert.equal((await resolvePath({ root: projectRoot, path: 'src/foo..bar.js' }, resolveEnv)).path, 'src/foo..bar.js')
+      assert.equal((await resolvePath({ root: projectRoot, path: 'foo..bar.js' }, resolveEnv)).path, 'src/foo..bar.js')
+      assert.deepEqual(await resolvePath({ root: projectRoot, path: '../secret.js' }, resolveEnv), { path: null, matches: [] })
+      assert.deepEqual(await resolvePath({ root: projectRoot, path: 'a/../../b' }, resolveEnv), { path: null, matches: [] })
+    } finally {
+      rmSync(projectRoot, { recursive: true, force: true })
+    }
   })
 
   await test('用户配置 command + args 能拉起外部 LSP，并返回跳转定义', async () => {

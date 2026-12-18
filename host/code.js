@@ -484,7 +484,7 @@ export async function resolvePath(body, env) {
     hint = relative(root, absolute).split(sep).join('/')
   }
   hint = hint.replace(/^\/+/, '')
-  if (hint === '' || hint.includes('..')) return { path: null, matches: [] }
+  if (hint === '' || hint.split('/').some((segment) => segment === '..')) return { path: null, matches: [] }
   const candidates = await listCandidates(root, null)
   const activePath = String(body.activePath ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
   const activeDir = activePath.includes('/') ? activePath.slice(0, activePath.lastIndexOf('/')) : ''
