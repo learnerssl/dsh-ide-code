@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-157%20%2F%20411%20%2F%209%20%2F%2096-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-157%20%2F%20421%20%2F%2012%20%2F%2096-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -238,7 +238,7 @@ npm install --omit=dev
 # 构建 client.js（浏览器端零件按文件名顺序拼接）
 npm run build:client
 
-# 自测（157 + 411 + 9 + 96）
+# 自测（157 + 421 + 12 + 96）
 npm test
 
 # 修改 host/*.js 后无需重启（请求级热重载）；修改 client 后重新构建并刷新页面
