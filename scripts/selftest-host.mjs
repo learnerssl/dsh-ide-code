@@ -538,6 +538,8 @@ try {
   execFileSync('git', ['init', '-q'], { cwd: projectDir })
   execFileSync('git', ['config', 'user.email', 'selftest@example.com'], { cwd: projectDir })
   execFileSync('git', ['config', 'user.name', 'ide selftest'], { cwd: projectDir })
+  /* 固定换行策略，CRLF 补丁用例在 Windows / macOS 上都按字节原样走 */
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: projectDir })
   const status0 = await call(router, 'git.status', { root })
   check('git repo detected', status0.isGit === true)
   check('untracked change listed', status0.changes.some((change) => change.path === 'src/main.ts'), JSON.stringify(status0.changes))
@@ -591,6 +593,80 @@ try {
   check('staged file in commit', stagedOnlyHead.text === 'export const stagedOnly = 1\n', JSON.stringify(stagedOnlyHead.text))
   const unstagedHead = await call(router, 'git.show', { root, path: 'src/unstaged.ts', rev: 'head' })
   check('unstaged file not in commit', unstagedHead.missing === true)
+
+  /* git.diff 按块暂存 / 取消暂存：只动目标 hunk，陈旧指纹被拒绝 */
+  console.log('git.diff / stageHunk')
+  const hunkPath = 'src/hunk test.ts'
+  const hunkBase = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join('\n') + '\n'
+  await call(router, 'fs.create', { root, path: hunkPath, kind: 'file' })
+  await call(router, 'fs.write', { root, path: hunkPath, content: hunkBase })
+  await call(router, 'git.stage', { root, paths: [hunkPath] })
+  await call(router, 'git.commit', { root, message: 'feat: hunk base' })
+  const hunkLines = hunkBase.split('\n')
+  hunkLines[1] = 'line 2 edited'
+  hunkLines[17] = 'line 18 edited'
+  const hunkEdited = hunkLines.join('\n')
+  await call(router, 'fs.write', { root, path: hunkPath, content: hunkEdited })
+  const diffOne = await call(router, 'git.diff', { root, path: hunkPath })
+  check('git.diff returns two hunks with headers and ids', diffOne.hunks.length === 2 && diffOne.hunks.every((hunk) => hunk.header.startsWith('@@ ') && typeof hunk.id === 'string' && hunk.id.length === 40), JSON.stringify(diffOne.hunks))
+  check('git.diff no-renames keeps patch applicable', diffOne.patch.includes('--- a/src/hunk test.ts') && diffOne.patch.includes('+++ b/src/hunk test.ts'))
+  const firstHunk = diffOne.hunks[0]
+  await call(router, 'git.stageHunk', { root, path: hunkPath, staged: false, index: firstHunk.index, header: firstHunk.header, id: firstHunk.id })
+  const indexAfterFirst = await call(router, 'git.show', { root, path: hunkPath, rev: 'index' })
+  check('stageHunk stages only the selected hunk', indexAfterFirst.text.includes('line 2 edited') && !indexAfterFirst.text.includes('line 18 edited'), JSON.stringify(indexAfterFirst.text.split('\n')))
+  const remaining = await call(router, 'git.diff', { root, path: hunkPath })
+  check('git.diff reports one remaining worktree hunk', remaining.hunks.length === 1 && remaining.hunks[0].id !== firstHunk.id, JSON.stringify(remaining.hunks))
+  let staleCode = ''
+  try {
+    await call(router, 'git.stageHunk', { root, path: hunkPath, staged: false, index: remaining.hunks[0].index, header: remaining.hunks[0].header, id: firstHunk.id })
+  } catch (error) {
+    staleCode = error.code
+  }
+  check('stageHunk rejects a stale hunk fingerprint', staleCode === 'hunk-stale', staleCode)
+  let missingIdCode = ''
+  try {
+    await call(router, 'git.stageHunk', { root, path: hunkPath, staged: false, index: remaining.hunks[0].index, header: remaining.hunks[0].header })
+  } catch (error) {
+    missingIdCode = error.code
+  }
+  check('stageHunk rejects a missing hunk fingerprint', missingIdCode === 'hunk-stale', missingIdCode)
+  await call(router, 'git.stageHunk', { root, path: hunkPath, staged: false, index: remaining.hunks[0].index, header: remaining.hunks[0].header, id: remaining.hunks[0].id })
+  const indexBoth = await call(router, 'git.show', { root, path: hunkPath, rev: 'index' })
+  check('stageHunk stages the remaining hunk', indexBoth.text === hunkEdited)
+  const stagedDiff = await call(router, 'git.diff', { root, path: hunkPath, staged: true })
+  check('staged diff has two hunks for unstaging', stagedDiff.hunks.length === 2, JSON.stringify(stagedDiff.hunks))
+  await call(router, 'git.stageHunk', { root, path: hunkPath, staged: true, index: stagedDiff.hunks[0].index, header: stagedDiff.hunks[0].header, id: stagedDiff.hunks[0].id })
+  const indexAfterUnstageOne = await call(router, 'git.show', { root, path: hunkPath, rev: 'index' })
+  check('unstageHunk restores only the first hunk in index', !indexAfterUnstageOne.text.includes('line 2 edited') && indexAfterUnstageOne.text.includes('line 18 edited'), JSON.stringify(indexAfterUnstageOne.text.split('\n')))
+  const stagedRemaining = await call(router, 'git.diff', { root, path: hunkPath, staged: true })
+  check('staged diff has one remaining hunk', stagedRemaining.hunks.length === 1)
+  await call(router, 'git.stageHunk', { root, path: hunkPath, staged: true, index: stagedRemaining.hunks[0].index, header: stagedRemaining.hunks[0].header, id: stagedRemaining.hunks[0].id })
+  const indexRestored = await call(router, 'git.show', { root, path: hunkPath, rev: 'index' })
+  check('unstageHunk restores HEAD index when all hunks are undone', indexRestored.text === hunkBase)
+  const afterHunkUnstage = await call(router, 'git.status', { root })
+  check('worktree keeps both edits after unstaging hunks', afterHunkUnstage.changes.some((change) => change.path === hunkPath && change.staged !== true), JSON.stringify(afterHunkUnstage.changes.filter((change) => change.path === hunkPath)))
+  await call(router, 'git.discard', { root, paths: [hunkPath] })
+
+  /* CRLF + 非 ASCII：补丁走字节通道，不能因 UTF-8 解码 / 系统换行策略破坏行尾或把别的块带进索引 */
+  const crlfPath = 'src/hunk crlf.txt'
+  const crlfBase = Array.from({ length: 16 }, (_, i) => `第 ${i + 1} 行`).join('\r\n') + '\r\n'
+  const crlfLines = crlfBase.split('\r\n')
+  crlfLines[1] = '第 2 行（已改）'
+  crlfLines[14] = '第 15 行（已改）'
+  const crlfEdited = crlfLines.join('\r\n')
+  await call(router, 'fs.create', { root, path: crlfPath, kind: 'file' })
+  await call(router, 'fs.write', { root, path: crlfPath, content: crlfBase })
+  await call(router, 'git.stage', { root, paths: [crlfPath] })
+  await call(router, 'git.commit', { root, message: 'feat: hunk crlf base' })
+  await call(router, 'fs.write', { root, path: crlfPath, content: crlfEdited })
+  const crlfDiff = await call(router, 'git.diff', { root, path: crlfPath })
+  check('CRLF diff parses two hunks without losing bytes', crlfDiff.hunks.length === 2 && crlfDiff.patch.includes('\r\n'), JSON.stringify(crlfDiff.hunks))
+  await call(router, 'git.stageHunk', { root, path: crlfPath, staged: false, index: crlfDiff.hunks[0].index, header: crlfDiff.hunks[0].header, id: crlfDiff.hunks[0].id })
+  const crlfIndex = execFileSync('git', ['show', `:${crlfPath}`], { cwd: projectDir }).toString('utf8')
+  const crlfExpectedFirst = crlfBase.replace('第 2 行', '第 2 行（已改）')
+  check('CRLF stageHunk stages one hunk and preserves CRLF + UTF-8', crlfIndex === crlfExpectedFirst, JSON.stringify(crlfIndex))
+  execFileSync('git', ['reset', '-q', 'HEAD', '--', crlfPath], { cwd: projectDir })
+  execFileSync('git', ['checkout', '--', crlfPath], { cwd: projectDir })
 
   /* 多仓库：工作区根目录仓库 + 子目录仓库分别检测、分别提交 */
   const nestedRepo = join(projectDir, 'nested-lib')

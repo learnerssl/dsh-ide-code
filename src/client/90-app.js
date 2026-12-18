@@ -225,6 +225,60 @@ function ideNormalizeProjectPath(value) {
   return String(value ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
 }
 
+/* 按工作区保存可恢复的普通文件标签：不存 diff/历史/Graph 等虚拟标签，不存文件内容（未保存内容绝不跨会话）。
+   localStorage key 用工作区根路径原文（Windows 盘符/反斜杠也只是字符串），失效或解析失败一律当无记录。 */
+const IDE_WORKSPACE_SESSION_PREFIX = 'ide-code:tabs:v1:'
+const IDE_SESSION_MAX_TABS = 40
+
+function ideWorkspaceSessionKey(root) {
+  return `${IDE_WORKSPACE_SESSION_PREFIX}${String(root ?? '')}`
+}
+
+function buildWorkspaceSession(tabs, activePath, cursor) {
+  const seen = new Set()
+  const list = []
+  for (const tab of Array.isArray(tabs) ? tabs : []) {
+    if (tab === null || typeof tab !== 'object') continue
+    const kind = tab.kind
+    if (kind !== undefined && kind !== null && kind !== 'file') continue
+    if (typeof tab.path !== 'string' || tab.path === '') continue
+    const path = ideNormalizeProjectPath(tab.path)
+    if (path === '' || path.split('/').some((part) => part === '..') || seen.has(path)) continue
+    seen.add(path)
+    list.push({ path })
+    if (list.length >= IDE_SESSION_MAX_TABS) break
+  }
+  if (list.length === 0) return { version: 1, tabs: [], activePath: null, cursor: null }
+  const wantedActive = ideNormalizeProjectPath(activePath ?? '')
+  const active = seen.has(wantedActive) ? wantedActive : list[list.length - 1].path
+  let savedCursor = null
+  if (cursor !== null && typeof cursor === 'object' && ideNormalizeProjectPath(cursor.path ?? '') === active) {
+    const line = Number(cursor.line)
+    const column = Number(cursor.column)
+    if (Number.isFinite(line) && line >= 1 && Number.isFinite(column) && column >= 1) {
+      savedCursor = { path: active, line: Math.trunc(line), column: Math.trunc(column) }
+    }
+  }
+  return { version: 1, tabs: list, activePath: active, cursor: savedCursor }
+}
+
+function parseWorkspaceSession(raw) {
+  let value = raw
+  if (typeof raw === 'string') {
+    try { value = JSON.parse(raw) } catch { return null }
+  }
+  if (value === null || typeof value !== 'object' || value.version !== 1 || !Array.isArray(value.tabs)) return null
+  const pseudoTabs = value.tabs.map((entry) => ({ path: entry !== null && typeof entry === 'object' ? entry.path : '', kind: 'file' }))
+  const normalized = buildWorkspaceSession(pseudoTabs, value.activePath, value.cursor)
+  return normalized.tabs.length === 0 ? null : normalized
+}
+
+G.workspaceSession = Object.freeze({
+  key: ideWorkspaceSessionKey,
+  build: buildWorkspaceSession,
+  parse: parseWorkspaceSession,
+})
+
 G.IdeApp = function IdeApp(props) {
   const t = G.useT()
   const theme = G.useTheme()
@@ -301,6 +355,10 @@ G.IdeApp = function IdeApp(props) {
   const activePathRef = useRef(activePath)
   activePathRef.current = activePath
   const pendingOpenAtRef = useRef(null)
+  const restoringRootRef = useRef(null)
+  const restoreTaskRef = useRef(null)
+  const sessionGenerationRef = useRef(0)
+  const sessionSaveTimerRef = useRef(null)
   /* 选区（给右侧 AI 用）单独更新；光标位置/行数走 G.cursorStore，避免每次按键重渲染整个 IDE。 */
   const [selection, setSelection] = useState(null)
   /* 编辑器内容缓冲：Monaco 每次按键只写这里，300ms 停顿后才同步进 tabs（保存/自动保存直接读缓冲）。 */
@@ -411,9 +469,22 @@ G.IdeApp = function IdeApp(props) {
         }
       }
     }
-    G.projectRoot = typeof value?.root === 'string' ? value.root : null
+    const previousRoot = G.projectRoot
+    if (sessionSaveTimerRef.current !== null) {
+      window.clearTimeout(sessionSaveTimerRef.current)
+      sessionSaveTimerRef.current = null
+    }
+    if (typeof previousRoot === 'string' && previousRoot !== '') {
+      writeJson(ideWorkspaceSessionKey(previousRoot), buildWorkspaceSession(tabsRef.current, activePathRef.current, G.cursorStore?.get?.() ?? null))
+    }
+    const nextRoot = typeof value?.root === 'string' && value.root !== '' ? value.root : null
+    /* 新工作区的标签与光标等 project 切换提交后再从本机存储恢复；恢复期间暂停自动写回，避免空标签覆盖旧记录 */
+    sessionGenerationRef.current += 1
+    restoringRootRef.current = nextRoot
+    restoreTaskRef.current = null
+    G.projectRoot = nextRoot
     setProject(value)
-    writeJson(IDE_LS.project, value?.root ?? null)
+    writeJson(IDE_LS.project, nextRoot)
     try {
       if ((window.__ideProjectApplyLogs ?? 20) > 0) {
         window.__ideProjectApplyLogs = (window.__ideProjectApplyLogs ?? 20) - 1
@@ -710,7 +781,7 @@ G.IdeApp = function IdeApp(props) {
       setActivePath(ideNormalizeProjectPath(doc.path ?? path))
       return true
     } catch (error) {
-      setBanner(G.errorText(error))
+      if (options?.silent !== true) setBanner(G.errorText(error))
       return false
     }
   }, [project, tabs])
@@ -741,6 +812,77 @@ G.IdeApp = function IdeApp(props) {
     /* 文件未打开：交给 activePath effect，在 tab 真正切过去之后再 reveal（避免固定 120ms 的竞态） */
     pendingOpenAtRef.current = target
   }, [openFile])
+
+  /* 恢复某工作区的普通标签与当前标签光标：只打开仍在磁盘上的文件；缺失/目录静默跳过 */
+  const restoreWorkspaceSession = useCallback(async (root, session, generation) => {
+    const stillCurrent = () => G.projectRoot === root && sessionGenerationRef.current === generation
+    const saved = parseWorkspaceSession(session)
+    if (saved === null) return
+    const available = []
+    for (const entry of saved.tabs) {
+      if (!stillCurrent()) return
+      try {
+        const info = await G.api('fs.stat', { root, path: entry.path })
+        if (info?.kind === 'file') available.push(entry.path)
+      } catch {
+        /* 文件已删除/无权限：不恢复这一项，也不弹横幅打扰 */
+      }
+    }
+    let lastOpened = null
+    for (const path of available) {
+      if (!stillCurrent()) return
+      try {
+        const ok = await openFile(path, { silent: true })
+        if (ok !== false) lastOpened = path
+      } catch {
+        /* 单个文件读取失败不阻断其余标签 */
+      }
+    }
+    if (lastOpened === null || !stillCurrent()) return
+    const target = available.includes(saved.activePath) ? saved.activePath : lastOpened
+    setActivePath(target)
+    const cursor = saved.cursor !== null && saved.cursor.path === target ? saved.cursor : null
+    const position = { path: target, line: cursor?.line ?? 1, column: cursor?.column ?? 1, focus: false }
+    /* 等标签切换后的 Monaco model 挂上，再由编辑器 effect 落光标（编辑器没就绪时会进 pendingReveal）；恢复不抢焦点 */
+    window.setTimeout(() => {
+      if (!stillCurrent()) return
+      try { G.bus.emit('editor:reveal', position) } catch { /* ignore */ }
+    }, 100)
+  }, [openFile])
+
+  /* project 提交后再恢复，保证 openFile 用的是新工作区 */
+  useEffect(() => {
+    const root = project?.root
+    if (typeof root !== 'string' || root === '') return undefined
+    if (restoringRootRef.current !== root) return undefined
+    const running = restoreTaskRef.current
+    if (running !== null && running !== undefined && running.root === root) return undefined
+    const generation = sessionGenerationRef.current
+    const task = { root, generation }
+    restoreTaskRef.current = task
+    const session = readJson(ideWorkspaceSessionKey(root))
+    void (async () => {
+      try {
+        if (session !== null) await restoreWorkspaceSession(root, session, generation)
+      } finally {
+        if (restoreTaskRef.current === task) restoreTaskRef.current = null
+        if (G.projectRoot === root && restoringRootRef.current === root && sessionGenerationRef.current === generation) {
+          restoringRootRef.current = null
+          const activeTabPath = activePathRef.current
+          writeJson(ideWorkspaceSessionKey(root), buildWorkspaceSession(tabsRef.current, activeTabPath, G.cursorStore?.get?.() ?? null))
+        }
+      }
+    })()
+    return undefined
+  }, [project?.root, restoreWorkspaceSession])
+
+  /* 标签/当前标签变化即保存结构；光标移动不触发 React 渲染，由 handleEditorCursor 的防抖定时器保存 */
+  useEffect(() => {
+    const root = project?.root
+    if (typeof root !== 'string' || root === '' || G.projectRoot !== root) return
+    if (restoringRootRef.current === root) return
+    writeJson(ideWorkspaceSessionKey(root), buildWorkspaceSession(tabs, activePath, G.cursorStore?.get?.() ?? null))
+  }, [tabs, activePath, project?.root])
 
   /* 系统文件「打开方式」：暴露入口给 99-main 的 pending 轮询（打开指定绝对路径文件）。 */
   const projectRef = useRef(project)
@@ -1609,7 +1751,7 @@ G.IdeApp = function IdeApp(props) {
   }, [trashUndo, undoDelete])
 
   /* ── Git diff / 两文件对比（Monaco DiffEditor） ────────────────────── */
-  const openDiffForChange = useCallback(async (change) => {
+  const openDiffForChange = useCallback(async (change, options) => {
     if (project === null || change === null || typeof change !== 'object' || typeof change.path !== 'string') return
     /* 嵌套仓库：diff 的路径是仓库内相对路径，编辑器/文件读写的 path 需要补上仓库相对工作区的前缀 */
     const repoRoot = typeof change.repo === 'string' && change.repo !== '' ? change.repo : null
@@ -1659,6 +1801,22 @@ G.IdeApp = function IdeApp(props) {
           return
         }
       }
+      /* hunk 元数据由 git 自己的 diff 切块给出，与 stageHunk 的索引/指纹一致；取不到只影响按钮，不影响查看 diff */
+      let hunks = []
+      let diffMetaOk = false
+      try {
+        const meta = await G.api('git.diff', { ...gitBody, path: change.path, staged: change.staged === true })
+        hunks = Array.isArray(meta?.hunks) ? meta.hunks : []
+        diffMetaOk = true
+      } catch {
+        hunks = []
+      }
+      if (options?.closeIfUnchanged === true && diffMetaOk && hunks.length === 0) {
+        editorBuffersRef.current.delete(wsPath)
+        setTabs((current) => current.filter((item) => item.path !== wsPath))
+        setActivePath((current) => (current === wsPath ? null : current))
+        return
+      }
       const tab = {
         path: wsPath,
         title: `${G.basename(change.path)}（${change.staged === true ? '暂存区' : '工作树'}）`,
@@ -1669,7 +1827,15 @@ G.IdeApp = function IdeApp(props) {
         dirty: false,
         language: file?.language ?? 'plaintext',
         size: file?.size,
-        diff: { left, staged: change.staged === true, editable: change.staged !== true, gitRepo: repoRoot },
+        diff: {
+          left,
+          staged: change.staged === true,
+          editable: change.staged !== true,
+          gitRepo: repoRoot,
+          gitRepoRel: repoRel,
+          gitPath: change.path,
+          hunks,
+        },
         diffKey: Date.now(),
       }
       setTabs((current) => {
@@ -1685,6 +1851,42 @@ G.IdeApp = function IdeApp(props) {
       setBanner(G.errorText(error))
     }
   }, [project, tabs])
+
+  /* 按块暂存 / 取消暂存：成功后重读 diff（最后一块处理完就关闭该 diff 标签），并刷新 Git 面板 */
+  const stageDiffHunk = useCallback(async (path, hunk) => {
+    if (project === null || hunk === null || typeof hunk !== 'object') return
+    const tab = (tabsRef.current ?? []).find((item) => item.path === path)
+    const diff = tab?.diff
+    if (diff === null || diff === undefined || typeof diff.gitPath !== 'string' || typeof diff.gitRepoRel !== 'string') return
+    const repoRoot = typeof diff.gitRepo === 'string' && diff.gitRepo !== '' ? diff.gitRepo : undefined
+    const change = { path: diff.gitPath, staged: diff.staged === true, repo: repoRoot, repoRel: diff.gitRepoRel }
+    const gitBody = repoRoot !== undefined ? { root: project.root, repo: repoRoot } : { root: project.root }
+    /* 工作树一侧可能还有刚输入、未到自动保存时点的内容：先落盘再用 git 自己的 diff 校验 hunk，避免刷新时丢字 */
+    if (diff.editable === true && editorBuffersRef.current.has(path)) {
+      try { await saveFileRef.current?.(path) } catch { /* 保存失败由后续指纹校验兜底 */ }
+    }
+    let message = ''
+    try {
+      await G.api('git.stageHunk', {
+        ...gitBody,
+        path: diff.gitPath,
+        staged: diff.staged === true,
+        index: hunk.index,
+        header: hunk.header,
+        id: hunk.id,
+      })
+    } catch (error) {
+      message = G.errorText(error)
+    }
+    setGitRefreshToken((token) => token + 1)
+    void refreshGit()
+    try {
+      await openDiffForChange(change, { closeIfUnchanged: true })
+    } catch {
+      /* openDiffForChange 自己会显示读取失败 */
+    }
+    if (message !== '') setBanner(message)
+  }, [project, openDiffForChange, refreshGit])
 
   const compareFiles = useCallback(async (leftPath, rightPath) => {
     if (project === null || leftPath === rightPath) return
@@ -3019,10 +3221,41 @@ G.IdeApp = function IdeApp(props) {
         )
       : null
 
+  const scheduleSessionSave = useCallback(() => {
+    if (sessionSaveTimerRef.current !== null) window.clearTimeout(sessionSaveTimerRef.current)
+    sessionSaveTimerRef.current = window.setTimeout(() => {
+      sessionSaveTimerRef.current = null
+      const root = G.projectRoot
+      if (typeof root !== 'string' || root === '') return
+      if (restoringRootRef.current === root) return
+      writeJson(ideWorkspaceSessionKey(root), buildWorkspaceSession(tabsRef.current, activePathRef.current, G.cursorStore?.get?.() ?? null))
+    }, 400)
+  }, [])
+  const flushWorkspaceSession = useCallback(() => {
+    if (sessionSaveTimerRef.current !== null) {
+      window.clearTimeout(sessionSaveTimerRef.current)
+      sessionSaveTimerRef.current = null
+    }
+    const root = G.projectRoot
+    if (typeof root !== 'string' || root === '') return
+    if (restoringRootRef.current === root) return
+    writeJson(ideWorkspaceSessionKey(root), buildWorkspaceSession(tabsRef.current, activePathRef.current, G.cursorStore?.get?.() ?? null))
+  }, [])
+  useEffect(() => {
+    window.addEventListener('pagehide', flushWorkspaceSession)
+    window.addEventListener('beforeunload', flushWorkspaceSession)
+    return () => {
+      window.removeEventListener('pagehide', flushWorkspaceSession)
+      window.removeEventListener('beforeunload', flushWorkspaceSession)
+      flushWorkspaceSession()
+    }
+  }, [flushWorkspaceSession])
+
   const handleEditorCursor = useCallback((value) => {
     if (value === null || value === undefined) return
     /* 状态栏订阅 cursorStore，不再触发 App 根组件渲染 */
     G.cursorStore.set(value)
+    scheduleSessionSave()
     const selectedText = typeof value.selectedText === 'string' ? value.selectedText : ''
     if (selectedText === '') {
       if (selectionTimerRef.current !== null) { window.clearTimeout(selectionTimerRef.current); selectionTimerRef.current = null }
@@ -3042,7 +3275,7 @@ G.IdeApp = function IdeApp(props) {
         return latest
       })
     }, 180)
-  }, [])
+  }, [scheduleSessionSave])
   const handleEditorSave = useCallback((path) => { void saveFileWithPipeline(path) }, [saveFileWithPipeline])
   const handleSelectTab = useCallback((path) => {
     flushBuffersRef.current?.()
@@ -3242,6 +3475,7 @@ G.IdeApp = function IdeApp(props) {
                       onCloseTab: closeTabWithConfirm,
                       onChange: changeFile,
                       onSave: handleEditorSave,
+                      onDiffStageHunk: stageDiffHunk,
                       backdropMode: backdropActive,
                       onCursor: handleEditorCursor,
                     }),

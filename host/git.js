@@ -2,7 +2,8 @@
  * Git 能力：状态、暂存/取消暂存、提交、差异、日志。
  * 用系统 git 命令（node:child_process），不需要 node 依赖。
  */
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import { readdir, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -28,6 +29,89 @@ async function git(root, args, timeout = 30_000) {
     const message = raw.replace(/^Command failed:[^\n]*\n?/u, '').trim() || raw
     throw new ApiError('git-failed', message.slice(0, 4000), 400)
   }
+}
+
+/** 带 stdin 的 git 调用：保持 Buffer 字节不变（GBK/CRLF 文本的补丁不能被 UTF-8 解码破坏），跨平台不经 shell。 */
+function gitSpawn(root, args, input, timeout = 30_000) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn('git', ['-C', root, ...args], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    const out = []
+    const err = []
+    let settled = false
+    const finish = (error, value) => {
+      if (settled) return
+      settled = true
+      if (error) rejectPromise(error)
+      else resolvePromise(value)
+    }
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* ignore */ }
+      finish(new ApiError('git-failed', 'git 操作超时，请重试', 400))
+    }, timeout)
+    child.stdout.on('data', (chunk) => out.push(chunk))
+    child.stderr.on('data', (chunk) => err.push(chunk))
+    child.stdin.on('error', () => { /* git 提前退出时忽略 EPIPE，错误以 close 的 stderr 为准 */ })
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      finish(new ApiError('git-failed', String(error?.message ?? error).slice(0, 4000), 400))
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) {
+        finish(null, Buffer.concat(out))
+        return
+      }
+      const stderr = Buffer.concat(err).toString('utf8').trim()
+      const stdout = Buffer.concat(out).toString('utf8').trim()
+      const raw = stderr !== '' ? stderr : stdout !== '' ? stdout : `git exited with code ${code}`
+      finish(new ApiError('git-failed', raw.replace(/^Command failed:[^\n]*\n?/u, '').trim().slice(0, 4000), 400))
+    })
+    child.stdin.end(input)
+  })
+}
+
+/**
+ * 把单文件 git diff 切成前导区 + 各 hunk。按字节切片，应用时原样回放；
+ * id 是 hunk 原文的 sha1，用来发现按钮显示后文件又被改动的情况。
+ */
+export function parseGitPatchHunks(patch) {
+  const buffer = Buffer.isBuffer(patch) ? patch : Buffer.from(String(patch ?? ''), 'utf8')
+  const lines = []
+  let start = 0
+  while (start < buffer.length) {
+    const newline = buffer.indexOf(0x0a, start)
+    const end = newline === -1 ? buffer.length : newline + 1
+    lines.push({ start, end })
+    if (newline === -1) break
+    start = end
+  }
+  const hunkStarts = []
+  for (const line of lines) {
+    const raw = buffer.subarray(line.start, line.end).toString('latin1')
+    if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(raw)) hunkStarts.push(line.start)
+  }
+  const preambleEnd = hunkStarts.length > 0 ? hunkStarts[0] : buffer.length
+  const hunks = hunkStarts.map((hunkStart, index) => {
+    const hunkEnd = index + 1 < hunkStarts.length ? hunkStarts[index + 1] : buffer.length
+    const patchBytes = buffer.subarray(hunkStart, hunkEnd)
+    const headerText = patchBytes.toString('latin1').split('\n')[0].replace(/\r$/, '')
+    const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(headerText)
+    const numberOrOne = (value) => (value === undefined || value === '' ? 1 : Number(value))
+    return {
+      index,
+      header: headerText,
+      oldStart: Number(match?.[1] ?? 0),
+      oldLines: numberOrOne(match?.[2]),
+      newStart: Number(match?.[3] ?? 0),
+      newLines: numberOrOne(match?.[4]),
+      id: createHash('sha1').update(patchBytes).digest('hex'),
+      patch: patchBytes,
+    }
+  })
+  return { preamble: buffer.subarray(0, preambleEnd), hunks }
 }
 
 async function projectOf(env, body) {
@@ -411,13 +495,44 @@ export function register(router, env) {
     return { ok: true, removed }
   })
 
+  const diffArgs = (staged) => {
+    const args = ['diff', '--no-color', '--unified=3', '--no-ext-diff', '--no-textconv', '--no-renames']
+    if (staged) args.push('--cached')
+    return args
+  }
+
   router.method('git.diff', async (body) => {
     const { root } = await repoContext(env, body)
-    const args = ['diff', '--no-color', '--unified=3']
-    if (body.staged === true) args.push('--cached')
+    const args = diffArgs(body.staged === true)
     if (typeof body.path === 'string' && body.path !== '') args.push('--', body.path)
-    const patch = await git(root, args)
-    return { patch }
+    const bytes = await gitSpawn(root, args, Buffer.alloc(0))
+    const parsed = parseGitPatchHunks(bytes)
+    return {
+      patch: bytes.toString('utf8'),
+      hunks: parsed.hunks.map(({ index, header, oldStart, oldLines, newStart, newLines, id }) => ({ index, header, oldStart, oldLines, newStart, newLines, id })),
+    }
+  })
+
+  /** 按 hunk 暂存（staged=false，索引←工作树）或取消暂存（staged=true，索引←HEAD 方向反向应用）。 */
+  router.method('git.stageHunk', async (body) => {
+    const { root } = await repoContext(env, body)
+    const path = typeof body.path === 'string' ? body.path : ''
+    if (path === '' || path.includes('\0') || path.startsWith('/') || /^[A-Za-z]:/.test(path) || path.includes('\\') || path.split('/').some((part) => part === '..')) throw badRequest('path is invalid')
+    const index = body.index
+    if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
+    const staged = body.staged === true
+    const args = [...diffArgs(staged), '--', path]
+    const bytes = await gitSpawn(root, args, Buffer.alloc(0))
+    const parsed = parseGitPatchHunks(bytes)
+    const hunk = parsed.hunks[index]
+    /* 两个指纹字段都必须由调用方带回；缺一个也按陈旧处理，避免旧客户端绕过校验 */
+    if (hunk === undefined || typeof body.header !== 'string' || typeof body.id !== 'string' || body.header !== hunk.header || body.id !== hunk.id) {
+      throw new ApiError('hunk-stale', '改动已变化，请刷新 diff 后重试', 409)
+    }
+    if (hunk.patch.length === 0) throw badRequest('hunk is invalid')
+    const patch = Buffer.concat([parsed.preamble, hunk.patch])
+    await gitSpawn(root, ['apply', '--cached', ...(staged ? ['--reverse'] : []), '--whitespace=nowarn', '-'], patch)
+    return { ok: true, staged, path, index, remaining: parsed.hunks.length - 1 }
   })
 
   /** 某次提交的详情：提交信息 + 改动文件列表（name-status）。 */

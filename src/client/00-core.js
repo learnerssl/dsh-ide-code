@@ -359,6 +359,8 @@ const DICT_ZH = {
   'diff.next': '下一处差异',
   'diff.revertFile': '还原文件',
   'diff.stageFile': '暂存文件',
+  'diff.stageHunk': '暂存此块',
+  'diff.unstageHunk': '取消暂存此块',
   'git.discardAll': '撤销所有改动（含未跟踪新文件）',
   'git.discardConfirm': '再点一次确认：未跟踪的新文件也会被删除',
   'git.discardAllConfirm': '撤销所有改动？\n未跟踪的新文件会移入临时回收站，不想要可以再到系统临时目录的 ide-code-trash 里手动清理。',
@@ -759,6 +761,8 @@ const DICT_EN = {
   'diff.next': 'Next change',
   'diff.revertFile': 'Revert file',
   'diff.stageFile': 'Stage file',
+  'diff.stageHunk': 'Stage this hunk',
+  'diff.unstageHunk': 'Unstage this hunk',
   'git.discardAll': 'Discard all changes (including untracked files)',
   'git.discardConfirm': 'Click again to confirm: untracked files will be deleted',
   'git.discardAllConfirm': 'Discard all changes?\nUntracked new files will be moved to the temporary recycle folder (ide-code-trash under the system temp directory) instead of being deleted outright.',
@@ -2524,6 +2528,9 @@ html[data-ide] .liang-skin-backdrop{display:none!important}
   object-fit:cover;object-position:58% 40%;
   -webkit-mask-image:linear-gradient(90deg, transparent 0%, rgba(0,0,0,.28) 10%, rgba(0,0,0,.8) 28%, #000 42%, #000 100%);
   mask-image:linear-gradient(90deg, transparent 0%, rgba(0,0,0,.28) 10%, rgba(0,0,0,.8) 28%, #000 42%, #000 100%)}
+.ide-hunk-action{display:inline-flex;align-items:center;padding:1px 0 3px;}
+.ide-hunk-btn{appearance:none;border:0.5px solid color-mix(in srgb, var(--ide-accent) 55%, var(--ide-border));background:var(--ide-solid-layer,var(--ide-bg));color:var(--ide-accent);cursor:pointer;font:inherit;font-size:11px;line-height:18px;padding:1px 8px;border-radius:5px;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+.ide-hunk-btn:hover{background:color-mix(in srgb, var(--ide-accent) 16%, transparent)}
 .ide-diff-toolbar{position:absolute;top:0;left:0;right:0;height:30px;z-index:6;display:flex;align-items:center;gap:4px;
   padding:0 8px;border-bottom:0.5px solid var(--ide-border);background:var(--ide-solid-layer, var(--ide-bg))}
 .ide-sync{appearance:none;border:0;background:transparent;color:var(--ide-accent);cursor:pointer;font:inherit;font-size:11.5px;

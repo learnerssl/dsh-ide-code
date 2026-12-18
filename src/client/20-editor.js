@@ -2053,7 +2053,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       try {
         editor.setPosition({ lineNumber: pending.line, column: pending.column })
         editor.revealLineInCenter(pending.line)
-        editor.focus()
+        if (pending.focus !== false) editor.focus()
       } catch {
         /* ignore */
       }
@@ -3447,7 +3447,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             try {
               editor.setPosition({ lineNumber: pending.line, column: pending.column })
               editor.revealLineInCenter(pending.line)
-              editor.focus()
+              if (pending.focus !== false) editor.focus()
             } catch {
               /* ignore */
             }
@@ -3496,19 +3496,21 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         const line = Number.isFinite(rawLine) ? Math.max(1, Math.trunc(rawLine)) : 1
         const column = Number.isFinite(rawColumn) ? Math.max(1, Math.trunc(rawColumn)) : 1
         const path = typeof detail?.path === 'string' && detail.path !== '' ? detail.path : null
+        const focus = detail?.focus !== false
         if (editor === null || editor === undefined) {
           /* 编辑器还没挂载（首次打开文件）：先记下位置，挂载/切模型后的 effect 会补上 */
-          if (path !== null) pendingRevealRef.current = { path, line, column }
+          if (path !== null) pendingRevealRef.current = { path, line, column, focus }
           return
         }
         if (path !== null && modelPathRef.current !== path) {
-          pendingRevealRef.current = { path, line, column }
+          pendingRevealRef.current = { path, line, column, focus }
           return
         }
         try {
           editor.setPosition({ lineNumber: line, column })
           editor.revealLineInCenter(line)
-          editor.focus()
+          /* 工作区恢复光标时不抢焦点，避免启动后把用户后续输入吸进编辑器 */
+          if (focus) editor.focus()
         } catch (error) {
           /* ignore */
         }
@@ -3530,6 +3532,13 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         for (const model of diffModelsRef.current) {
           try {
             model.dispose()
+          } catch {
+            /* ignore */
+          }
+        }
+        for (const anchor of diffAnchorsRef.current) {
+          try {
+            anchor.editor.removeContentWidget(anchor.widget)
           } catch {
             /* ignore */
           }
@@ -3603,6 +3612,50 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       diffEditorRef.current = instance
       diffModelsRef.current = [originalModel, modifiedModel]
       diffSignatureRef.current = signature
+      /* 按 git 自己切好的 hunk 放「暂存此块」按钮：不用 Monaco 的 getLineChanges，
+         两者合并相邻改动的粒度可能不同，按 Monaco 索引暂存会错行。 */
+      const hunkWidgets = []
+      const hunks = tab.diff.compare === true ? [] : (Array.isArray(tab.diff.hunks) ? tab.diff.hunks : [])
+      const preferAbove = monaco.editor.ContentWidgetPositionPreference !== undefined && monaco.editor.ContentWidgetPositionPreference !== null
+        ? [monaco.editor.ContentWidgetPositionPreference.ABOVE]
+        : []
+      if (hunks.length > 0 && preferAbove.length > 0 && typeof propsRef.current.onDiffStageHunk === 'function') {
+        const modifiedEditor = instance.getModifiedEditor()
+        const stagedView = tab.diff.staged === true
+        for (const hunk of hunks) {
+          if (hunk === null || typeof hunk !== 'object' || !Number.isInteger(hunk.index)) continue
+          const row = Math.min(Math.max(1, Number(hunk.newStart) || 1), Math.max(1, modifiedModel.getLineCount()))
+          const dom = document.createElement('div')
+          dom.className = 'ide-hunk-action'
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.className = 'ide-hunk-btn'
+          button.textContent = G.t(stagedView ? 'diff.unstageHunk' : 'diff.stageHunk')
+          button.setAttribute('data-hunk-index', String(hunk.index))
+          button.addEventListener('click', (event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            try {
+              propsRef.current.onDiffStageHunk?.(tab.path, { index: hunk.index, header: hunk.header, id: hunk.id })
+            } catch {
+              /* ignore */
+            }
+          })
+          dom.appendChild(button)
+          const widget = {
+            getId: () => `ide-hunk-${stagedView ? 'staged' : 'work'}-${hunk.index}-${hunk.id}`,
+            getDomNode: () => dom,
+            getPosition: () => ({ position: { lineNumber: row, column: 1 }, preference: preferAbove }),
+          }
+          try {
+            modifiedEditor.addContentWidget(widget)
+            hunkWidgets.push({ editor: modifiedEditor, widget })
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      diffAnchorsRef.current = hunkWidgets
       // 自动把视图滚到第一处差异，避免「看起来没对比出来」
       const revealFirstDiff = () => {
         try {

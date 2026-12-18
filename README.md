@@ -71,6 +71,7 @@ cd dsh-ide-code && npm install --omit=dev
 - Monaco 编辑器（离线随包分发，无需联网下载）；Monaco 自带 81 种语言全部映射（ABAP、Apex、Clojure、Elixir、F#、GraphQL、HCL/Terraform、Julia、Objective-C、Pascal、Perl、Protobuf、R、RST、Scheme、Solidity、SystemVerilog/Verilog、Tcl、TypeSpec、VB、WGSL、Bicep、Batch、CoffeeScript、Cypher、DAX、Logstash/ECL、MIPS、Power Query、Q#、Redis、SPARQL、Structured Text、Modula-3、ATS、Pony 系列等）；
 - **HTML 模板语法高亮**：EJS / Eta、ERB、Nunjucks / Jinja2（`.njk/.nunjucks/.jinja/.jinja2/.j2`）、Blade（`.blade.php`）、Haml、Slim，以及 Monaco 内置的 Handlebars / Mustache / Pug / Twig / Liquid / Razor / FreeMarker；扩展名自动识别；
 - 多标签、按扩展名语法高亮、面包屑、状态栏（分支 / 行列 / 保存状态）；
+- **标签与光标恢复**：重启 DSH 或切回某个工作区时，自动恢复该工作区上次打开的普通文件标签、当前标签和光标行列。只恢复磁盘上仍存在的文件，不恢复已关闭的 diff/提交视图，也不保留未保存内容（切工作区前仍会先尽力保存已修改文件）；
 - **编辑器显示设置（状态栏 `Aa NN`）**：字号（10–24）、自动换行、Tab 宽度（自动 / 2 / 4 / 8）在状态栏点开就能改，偏好存本机 localStorage、不写项目文件；保存后立即套到已打开的编辑器与 Git diff 视图，Tab 宽度同时写回 Monaco model（当前文件马上按新缩进重排，不用关标签）。选「自动」时保持原来的行为：按语言默认缩进 + 文件内容探测；
 - **JS/TS 实时诊断**：JS 用项目自己的 **ESLint**（自动读取 `.eslintrc.*` / `eslint.config.js` / package.json 的 eslintConfig，`globals` 里声明的全局变量不会误报；没有配置时用内置默认规则 `no-undef`）；TS 用 Host TypeScript 编译器兜底；Monaco 的自动缩进/括号引号自动闭合保持开启；
 - **PHP 语法诊断**：`.php` / `.phtml` / `.ctp` 编辑停手 650ms 后在 Host 侧跑 `php -l`，语法错误按行标红并计入状态栏问题数。本机通常没有 PHP，实际走 Docker（默认镜像 `php:8.1-cli`，可用环境变量 `IDE_PHP_IMAGE` 换版本）；Docker 不可用时静默降级为「无 PHP 诊断」，不弹错也不误报；
@@ -103,7 +104,7 @@ cd dsh-ide-code && npm install --omit=dev
 - **复制代码选区 / 拖动文件到输入框 = @代码引用**（原 dsh-drag-ref 能力已并入本插件，不再需要独立插件）：复制跨行选区（首尾半行也算）或完整单行时生成 `@文件 Lx-Ly` 代码引用，粘贴进输入框变成引用 chip；不足一行的选区按普通文本复制；成功复制/插入不再弹提示；
 - **粘贴文件到聊天框 = @引用**：在 Finder 复制文件后在右侧对话输入框 ⌘V，会自动匹配项目内同名同内容文件并插入 `@相对路径` 引用（图片仍按 DSH 默认附件处理）；
 - 支持 Ctrl/Cmd 多选、软删除与 `⌘Z` 撤销；
-- **Git diff**：Monaco diff 视图，红绿强对比、自动定位第一处改动，工作区一侧可编辑并自动保存；
+- **Git diff**：Monaco diff 视图，红绿强对比、自动定位第一处改动，工作区一侧可编辑并自动保存；已跟踪文本文件的每个改动块上方有「暂存此块 / 取消暂存此块」按钮，只应用当前块；改动在按钮显示后发生变化时会拒绝并刷新，避免错暂存别的行；
 - **两文件对比**：任选两个文件，左右都可编辑（本地草稿，保存时写回）。
 - **快速修复（代码操作）**：`⌘.` / 灯泡 / 右键「快速修复」列出与光标相关的修复——**删除未使用的 `use`**、**自动补全缺失的 `use`**（反查全项目的类名索引，支持多级命名空间）、**给 `new X()->m()` 补括号**（PHP 8.4 以下必需）。intelephense 的 code action 是付费项，这三类由插件自己分析（`host/assist.js`）；
 - **代码折叠**：按 `{}` `[]` `()` 以及模板里的成对标签、`<?php … ?>` 段生成折叠区间（`registerFoldingRangeProvider`），与 Monaco 内置的缩进折叠并存；intelephense 的 folding 同样是付费项。
@@ -142,7 +143,7 @@ cd dsh-ide-code && npm install --omit=dev
   - **同步**：ahead/behind、进入面板/手动刷新时先 fetch，点击 ↑/↓ 直接推送/拉取；
   - **Git Graph**：泳道图、提交文件列表、某次提交的文件 diff；
   - **冲突解决**：冲突文件显示 `C` 徽标，点行尾按钮选「用我的 / 用对方的 / 两边都要」，合并后自动暂存；读改写带 `expectedRevision`，期间被 AI 改动会报冲突而不是覆盖；
-  - **改动处理**：未跟踪文件显示 `U`；还原未跟踪的新文件 = 删除（二次确认）；「撤销所有改动」会连同未跟踪新文件一起删除（保留 `.gitignore` 忽略的文件）；逐文件暂存/取消暂存/还原、撤销上次提交、丢弃全部；
+  - **改动处理**：未跟踪文件显示 `U`；还原未跟踪的新文件 = 删除（二次确认）；「撤销所有改动」会连同未跟踪新文件一起删除（保留 `.gitignore` 忽略的文件）；逐文件暂存/取消暂存/还原，以及 diff 视图内按改动块暂存/取消暂存；撤销上次提交、丢弃全部；
 
 - **SSH**：解析 `~/.ssh/config`，点一下就在终端里 `ssh <alias>`；
 - **终端**：真实 PTY + xterm，多标签、新建/关闭、自动 resize、明暗主题，SSH 与任意命令都行。

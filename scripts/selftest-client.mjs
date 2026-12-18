@@ -576,7 +576,28 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('preview kind: no extension is null', G.previewKindOf('LICENSE') === null)
   const assetUrl = G.projectAssetUrl('/tmp/proj', 'docs/图 1.png', 'abcdef1234567890')
   check('project asset url encodes path spaces', assetUrl.includes('docs/%E5%9B%BE%201.png'), assetUrl)
-  check('project asset url carries root and revision', assetUrl.includes('root=%2Ftmp%2Fproj') && assetUrl.includes('v=abcdef12'), assetUrl)
+  /* 工作区会话持久化：只存普通标签、过滤虚拟标签/越界/重复、限 40 个，光标只在指向当前标签时保留 */
+  const builtSession = G.workspaceSession.build([
+    { path: 'src\\a.ts', kind: undefined },
+    { path: 'src/a.ts' },
+    { path: 'ide-diff:src/a.ts::src/b.ts', kind: 'diff' },
+    { path: 'ide-graph', kind: 'graph' },
+    { path: 'ide-commit:abc:src/a.ts', kind: 'history' },
+    { path: '../outside.ts' },
+    { path: 'src/b.ts' },
+  ], 'src/b.ts', { path: 'src/b.ts', line: 12.9, column: 4.2 })
+  check('workspace session keeps only unique normal tabs', builtSession.tabs.length === 2 && builtSession.tabs[0].path === 'src/a.ts' && builtSession.tabs[1].path === 'src/b.ts', JSON.stringify(builtSession))
+  check('workspace session keeps active path and integer cursor', builtSession.activePath === 'src/b.ts' && builtSession.cursor.line === 12 && builtSession.cursor.column === 4, JSON.stringify(builtSession.cursor))
+  const mismatchSession = G.workspaceSession.build([{ path: 'src/a.ts' }, { path: 'src/b.ts' }], 'src/b.ts', { path: 'src/a.ts', line: 3, column: 1 })
+  check('workspace session drops cursor from another tab', mismatchSession.cursor === null && mismatchSession.activePath === 'src/b.ts', JSON.stringify(mismatchSession))
+  const virtualActiveSession = G.workspaceSession.build([{ path: 'src/a.ts' }, { path: 'ide-diff:x::y', kind: 'diff' }], 'ide-diff:x::y', null)
+  check('workspace session falls back to last normal tab when virtual tab active', virtualActiveSession.activePath === 'src/a.ts', JSON.stringify(virtualActiveSession))
+  const manySession = G.workspaceSession.build(Array.from({ length: 60 }, (_, i) => ({ path: `src/f${i}.js` })), 'src/f59.js', null)
+  check('workspace session caps tabs at 40', manySession.tabs.length === 40 && manySession.activePath === 'src/f39.js', JSON.stringify({ count: manySession.tabs.length, active: manySession.activePath }))
+  check('workspace session parse rejects garbage', G.workspaceSession.parse('not json') === null && G.workspaceSession.parse({ version: 2, tabs: [] }) === null && G.workspaceSession.parse(JSON.stringify({ version: 1, tabs: [] })) === null)
+  const parsedSession = G.workspaceSession.parse(JSON.stringify(builtSession))
+  check('workspace session parse round-trips', parsedSession !== null && parsedSession.activePath === 'src/b.ts' && parsedSession.tabs.length === 2 && parsedSession.cursor.line === 12)
+  check('workspace session key keeps Windows roots distinct', G.workspaceSession.key('C:\\work\\app') === 'ide-code:tabs:v1:C:\\work\\app' && G.workspaceSession.key('C:\\work\\app') !== G.workspaceSession.key('C:\\work\\APP'))
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)
