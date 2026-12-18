@@ -244,10 +244,14 @@ try {
   try {
     const hostBody = readFileSync(join(root, 'host', 'fs.js'), 'utf8').match(/export const LANG_BY_EXT = \{([\s\S]*?)\n\}/)[1]
     const clientBody = readFileSync(join(root, 'src', 'client', '00-core.js'), 'utf8').match(/  const map = \{\n([\s\S]*?)\n  \}\n  return map\[lower/)[1]
-    const hostTable = eval('({' + hostBody + '})')
-    const clientTable = eval('({' + clientBody + '})')
-    ok = JSON.stringify(hostTable) === JSON.stringify(clientTable)
-    if (!ok) detail = '客户端与 host 语言表不一致'
+    const sharedSource = readFileSync(join(root, 'shared', 'languages.js'), 'utf8').replace(/^export\s+/gm, '')
+    const { IDE_DIALECT_BY_EXTENSION } = new Function(`${sharedSource}\nreturn { IDE_DIALECT_BY_EXTENSION }`)()
+    const hostTable = new Function('IDE_DIALECT_BY_EXTENSION', `return ({${hostBody}})`)(IDE_DIALECT_BY_EXTENSION)
+    const clientTable = new Function('IDE_DIALECT_BY_EXTENSION', `return ({${clientBody}})`)(IDE_DIALECT_BY_EXTENSION)
+    const hostKeys = Object.keys(hostTable).sort()
+    const clientKeys = Object.keys(clientTable).sort()
+    ok = hostKeys.length === clientKeys.length && hostKeys.every((key, index) => key === clientKeys[index] && hostTable[key] === clientTable[key])
+    if (!ok) detail = `客户端与 host 语言表不一致：只在客户端 ${[...new Set(clientKeys)].filter((key) => !(key in hostTable)).join(',') || '无'}；只在 host ${hostKeys.filter((key) => !(key in clientTable)).join(',') || '无'}`
   } catch (error) {
     detail = error instanceof Error ? error.message : String(error)
   }
@@ -566,6 +570,8 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('terminal relative path keeps outside absolute', G.ideTermRelativePath('/repo', '/tmp/a.ts') === '/tmp/a.ts')
 
   check('command palette entries exist', Array.isArray(G.COMMAND_ENTRIES) && G.COMMAND_ENTRIES.some((entry) => entry[0] === 'quickOpen'))
+  check('command palette includes language capability inspector', G.COMMAND_ENTRIES.some((entry) => entry[0] === 'languageStatus'))
+  check('client maps vue / svelte / astro / toml to explicit dialects', G.languageOfPath('A.Vue') === 'vue' && G.languageOfPath('a.svelte') === 'svelte' && G.languageOfPath('a.astro') === 'astro' && G.languageOfPath('a.toml') === 'toml')
   check('shortcut map binds quick open', typeof G.shortcutAction === 'function')
 
   /* 二进制预览：扩展名决定走 <img> / <iframe> / 空状态，路径与版本号进 asset URL */

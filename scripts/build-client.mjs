@@ -15,6 +15,8 @@ if (files.length === 0) {
   console.error('build-client: src/client 下没有零件文件')
   process.exit(1)
 }
+/* 跨语言能力矩阵是 Host 与 Client 的单一来源：Host 直接 import，客户端去 export 后内联。 */
+const sharedSource = readFileSync(join(root, 'shared', 'languages.js'), 'utf8').replace(/^export\s+/gm, '')
 
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 /* loader id 必须等于包名，dsh-client-modules 按包名查找注册项 */
@@ -26,7 +28,7 @@ const header = `window.__ModuleLoader__.load({
     const { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect } = React
 `
 
-const body = files
+const body = `\n/* ─────────────────────── shared/languages.js ─────────────────────── */\n${sharedSource}\n` + files
   .map((name) => `\n/* ─────────────────────── ${name} ─────────────────────── */\n${readFileSync(join(partsDir, name), 'utf8')}`)
   .join('\n')
 

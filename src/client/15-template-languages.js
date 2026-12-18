@@ -264,4 +264,59 @@ G.registerTemplateLanguages = function registerTemplateLanguages(monaco) {
     comments: { lineComment: '/' },
     brackets: [['{', '}'], ['[', ']'], ['(', ')']],
   })
+
+  /* ── 显式方言：Vue / Svelte / Astro / TOML ──────────────────────────
+     这些文件以前被 host/fs.js 笼统映射成 html/ini，语言服务按 languageId 分派时
+     无法区分。现在它们有独立 id，这里只补 Monaco 自带缺失的基础高亮。 */
+  const markupDialect = (blocks) => {
+    const base = htmlBase()
+    const rules = []
+    for (const tag of blocks) {
+      const state = `embed_${tag}`
+      rules.push([new RegExp(`<${tag}\\b[^>]*>`), { token: 'tag', next: `@${state}` }])
+      base[state] = [
+        [new RegExp(`</${tag}\\s*>`), { token: 'tag', next: '@pop' }],
+        [/<!--/, 'comment', '@htmlComment'],
+        [/[^<]+$/, tag === 'style' ? 'attribute.value' : 'identifier'],
+        [/./, ''],
+      ]
+    }
+    base.root.unshift(...rules)
+    return base
+  }
+  for (const [id, ext, aliases, tags] of [
+    ['vue', ['.vue'], ['Vue'], ['script', 'style']],
+    ['svelte', ['.svelte'], ['Svelte'], ['script', 'style']],
+    ['astro', ['.astro'], ['Astro'], ['script', 'style']],
+  ]) {
+    define(id, ext, aliases, markupDialect(tags), {
+      comments: { blockComment: ['<!--', '-->'] },
+      brackets: [['{', '}'], ['[', ']'], ['(', ')']],
+      autoClosingPairs: [{ open: '{', close: '}' }, { open: '[', close: ']' }, { open: '(', close: ')' }, { open: '"', close: '"' }, { open: "'", close: "'" }],
+    })
+  }
+  define('toml', ['.toml'], ['TOML'], {
+    defaultToken: '',
+    tokenizer: {
+      root: [
+        [/^\s*#.*$/, 'comment'],
+        [/^\s*\[\[?[^\]]+\]\]?/, 'type'],
+        [/^\s*[A-Za-z0-9_.-]+(?=\s*=)/, 'variable'],
+        [/'''/, 'string', '@mlString'],
+        [/"""/, 'string', '@mlString'],
+        [/"(?:[^"\\]|\\.)*"/, 'string'],
+        [/'[^']*'/, 'string'],
+        [/\b(?:true|false)\b/, 'keyword'],
+        [/[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/, 'number'],
+      ],
+      mlString: [
+        [/'''/, 'string', '@pop'],
+        [/"""/, 'string', '@pop'],
+        [/./, 'string'],
+      ],
+    },
+  }, {
+    comments: { lineComment: '#' },
+    brackets: [['[', ']'], ['{', '}']],
+  })
 }

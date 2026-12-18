@@ -1,5 +1,19 @@
 # 更新日志
 
+## 1.13.0（2026-12-18）
+
+### 新增
+
+- **跨语言能力矩阵单一来源**：新建 `shared/languages.js`，集中声明 27 种语言的语义服务（LSP）、诊断、格式化、Emmet、跳转定义与方言映射；客户端语言集合、保存流水线、Host LSP 路由与 README 矩阵均由它派生。`.vue` / `.svelte` / `.astro` / `.toml` 使用各自显式语言 ID，不再落到 HTML / INI。
+- **外部 LSP 语言服务**：Go（`gopls`）、Java（`jdtls`）、Rust（`rust-analyzer`）、C/C++（`clangd`）、C#（`csharp-ls`）、Kotlin（`kotlin-language-server`）、Swift（`sourcekit-lsp`）、Ruby（`solargraph`）、Lua（`lua-language-server`）、Dart（`dart language-server`）、SQL（`sqls`）接入补全、悬停、参数提示、跳转定义、引用、文档符号与诊断；优先探测项目 `node_modules/.bin` 与 PATH，缺失只在状态栏提示，不自动下载。支持 `IDE_CODE_LSP_CONFIG` / `~/.dsh/ide-code/language-servers.json` 按语言或服务配置 `command` / `args` / `initializationOptions`。兼容 Windows `PATHEXT` / `cmd.exe`（含空格路径）与 Apple Silicon 的 Homebrew / Go / Cargo 路径。
+- **外部格式化器（⇧⌥F）**：Python（`ruff format -`，回落 `black -`）、Go（`gofmt`）、Java（`google-java-format`）、Rust（`rustfmt`）、C/C++（`clang-format`，按真实文件名区分 C/C++）、Kotlin（`ktlint`）、Swift（`swift-format`）、Lua（`stylua`）走 Host 子进程 stdin → stdout，不自动下载、不改写项目文件，并保留 CRLF；工具缺失或失败只提示，不拦保存。
+- **语言能力可见**：状态栏新增当前语言能力提示（内置语义 / 已连接服务 / 未安装服务 / 仅高亮 / 格式化工具缺失），命令面板新增「查看当前文件语言能力」；未进入能力矩阵的 Monaco 语言也明确显示「仅高亮」。README 新增由脚本生成的完整语言能力矩阵，并新增 `docs/语言服务配置.md`。
+
+### 修复
+
+- **Windows 外部工具调用**：`.cmd` / `.bat` 经 `cmd.exe /d /s /c` 启动时整条命令加外层引号，修复可执行路径含空格时被拆段的问题。
+- **版本信息不一致**：`index.json` 版本与 `package.json` 重新对齐。
+
 ## 1.12.2（2026-12-18）
 
 ### 新增

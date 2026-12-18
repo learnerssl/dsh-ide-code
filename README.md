@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-148%20%2F%20377%20%2F%2096-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-157%20%2F%20411%20%2F%209%20%2F%2096-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -33,11 +33,50 @@
 | 能力 | 一句话 |
 | --- | --- |
 | 编辑器 | Monaco 全量体验：多标签、面包屑、状态栏、两文件对比、Git diff、⌘+点击 / F12 跳转定义，图片与 PDF 直接预览 |
-| 代码智能 | PHP / JS / TS / Python / CSS / HTML 语言服务：补全、语义诊断、格式化、Emmet，HTML 里的 `<style>` / `<script>` 也按内嵌块处理 |
+| 代码智能 | 16 种语言有语义服务（JS / TS 用编辑器内置，PHP / Python 随包附带，Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 用本机语言服务器）；21 种语言可格式化（Prettier 12 种 + 9 种外部工具） |
 | 搜索与替换 | 全项目文本搜索（尊重 `.gitignore`），正则、包含/排除 glob、按文件 / 按行替换、单条忽略 |
 | 保存流水线 | ⌘S 依次「整理 → 自检 → 写盘」，只拦本次引入的错误；自动保存、AI 写盘一律直连 |
 | Git 与终端 | 状态 / 暂存 / 提交 / 撤销上次提交、冲突三选一；xterm 多会话终端 + SSH 配置读取 |
 | AI 协作 | 右侧原样停靠官方会话面板：工具调用、写文件、审批弹窗、选区引用、diff 标签页都在眼前 |
+
+### 语言能力矩阵
+
+<!-- LANGUAGE_MATRIX:START -->
+
+> 由 `node scripts/sync-language-docs.mjs` 从 `shared/languages.js` 生成，勿手改。
+> 「诊断」表示该语言已接入对应的诊断通道；外部语言服务器 / 格式化器需本机已安装，缺失时状态栏会提示，不会静默假装可用。
+
+| 语言 | 语义服务（LSP） | 诊断 | 格式化 | Emmet | 跳转定义 |
+| --- | --- | --- | --- | --- | --- |
+| JavaScript | 内置 TypeScript | ✓ | Prettier（随包） | ✓ | ✓ |
+| TypeScript | 内置 TypeScript | ✓ | Prettier（随包） | ✓ | ✓ |
+| PHP | `intelephense`（随包） | ✓ | Prettier（随包） | ✓ | ✓ |
+| Python | `pyright`（随包） | ✓ | `ruff`（外部） | — | ✓ |
+| JSON | — | — | Prettier（随包） | — | — |
+| CSS | — | — | Prettier（随包） | ✓ | — |
+| SCSS | — | — | Prettier（随包） | ✓ | — |
+| Less | — | — | Prettier（随包） | ✓ | — |
+| HTML | — | ✓ | Prettier（随包） | ✓ | — |
+| Vue | — | ✓ | Prettier（随包） | ✓ | — |
+| Svelte | — | ✓ | Prettier（随包） | ✓ | — |
+| Astro | — | ✓ | — | ✓ | — |
+| Markdown | — | — | Prettier（随包） | — | — |
+| YAML | — | — | Prettier（随包） | — | — |
+| TOML | — | — | — | — | — |
+| Go | `gopls`（外部） | ✓ | `gofmt`（外部） | — | ✓ |
+| Java | `jdtls`（外部） | ✓ | `google-java-format`（外部） | — | ✓ |
+| Rust | `rust-analyzer`（外部） | ✓ | `rustfmt`（外部） | — | ✓ |
+| C | `clangd`（外部） | ✓ | `clang-format`（外部） | — | ✓ |
+| C++ | `clangd`（外部） | ✓ | `clang-format`（外部） | — | ✓ |
+| C# | `csharp-ls`（外部） | ✓ | — | — | ✓ |
+| Kotlin | `kotlin-language-server`（外部） | ✓ | `ktlint`（外部） | — | ✓ |
+| Swift | `sourcekit-lsp`（外部） | ✓ | `swift-format`（外部） | — | ✓ |
+| Ruby | `solargraph`（外部） | ✓ | — | — | ✓ |
+| Lua | `lua-language-server`（外部） | ✓ | `stylua`（外部） | — | ✓ |
+| Dart | `dart`（外部） | ✓ | — | — | ✓ |
+| SQL | `sqls`（外部） | ✓ | — | — | ✓ |
+
+<!-- LANGUAGE_MATRIX:END -->
 
 ## 安装
 
@@ -76,7 +115,7 @@ cd dsh-ide-code && npm install --omit=dev
 - **JS/TS 实时诊断**：JS 用项目自己的 **ESLint**（自动读取 `.eslintrc.*` / `eslint.config.js` / package.json 的 eslintConfig，`globals` 里声明的全局变量不会误报；没有配置时用内置默认规则 `no-undef`）；TS 用 Host TypeScript 编译器兜底；Monaco 的自动缩进/括号引号自动闭合保持开启；
 - **PHP 语法诊断**：`.php` / `.phtml` / `.ctp` 编辑停手 650ms 后在 Host 侧跑 `php -l`，语法错误按行标红并计入状态栏问题数。本机通常没有 PHP，实际走 Docker（默认镜像 `php:8.1-cli`，可用环境变量 `IDE_PHP_IMAGE` 换版本）；Docker 不可用时静默降级为「无 PHP 诊断」，不弹错也不误报；
 - **PHP 语义层（intelephense）**：在上面语法检查之外，`.php` 还接了 intelephense 的免费档——**跳转定义（含 Cmd+点击 / F12）、悬停签名与 docblock、`(`/`,` 触发的参数提示、成员补全（`->` / `::` / `$` 触发）、查找引用（Shift+F12）、文档符号大纲、语义诊断**（未定义方法/类/变量按行标红，与语法错误同一个标记通道）。首次打开项目会整库建索引（140 个文件约 0.9 秒），索引期间定义查询会等它完成（上限 8 秒）；索引缓存在插件目录 `.ide-lsp/`，不写进用户项目。免费档**不含** F2 重命名、折叠、code actions、inlay hints、跳实现（intelephense 的 Premium 功能，未授权）；
-- **文档格式化（⇧⌥F）**：Prettier 在 Host 侧跑，支持 PHP / JS / TS / JSON / CSS / SCSS / Less / HTML / Vue / Svelte / Markdown / YAML；**有选区时只格式化选区，没选区才整篇**（选区外的行一个字都不动）。自动读取项目自己的 `.prettierrc`、`.editorconfig` 与 overrides，读不到用 Prettier 默认值。`.blade.php` 不格式化（Blade 指令不是合法 PHP）。格式化失败（语法错误、不支持的类型）只弹提示，不改动文档；
+- **文档格式化（⇧⌥F）**：Prettier 在 Host 侧跑，支持 PHP / JS / TS / JSON / CSS / SCSS / Less / HTML / Vue / Svelte / Markdown / YAML；另有外部格式化器：Python（`ruff format -`，缺省回落 `black -`）、Go（`gofmt`）、Java（`google-java-format -`）、Rust（`rustfmt --emit stdout`）、C/C++（`clang-format`）、Kotlin（`ktlint -F --stdin`）、Swift（`swift-format`）、Lua（`stylua -`）。**有选区时只格式化选区，没选区才整篇**（选区外的行一个字都不动）。Prettier 自动读取项目自己的 `.prettierrc`、`.editorconfig` 与 overrides。`.blade.php` 不格式化（Blade 指令不是合法 PHP）。格式化失败、工具缺失或类型不支持只弹提示，不改动文档；外部工具只走 stdin → stdout，不直接改写项目文件，并保留原行尾（CRLF/LF）；
 - **Emmet 缩写（Tab 展开）**：`.html` / `.css` / `.scss` / `.less` / `.js(x)` / `.ts(x)` / `.vue` / `.svelte`，以及 **`.php` 等模板文件里的 `<style>` / `<script>` / HTML 段**，输入缩写按 `Tab` 直接展开，如 `ul>li*3`、`div.card>p{hi}`、`.box`、`m10`、`p10-20`、`df`。展开在 Host 侧跑（`emmet` 包 173 KB，懒加载），客户端只做一处替换；缩进跟随编辑器设置（空格/tab 与 tabSize）并对齐光标所在行的前导缩进。**只展开"看起来真是缩写"的输入**：带 `> + ^ * . # $ [ ] { }` 等操作符、或已知 HTML 标签、或 PascalCase 组件名才展开；`hello` 这种普通单词、"当前文档单词"式输入一律不展开，按 Tab 仍是原生缩进（Emmet 本身会把任意单词变成 `<hello></hello>`，这层过滤是必需的）。补全列表打开时 Tab 仍归补全接受（绑定时挂了 `!suggestWidgetVisible`，否则会抢掉 Monaco 权重仅 190 的补全接受键）。模板文件按光标所在段选语法：`<style>` 内按 CSS、`<script>` 内按 JS/JSX、HTML 区按 HTML；光标在 `<?php … ?>` 代码段里时不展开，Tab 仍是原生缩进；
 - **模板文件的内嵌块补全与悬停**：`.php` / `.phtml` / `.ctp` / `.html` / `.vue` / `.svelte` 里，光标在 `<style>` 内按 **CSS / SCSS / LESS**（读 `lang="scss"`）给补全与悬停、在 `<script>` 内按 **JS / TS**（读 `lang="ts"`）给补全与悬停、在 HTML 区给标签与属性补全；`<?php … ?>` 段和普通文本仍交回 intelephense。以前这些位置只有语法高亮，`<style>` 里敲 CSS 会弹出 HTML 标签。服务在 Host 侧跑（`vscode-css-languageservice` / `vscode-html-languageservice` / TypeScript），一次查询约 18ms（CSS）/ 250ms（JS 冷启）；
 - **模板内嵌块的诊断与格式化**：`<style>` 里的 CSS 属性拼错（`colour: red`）、标签没闭合（`<div><span>x</div>`）现在会和 php -l、intelephense 的诊断一起标在同一通道里（原先这些位置一条警告都没有）；`<style>` / `<script>` 的**内容本身**也会参与 ⇧⌥F 格式化（php parser 不动内嵌块，插件按标签块单独过一遍 HTML 格式化再拼回去）。CSS/SCSS 的补全候选带 `$0`、`${1:}` 这类占位符时按 snippet 插入并按 Tab 跳转，不再把占位符原样写进代码；
@@ -84,7 +123,10 @@ cd dsh-ide-code && npm install --omit=dev
 - **AI Tab 行内补全已移除**（结果质量不稳定且增加输入延迟）；基础代码联想（Monaco 建议列表 / 当前文档单词）保持开启；
 - **AI/外部修改自动刷新**：已打开的标签每 1.6s 检查一次磁盘 mtime/size，AI 在会话里改完代码后编辑器自动换成新内容（保留光标位置），不需要关闭重开；点击文件树里的已打开文件也会重新对齐磁盘；有未保存修改时不会覆盖用户内容；
 - 保存走磁盘版本冲突检测 + 原子写；未保存标记；
-- **⌘/Ctrl + 点击 / F12 跳转定义**：Python 走 Pyright 语言服务（LSP），JS/TS 走 Monaco 内置 TypeScript 语言服务（点击前按需把 import 依赖加载进 Monaco），PHP 走项目级定义搜索（解析 `use` 导入与 `composer.json` 的 PSR-4 映射，支持 `Class::method()` 静态调用；`throw new X(...)` 这类调用不会被误判成方法定义）；其它语言回退项目级声明搜索（函数/类/方法/const/type，解析 import，跳过压缩产物/大文件）。目标文件未打开时，会等标签页和 Monaco 模型真正切过去后再落光标/滚动，`⌘+点击`、F12 和搜索结果都定位准确；多个真正同名的声明才弹「跳转到定义」列表；按住 ⌘/Ctrl 悬停可跳转符号显示下划线 + 手型光标。
+- **⌘/Ctrl + 点击 / F12 跳转定义**：JS/TS 走 Monaco 内置 TypeScript 语言服务（点击前按需把 import 依赖加载进 Monaco）；PHP / Python / Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 走各自 LSP 服务（见下方能力矩阵）；未运行或未配置语言服务器时回退项目级声明搜索。目标文件未打开时，会等标签页和 Monaco 模型真正切过去后再落光标/滚动，`⌘+点击`、F12 和搜索结果都定位准确；多个真正同名的声明才弹「跳转到定义」列表；按住 ⌘/Ctrl 悬停可跳转符号显示下划线 + 手型光标。
+- **跨语言能力矩阵与状态可见**：所有语言能力声明都来自 `shared/languages.js` 一张表，客户端语言集合、跳转/格式化/诊断/内嵌语言列表、Host 的 LSP 路由与文档表格都由它派生，不再各处硬编码。状态栏和命令面板显示当前语言的真实能力：`仅高亮（未接语义服务）`、`LSP 服务缺失`、外部格式化器是否可用；没有对应能力的语言会明确说明，不会静默无功能。`.vue` / `.svelte` / `.astro` / `.toml` 使用各自显式的语言 ID，不再笼统落到 HTML / INI；
+- **外部 LSP 服务**：除内置的 TypeScript、随包安装的 Pyright 与 Intelephense 外，支持 `gopls`（Go）、`jdtls`（Java）、`rust-analyzer`（Rust）、`clangd`（C/C++）、`csharp-ls`（C#）、`kotlin-language-server`（Kotlin）、`sourcekit-lsp`（Swift）、`solargraph`（Ruby）、`lua-language-server`（Lua）、`dart language-server`（Dart）、`sqls`（SQL）。优先使用项目 `node_modules/.bin` 与 PATH 中已有的工具，找不到只在状态栏提示，不自动下载，也不把服务器二进制塞进 npm 包；自定义命令、路径与参数写在 `IDE_CODE_LSP_CONFIG` 指向的 JSON 文件（默认 `~/.dsh/ide-code/language-servers.json`），格式见 `docs/语言服务配置.md`；
+- **Win / Apple Silicon 兼容**：外部工具解析兼容 Windows `PATHEXT`（`.exe` / `.cmd` / `.bat`）与 `cmd.exe` 调用（含空格路径），macOS 额外探测 `/opt/homebrew/bin`、`/usr/local/bin`、`~/go/bin`、`~/.cargo/bin`；所有 LSP / 格式化器通过 stdin/stdout 通信，不依赖 shell 脚本或 Unix 专用命令；
 - **VS Code 风格标签页**：单击文件树先开「预览标签」（斜体，同位置替换），双击固定；标签右键支持关闭 / 关闭其他 / 关闭全部 / 复制路径 / 复制相对路径；`⌘⇧W` 关闭当前标签。
 - **⌘P 快速打开 / ⌘⇧P 命令面板 / ⌘⇧O 文件内符号**：⌘P 模糊搜索项目文件（列出相对目录，回车打开）；⌘⇧P 列出 IDE 内全部动作（条目与快捷键表同源）；⌘⇧O 在 Monaco 快速大纲里跳当前文件的类 / 方法 / 函数。文件清单由 Host 的 `fs.files` 提供，Git 项目走 `git ls-files`（尊重 `.gitignore`、含未跟踪文件），按项目根缓存 30 秒。
 - **插入选区引用（`⌥⌘↵`）**：选中一段代码，一键把 `@文件 L起-止` 插进右侧会话输入框；没有选区时提示而不是插入空引用。
@@ -180,7 +222,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 ```sh
 npm run build:client                      # 重建 client.js
-npm test                                  # selftest-client + selftest-host + test-editor
+npm test                                  # selftest-client + selftest-host + selftest-languages + test-editor
 git tag -a v<version> -m "<主题>" && git push origin HEAD --tags
 npm publish --registry=https://registry.npmjs.org
 ```
@@ -196,7 +238,7 @@ npm install --omit=dev
 # 构建 client.js（浏览器端零件按文件名顺序拼接）
 npm run build:client
 
-# 自测（155 + 411 + 96）
+# 自测（157 + 411 + 9 + 96）
 npm test
 
 # 修改 host/*.js 后无需重启（请求级热重载）；修改 client 后重新构建并刷新页面

@@ -16,27 +16,109 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ApiError, badRequest } from './context.js'
+import { resolveExecutable, spawnExternal } from './process-utils.js'
+import { IDE_LANGUAGE_CAPABILITIES, IDE_LSP_SERVERS, IDE_LSP_LANGUAGES_LIST } from '../shared/languages.js'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-
-/** 语言 → 服务。未列出的语言没有语义层。 */
-const SERVER_OF_LANGUAGE = {
-  python: 'pyright',
-  php: 'intelephense',
-}
+const requireFromHere = createRequire(import.meta.url)
 
 /** `${server}\u0000${root}` → session */
 const sessions = new Map()
 const installPromises = new Map()
 
+/** 用户自备语言服务命令/参数；默认 ~/.dsh/ide-code/language-servers.json。 */
+export function lspConfigPath() {
+  const custom = process.env.IDE_CODE_LSP_CONFIG
+  return typeof custom === 'string' && custom !== '' ? custom : join(homedir(), '.dsh', 'ide-code', 'language-servers.json')
+}
+
+async function loadUserServers() {
+  try {
+    const parsed = JSON.parse(await readFile(lspConfigPath(), 'utf8'))
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function serverOfLanguage(language) {
+  const spec = IDE_LANGUAGE_CAPABILITIES[language]?.lsp
+  return typeof spec === 'string' && spec !== '' && spec !== 'ts' ? spec : ''
+}
+
 function serverEntry(server) {
-  if (server === 'pyright') return resolve(packageRoot, 'node_modules', 'pyright', 'langserver.index.js')
-  if (server === 'intelephense') return resolve(packageRoot, 'node_modules', 'intelephense', 'lib', 'intelephense.js')
-  return ''
+  const spec = IDE_LSP_SERVERS[server]
+  if (spec === undefined || !Array.isArray(spec.bundled)) return ''
+  /* 安装到 profile 后 npm 会把依赖提升到 profile/node_modules，不能再假设包内一定有
+     node_modules/<pkg>；先用 Node 解析定位真实包目录，失败再回退包内路径。 */
+  if (spec.bundled.length >= 3 && spec.bundled[0] === 'node_modules') {
+    try {
+      const manifest = requireFromHere.resolve(`${spec.bundled[1]}/package.json`)
+      return resolve(dirname(manifest), ...spec.bundled.slice(2))
+    } catch {
+      /* 回退包内路径；随后由 fileExists / ensureServer 判断 */
+    }
+  }
+  return resolve(packageRoot, ...spec.bundled)
+}
+
+function userConfigFor(config, language, server) {
+  const byLanguage = config?.[language]
+  const byServer = config?.[server]
+  const value = byLanguage !== null && typeof byLanguage === 'object' ? byLanguage : (byServer !== null && typeof byServer === 'object' ? byServer : null)
+  return value ?? null
+}
+
+function argsOf(spec, override) {
+  if (override !== null && Array.isArray(override.args)) return override.args.map((item) => String(item))
+  const fallback = Array.isArray(spec.args) ? spec.args : []
+  return fallback.map((item) => String(item))
+}
+
+function missingServer(language, server, configPath) {
+  const command = server === '' ? '' : (IDE_LSP_SERVERS[server]?.command ?? server)
+  return new ApiError(
+    'lsp-missing',
+    `缺少 ${language} 语言服务${command === '' ? '' : `（${server} / ${command}）`}；请安装 ${command || server} 并在 ${configPath} 中配置 command 路径`,
+    503,
+  )
+}
+
+/**
+ * 解析一次会话的启动方式：
+ * - 用户配置了 command → 按用户命令起（支持绝对路径/项目本地/PATH）
+ * - 插件自带 npm 服务 → node <entry>
+ * - 其余 → 探测系统 PATH
+ */
+async function resolveLaunch(language, root, config, allowInstall) {
+  const server = serverOfLanguage(language)
+  if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
+  const spec = IDE_LSP_SERVERS[server]
+  const override = userConfigFor(config, language, server)
+  if (override !== null && typeof override.command === 'string' && override.command.trim() !== '') {
+    const exe = resolveExecutable(override.command, root)
+    if (exe === '') throw missingServer(language, server, lspConfigPath())
+    return { server, exe, args: argsOf(spec, override), kind: 'configured', initializationOptions: override.initializationOptions }
+  }
+  if (Array.isArray(spec.bundled)) {
+    const entry = serverEntry(server)
+    if (!(await fileExists(entry))) {
+      if (!allowInstall) throw missingServer(language, server, lspConfigPath())
+      await ensureServer(server, entry)
+    }
+    if (!(await fileExists(entry))) throw missingServer(language, server, lspConfigPath())
+    return { server, exe: process.execPath, args: [entry, ...argsOf(spec, override)], kind: 'bundled', initializationOptions: override?.initializationOptions }
+  }
+  const command = override !== null && typeof override.command === 'string' && override.command.trim() !== '' ? override.command : spec.command
+  const exe = resolveExecutable(command, root)
+  if (exe === '') throw missingServer(language, server, lspConfigPath())
+  return { server, exe, args: argsOf(spec, override), kind: 'system', initializationOptions: override?.initializationOptions }
 }
 
 async function fileExists(file) {
@@ -48,16 +130,15 @@ async function fileExists(file) {
   }
 }
 
-/** 缺依赖时按用户授权做一次自动安装（npm 依赖）。 */
-async function ensureServer(server) {
-  const entry = serverEntry(server)
+/** 只对插件自带 npm 服务自动补装；用户自备命令缺失只提示，不下载。 */
+async function ensureServer(server, entry = serverEntry(server)) {
   if (entry === '' || (await fileExists(entry))) return entry
   let pending = installPromises.get(server)
   if (pending === undefined) {
     pending = (async () => {
-      const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+      const npm = resolveExecutable('npm') || (process.platform === 'win32' ? 'npm.cmd' : 'npm')
       await new Promise((resolvePromise, rejectPromise) => {
-        const child = spawn(npm, ['install', server, '--no-audit', '--no-fund'], {
+        const child = spawnExternal(npm, ['install', server, '--no-audit', '--no-fund'], {
           cwd: packageRoot,
           env: process.env,
           stdio: ['ignore', 'ignore', 'pipe'],
@@ -286,15 +367,16 @@ function intelephenseStorage() {
   return base
 }
 
-async function startSession(root, server) {
-  const entry = await ensureServer(server)
-  const child = spawn(process.execPath, [entry, '--stdio'], {
+async function startSession(root, language, config) {
+  const launch = await resolveLaunch(language, root, config, true)
+  const server = launch.server
+  const child = spawnExternal(launch.exe, launch.args, {
     cwd: root,
     env: { ...process.env, PYTHONUNBUFFERED: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const rpc = new JsonRpcClient(child, root, server)
-  const session = { root, server, child, rpc, ready: null, documents: new Map() }
+  const session = { root, server, language, child, rpc, ready: null, documents: new Map() }
   session.ready = (async () => {
     const rootUri = pathToFileURL(root).href
     const params = {
@@ -326,6 +408,9 @@ async function startSession(root, server) {
         telemetry: { enabled: false },
       }
     }
+    if (launch.initializationOptions !== null && typeof launch.initializationOptions === 'object') {
+      params.initializationOptions = { ...(params.initializationOptions ?? {}), ...launch.initializationOptions }
+    }
     await rpc.request('initialize', params, 30000)
     rpc.notify('initialized', {})
     return true
@@ -343,7 +428,9 @@ async function startSession(root, server) {
  *  不去重会各起一个子进程（intelephense 常驻约 158MB），只有一个进 sessions，另一个无人回收。 */
 const starting = new Map()
 
-async function getSession(root, server) {
+async function getSession(root, language) {
+  const server = serverOfLanguage(language)
+  if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
   const key = `${server}\u0000${root}`
   let session = sessions.get(key)
   if (session !== undefined && session.rpc.closed !== true) {
@@ -353,8 +440,9 @@ async function getSession(root, server) {
   if (session !== undefined) sessions.delete(key)
   const inflight = starting.get(key)
   if (inflight !== undefined) return inflight
+  const config = await loadUserServers()
   const promise = (async () => {
-    const next = await startSession(root, server)
+    const next = await startSession(root, language, config)
     sessions.set(key, next)
     await next.ready
     return next
@@ -416,7 +504,8 @@ export function dropAllSessions() {
 }
 
 function languageIdOf(language) {
-  return language === 'php' ? 'php' : 'python'
+  if (language === 'phtml' || language === 'ctp') return 'php'
+  return language
 }
 
 function syncDocument(session, absolutePath, content, languageId) {
@@ -453,8 +542,8 @@ async function openDocument(body, env, beforeSync) {
   const rawPath = typeof body.path === 'string' ? body.path : ''
   if (rawPath === '') throw badRequest('path is required')
   const language = typeof body.language === 'string' && body.language !== '' ? body.language : 'python'
-  const server = SERVER_OF_LANGUAGE[language]
-  if (server === undefined) throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
+  const server = serverOfLanguage(language)
+  if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   let content = typeof body.content === 'string' ? body.content : ''
@@ -465,7 +554,7 @@ async function openDocument(body, env, beforeSync) {
       throw new ApiError('not-found', `文件不存在：${rawPath}`, 404)
     }
   }
-  const session = await getSession(root, server)
+  const session = await getSession(root, language)
   /* 诊断接口必须在下发 didOpen/didChange 之前就把等待者登记好，
      否则推送可能比订阅更早到达而被错过，只能白等到超时。 */
   if (typeof beforeSync === 'function') beforeSync(session, pathToFileURL(absolute).href, content)
@@ -823,12 +912,19 @@ async function warm(body, env) {
   if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
   const project = env.projects.ensure(body.root)
   const requested = typeof body.language === 'string' && body.language !== '' ? body.language : ''
-  const languages = requested === '' ? Object.keys(SERVER_OF_LANGUAGE) : [requested]
+  const languages = requested === '' ? IDE_LSP_LANGUAGES_LIST : [requested]
   const warmed = []
   for (const language of languages) {
-    const server = SERVER_OF_LANGUAGE[language]
-    if (server === undefined) continue
-    const session = await getSession(project.root, server)
+    const server = serverOfLanguage(language)
+    if (server === '') continue
+    let session
+    try {
+      session = await getSession(project.root, language)
+    } catch (error) {
+      /* 批量预热时缺某个用户自备服务不拖垮其它语言；显式请求该语言时报真错。 */
+      if (requested === '' && error instanceof ApiError) continue
+      throw error
+    }
     /* warm 的意义就是把索引等完，后续请求才不用付这笔时间 */
     if (server === 'intelephense') await session.rpc.waitForIndex(30000)
     warmed.push(server)
@@ -837,31 +933,36 @@ async function warm(body, env) {
 }
 
 async function status(body) {
-  void body
-  const pyEntry = serverEntry('pyright')
-  const phpEntry = serverEntry('intelephense')
-  const pyAvailable = await fileExists(pyEntry)
-  const phpAvailable = await fileExists(phpEntry)
-  let version = ''
-  try {
-    const pkg = JSON.parse(await readFile(resolve(packageRoot, 'node_modules', 'pyright', 'package.json'), 'utf8'))
-    version = String(pkg.version ?? '')
-  } catch {
-    version = ''
+  const root = typeof body?.root === 'string' ? body.root : ''
+  const config = await loadUserServers()
+  const configPath = lspConfigPath()
+  const servers = []
+  for (const language of IDE_LSP_LANGUAGES_LIST) {
+    const server = serverOfLanguage(language)
+    const spec = IDE_LSP_SERVERS[server]
+    const override = userConfigFor(config, language, server)
+    let command = ''
+    let available = false
+    let kind = 'system'
+    if (override !== null && typeof override.command === 'string' && override.command.trim() !== '') {
+      command = override.command
+      available = resolveExecutable(command, root) !== ''
+      kind = 'configured'
+    } else if (Array.isArray(spec.bundled)) {
+      command = serverEntry(server)
+      available = await fileExists(command)
+      kind = 'bundled'
+    } else {
+      command = spec.command
+      available = resolveExecutable(command, root) !== ''
+    }
+    servers.push({ language, server, label: spec.label ?? server, command, available, kind, hint: available ? '' : `缺少 ${language} 语言服务 ${spec.label ?? server}；可安装命令行或写入 ${configPath} 配置 command` })
   }
-  let phpVersion = ''
-  try {
-    const pkg = JSON.parse(await readFile(resolve(packageRoot, 'node_modules', 'intelephense', 'package.json'), 'utf8'))
-    phpVersion = String(pkg.version ?? '')
-  } catch {
-    phpVersion = ''
-  }
-  const languages = []
-  if (pyAvailable) languages.push('python')
-  if (phpAvailable) languages.push('php')
+  const availableServers = servers.filter((item) => item.available)
+  const languages = availableServers.map((item) => item.language)
   const hints = []
-  if (!pyAvailable) hints.push('缺少 pyright 语言服务；重新安装插件或运行 npm install pyright')
-  if (!phpAvailable) hints.push('缺少 intelephense 语言服务；重新安装插件或运行 npm install intelephense')
+  const missing = servers.filter((item) => !item.available)
+  if (missing.length > 0) hints.push(`缺少语言服务：${missing.map((item) => `${item.language}(${item.server})`).join('、')}；可安装或配置 ${configPath}`)
   /* 直接暴露「看起来没生效」的两类环境依赖，让用户不用翻日志就能自查：
      - php 语法诊断依赖 Docker，Docker 没起来时诊断会静默为空
      - 格式化配置每次现读，不走 Prettier 的模块级缓存（改 .prettierrc 立即生效） */
@@ -873,13 +974,40 @@ async function status(body) {
     /* lint 模块还没加载/加载失败时不影响 status */
   }
   if (!docker.available) hints.push(`Docker 不可用（镜像 ${docker.image || 'php:8.1-cli'}）：PHP 语法诊断会静默降级为空`)
+  const py = servers.find((item) => item.server === 'pyright')
+  const php = servers.find((item) => item.server === 'intelephense')
+  let formatters = {}
+  try {
+    const { externalFormatterStatus } = await import('./format.js')
+    formatters = await externalFormatterStatus(root)
+  } catch {
+    /* 格式化模块加载失败不影响语言服务状态 */
+  }
+  const versionOf = async (pkgName) => {
+    try {
+      let manifest
+      try {
+        manifest = requireFromHere.resolve(`${pkgName}/package.json`)
+      } catch {
+        manifest = resolve(packageRoot, 'node_modules', pkgName, 'package.json')
+      }
+      const pkg = JSON.parse(await readFile(manifest, 'utf8'))
+      return String(pkg.version ?? '')
+    } catch {
+      return ''
+    }
+  }
   return {
     available: languages.length > 0,
-    server: pyAvailable ? 'pyright' : (phpAvailable ? 'intelephense' : ''),
-    version,
-    phpVersion,
-    phpAvailable,
+    server: availableServers[0]?.server ?? '',
+    version: await versionOf('pyright'),
+    phpVersion: await versionOf('intelephense'),
+    phpAvailable: php?.available === true,
     languages,
+    servers,
+    capabilities: IDE_LANGUAGE_CAPABILITIES,
+    configPath,
+    formatters,
     docker,
     format: { editorconfig: true, configCache: false, sveltePlugin: true },
     hint: hints.join('；'),

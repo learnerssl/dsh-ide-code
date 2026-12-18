@@ -386,6 +386,8 @@ G.IdeApp = function IdeApp(props) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   /* 保存流水线两个开关（整理 / 自检）：状态栏可点，偏好存 localStorage */
   const [pipelinePrefs, setPipelinePrefs] = useState(() => (typeof G.savePipeline?.read === 'function' ? G.savePipeline.read() : { format: true, lint: true }))
+  /* 当前工作区的语言服务状态：状态栏据此提示「仅高亮 / 缺哪个服务」，不静默降级 */
+  const [languageStatus, setLanguageStatus] = useState(null)
   /* 编辑器显示偏好（字号 / 自动换行 / Tab 宽度）：状态栏点开弹层修改，存 localStorage */
   const [editorPrefs, setEditorPrefs] = useState(() => (typeof G.editorPrefs?.read === 'function' ? G.editorPrefs.read() : { fontSize: 13, wordWrap: false, tabSize: null }))
   const [definitionPicker, setDefinitionPicker] = useState(null)
@@ -1010,6 +1012,67 @@ G.IdeApp = function IdeApp(props) {
   }, [project])
 
   const activeTab = useMemo(() => tabs.find((tab) => tab.path === activePath) ?? null, [tabs, activePath])
+
+  /** 当前文件的语言能力说明：状态栏与命令面板共用，避免一处显示「仅高亮」另一处说已就绪。 */
+  const languagePresentation = useCallback((status) => {
+    const tab = activeTab
+    if (tab === null || tab.kind === 'graph' || tab.kind === 'history' || tab.kind === 'diff') return null
+    const language = typeof tab.language === 'string' && tab.language !== '' ? tab.language : G.languageOfPath(tab.path)
+    if (language === '') return null
+    /* 未进能力矩阵的 Monaco 语言（shell / powershell / 各种小语言）按「仅高亮」明确提示，而不是什么都不显示。 */
+    const capability = status?.capabilities?.[language] ?? IDE_LANGUAGE_CAPABILITIES[language] ?? { label: language, lsp: '', format: '' }
+    const label = capability.label ?? language
+    const lspEntry = (status?.servers ?? []).find((item) => item.language === language) ?? null
+    const formatterId = capability.format ?? ''
+    let formatterText = t('status.languageNoFormat')
+    let formatterMissing = false
+    if (formatterId === 'prettier') {
+      formatterText = 'Prettier'
+    } else if (formatterId !== '') {
+      const info = status?.formatters?.[formatterId] ?? null
+      formatterMissing = info !== null && info.available !== true
+      formatterText = info === null ? formatterId : (formatterMissing ? `${info.label}（${t('status.formatterMissing')}）` : info.label)
+    }
+    const formatterLine = t('status.languageFormatter', { tool: formatterText })
+    let text = `${label} · ${t('status.languageHighlightOnly')}`
+    let semanticLine = t('status.languageHighlightOnlyHint')
+    let tone = 'warn'
+    if (capability.lsp === 'ts' || IDE_LSP_SERVERS[capability.lsp]?.builtin === true) {
+      text = `${label} · ${t('status.languageBuiltin')}`
+      semanticLine = t('status.languageBuiltinHint')
+      tone = 'ok'
+    } else if (capability.lsp !== '') {
+      if (status !== null && lspEntry !== null && lspEntry.available !== true) {
+        text = `${label} · ${t('status.languageMissing')}`
+        semanticLine = lspEntry.hint || t('status.languageMissingHint')
+        tone = 'warn'
+      } else if (lspEntry !== null && lspEntry.available === true) {
+        text = `${label} · ${lspEntry.server}`
+        semanticLine = t('status.languageReadyHint', { language, server: lspEntry.server })
+        tone = 'ok'
+      }
+    }
+    if (formatterMissing) {
+      tone = 'warn'
+      text = `${text} · ${t('status.languageFormatter', { tool: formatterText })}`
+    }
+    return { text, detail: `${semanticLine} ${formatterLine}`, tone, language }
+  }, [activeTab, t])
+
+  useEffect(() => {
+    const root = typeof project?.root === 'string' ? project.root : ''
+    if (root === '') {
+      setLanguageStatus(null)
+      return undefined
+    }
+    let cancelled = false
+    G.api('lsp.status', { root }).then((value) => {
+      if (!cancelled) setLanguageStatus(value ?? null)
+    }).catch(() => {
+      if (!cancelled) setLanguageStatus(null)
+    })
+    return () => { cancelled = true }
+  }, [project?.root, activeTab?.language, activeTab?.path])
 
   const patchTab = useCallback((path, patch) => {
     setTabs((current) => {
@@ -2994,6 +3057,24 @@ G.IdeApp = function IdeApp(props) {
       if (G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') G.bus.emit('editor:command', 'editor.action.quickOutline')
     },
     runTask: () => { void openTaskPicker() },
+    languageStatus: () => {
+      const root = typeof project?.root === 'string' ? project.root : ''
+      if (root === '') {
+        G.refToast(t('app.noProject'), 'err')
+        return
+      }
+      G.api('lsp.status', { root }).then((value) => {
+        setLanguageStatus(value ?? null)
+        const hint = languagePresentation(value ?? null)
+        if (hint === null) {
+          G.refToast(t('status.languageNoFile'), 'err')
+          return
+        }
+        G.refToast(hint.detail, hint.tone === 'warn' ? 'err' : 'info')
+      }).catch((error) => {
+        G.refToast(error instanceof Error ? error.message : String(error), 'err')
+      })
+    },
     insertSelectionRef: () => {
       const controller = G.__ideEditorController
       const range = controller !== null && controller !== undefined && typeof controller.selectionRef === 'function'
@@ -3019,7 +3100,7 @@ G.IdeApp = function IdeApp(props) {
       setBanner(inserted === true ? t('ref.inserted') : t('ref.copied'))
       window.setTimeout(() => { setBanner('') }, 2400)
     },
-  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, t])
+  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, languagePresentation, project, t])
 
   /** 选择器选中后的分派：文件 → 打开；命令 → 跑对应 handler；任务 → 丢进终端。 */
   const onPickerPick = useCallback((item) => {
@@ -3331,6 +3412,7 @@ G.IdeApp = function IdeApp(props) {
   const uiTheme = theme
   const statusBranch = project?.isGit === true && gitStatus?.branch ? gitStatus.branch : null
   const lineCount = activeTab === null || activeTab.kind === 'graph' || activeTab.kind === 'history' ? 0 : String(activeTab.content ?? '').split('\n').length
+  const languageHint = languagePresentation(languageStatus)
 
   return h(
     'div',
@@ -3596,6 +3678,15 @@ G.IdeApp = function IdeApp(props) {
       activeTab !== null ? h('span', { className: 'ide-status-item' }, activeTab.title !== undefined && activeTab.title !== null ? activeTab.title : G.shortPath(activeTab.path, 56)) : null,
       activeTab !== null && problems[activeTab.path] !== undefined
         ? h('span', { className: 'ide-status-item', style: { color: problems[activeTab.path].errors > 0 ? '#f85149' : '#e5c07b' } }, `${problems[activeTab.path].errors} ✕ ${problems[activeTab.path].warnings} ⚠`)
+        : null,
+      languageHint !== null
+        ? h('button', {
+            type: 'button',
+            className: 'ide-status-item',
+            title: languageHint.detail,
+            style: { border: 0, background: 'transparent', color: languageHint.tone === 'warn' ? '#e5c07b' : 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px', opacity: languageHint.tone === 'warn' ? 1 : 0.85 },
+            onClick: () => G.refToast(languageHint.detail, languageHint.tone === 'warn' ? 'err' : 'info'),
+          }, languageHint.text)
         : null,
       /* 保存流水线开关：点一下切「整理 / 自检」，两个都关就退回原来的纯写盘 */
       typeof G.savePipeline?.read === 'function'

@@ -509,8 +509,8 @@ const IDE_DEFINITION_STRONG_KINDS = new Set(['function', 'class', 'method', 'def
 /* JS/TS 的 F12 交回 Monaco 原生 TS DefinitionProvider（之前被我们关掉过）；
    Cmd+点击在 click handler 里直接走 Host LanguageService 以拿到最准结果。
    Python 走 pyright、PHP 走 intelephense，两者的定义解析都由 Host 的 lsp.definition 提供。 */
-const IDE_DEFINITION_LANGUAGES = ['python', 'php']
-const IDE_LSP_LANGUAGES = new Set(['python', 'php'])
+const IDE_DEFINITION_LANGUAGES = IDE_DEFINITION_LANGUAGES_LIST
+const IDE_LSP_LANGUAGES = IDE_LSP_LANGUAGE_SET
 /** LSP CompletionItemKind → Monaco CompletionItemKind（只在两套编号不一致的项上做映射）。 */
 const IDE_COMPLETION_KINDS = ['text', 'method', 'function', 'constructor', 'field', 'variable', 'class', 'interface', 'module', 'property', 'unit', 'value', 'enum', 'keyword', 'snippet', 'color', 'file', 'reference', 'folder', 'enumMember', 'constant', 'struct', 'event', 'operator', 'typeParameter']
 function ideCompletionKind(monaco, kind) {
@@ -1100,18 +1100,18 @@ function ideLineLength(model, lineNumber) {
    不必往浏览器塞约 1.1MB 的 standalone 打包产物。
    同理，DocumentRangeFormattingEditProvider 是 editor.action.formatSelection 的前提，
    有选区时只格式化选区，没有选区才是整篇。 */
-const IDE_FORMAT_LANGUAGES = ['php', 'javascript', 'typescript', 'json', 'css', 'scss', 'less', 'html', 'vue', 'svelte', 'markdown', 'yaml']
+const IDE_FORMAT_LANGUAGES = IDE_FORMAT_LANGUAGES_LIST
 
 /* Emmet 按 Tab 展开的语言。与 Host `host/emmet.js` 的 SYNTAX_OF_LANGUAGE 保持一致：
    这里多一门就多一次无效请求，少一门则该语言按 Tab 只会缩进。
    php 也在内：模板文件里只展开 HTML 区的缩写，`<style>` 内按 CSS 展开，
    光标落在 PHP 代码段时 Host 返回「无缩写」，交回原生 Tab 缩进。 */
-const IDE_EMMET_LANGUAGES = new Set(['html', 'php', 'css', 'scss', 'less', 'javascript', 'typescript', 'vue', 'svelte'])
+const IDE_EMMET_LANGUAGES = IDE_EMMET_LANGUAGE_SET
 
 /* 内嵌语言块：`.php` / `.html` 里 `<style>` 的内层走 CSS 语言服务、`<script>` 的内层走 JS。
    Monaco 的 php tokenizer 只做高亮内嵌，没有对应语言服务，所以补全与悬停原先
    一律交给 intelephense —— 在 <style> 里会给出 HTML 标签。这里按光标所在段分发。 */
-const IDE_EMBEDDED_LANGUAGES = new Set(['php', 'phtml', 'ctp', 'html', 'vue', 'svelte'])
+const IDE_EMBEDDED_LANGUAGES = IDE_EMBEDDED_LANGUAGE_SET
 
 /* F2 重命名的黑名单：伪变量与语言关键字。
    这些词没有「可重命名的引用」—— intelephense 对 `$this` 只回光标自己那一处，

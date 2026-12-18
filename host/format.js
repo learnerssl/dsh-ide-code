@@ -16,6 +16,8 @@ import { format as prettierFormat, resolveConfig } from 'prettier'
 import * as phpPluginModule from '@prettier/plugin-php'
 import { ApiError, badRequest } from './context.js'
 import { markupBlocks } from './segments.js'
+import { IDE_FORMAT_TOOLS, IDE_LANGUAGE_CAPABILITIES } from '../shared/languages.js'
+import { resolveExecutable, runWithStdin } from './process-utils.js'
 
 /* php 插件的 standalone/主入口是 CJS，import() 拿到的是 { default: plugin } 形状 */
 const PHP_PLUGIN = phpPluginModule.default ?? phpPluginModule
@@ -80,6 +82,44 @@ const PARSER_OF = {
 export function parserOf(path) {
   const extension = String(path ?? '').split('.').pop()?.toLowerCase() ?? ''
   return PARSER_OF[extension]
+}
+
+/** 非 Prettier 语言：扩展名 → 语言 id。 */
+const LANGUAGE_BY_FORMAT_EXT = {
+  py: 'python', pyw: 'python',
+  go: 'go',
+  java: 'java',
+  rs: 'rust',
+  c: 'c', h: 'c',
+  cc: 'cpp', cpp: 'cpp', cxx: 'cpp', hpp: 'cpp', hxx: 'cpp', hh: 'cpp',
+  cs: 'csharp', csx: 'csharp',
+  kt: 'kotlin', kts: 'kotlin',
+  swift: 'swift',
+  rb: 'ruby', rbx: 'ruby', rjs: 'ruby',
+  lua: 'lua',
+  dart: 'dart',
+  sql: 'sql',
+}
+
+function externalTargetOf(path) {
+  const extension = String(path ?? '').split('.').pop()?.toLowerCase() ?? ''
+  const language = LANGUAGE_BY_FORMAT_EXT[extension]
+  if (language === undefined) return null
+  const tool = IDE_LANGUAGE_CAPABILITIES[language]?.format
+  if (typeof tool !== 'string' || tool === '' || tool === 'prettier') return null
+  return { language, tool }
+}
+
+/** 探测一份待格式化文件可用的外部工具；没有可用项时给安装提示而不是改坏文件。 */
+export async function externalFormatterStatus(root = '') {
+  const tools = {}
+  for (const [id, spec] of Object.entries(IDE_FORMAT_TOOLS)) {
+    if (id === 'prettier') continue
+    const candidates = Array.isArray(spec.fallback) ? spec.fallback : [spec]
+    const available = candidates.some((candidate) => resolveExecutable(candidate.command, root) !== '')
+    tools[id] = { label: spec.label, available, commands: candidates.map((candidate) => candidate.command) }
+  }
+  return tools
 }
 
 /** php 系扩展名，但整篇没有任何 `<?` 开标签时，其实是纯 HTML 模板（常见于 framework 的
@@ -171,7 +211,8 @@ function prepare(body, env) {
   if (rawPath === '') throw badRequest('path is required')
   if (typeof body.content !== 'string') throw badRequest('content must be a string')
   const declared = parserOf(rawPath)
-  if (declared === undefined) {
+  const external = declared === undefined ? externalTargetOf(rawPath) : null
+  if (declared === undefined && external === null) {
     const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''
     throw new ApiError('unsupported-language', `不支持格式化的文件类型：${extension === '' ? '(无扩展名)' : extension}`, 400)
   }
@@ -182,7 +223,52 @@ function prepare(body, env) {
   if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
     throw new ApiError('path-outside', '路径超出项目范围', 403)
   }
-  return { absolute, parser: effectiveParser(declared, rawPath, body.content), declared }
+  return {
+    absolute,
+    parser: declared === undefined ? undefined : effectiveParser(declared, rawPath, body.content),
+    declared,
+    external,
+    root: project.root,
+  }
+}
+
+/**
+ * 外部格式化器：统一 stdin → stdout，优先项目本地 node_modules/.bin，再 PATH。
+ * 不要求工具原地改文件，也不自动下载。
+ */
+async function runExternal(content, target, absolute, root) {
+  const spec = IDE_FORMAT_TOOLS[target.tool]
+  const candidates = Array.isArray(spec?.fallback) ? spec.fallback : (spec === undefined ? [] : [spec])
+  const eol = detectEol(content)
+  const tried = []
+  for (const candidate of candidates) {
+    const exe = resolveExecutable(candidate.command, root)
+    tried.push(candidate.command)
+    if (exe === '') continue
+    /* 传给工具的参数复制一份，避免用户配置/运行期改写共享常量 */
+    const args = Array.isArray(candidate.args) ? [...candidate.args] : []
+    /* clang-format 没有文件参数时按 C++ 解析；把真实文件名给它，.c/.h 才按 C 规则。 */
+    if (target.tool === 'clang-format' && !args.some((item) => String(item).startsWith('--assume-filename'))) args.push(`--assume-filename=${absolute}`)
+    if (target.tool === 'ruff' && candidate.command === 'ruff' && !args.some((item) => String(item).startsWith('--stdin-filename'))) args.push(`--stdin-filename=${absolute}`)
+    let result
+    try {
+      result = await runWithStdin(exe, args, content, { cwd: root, timeoutMs: 20000 })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+    }
+    if (result.code !== 0) {
+      const detail = result.stderr.trim().split(/\r?\n/)[0] || `exit ${result.code}`
+      throw new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+    }
+    if (result.stdout === '') return content
+    return eol === '' ? result.stdout : applyEol(result.stdout, eol)
+  }
+  throw new ApiError(
+    'format-tool-missing',
+    `缺少格式化工具：${spec?.label ?? target.tool}（${tried.join(' / ')}）；请安装后重试`,
+    422,
+  )
 }
 
 /** 项目自己的 .prettierrc / .editorconfig / overrides 优先；读不到（无配置或配置写错）用 Prettier 默认值，
@@ -341,7 +427,7 @@ async function runPrettier(content, parser, absolute, config) {
  * @returns {Promise<{content: string}>} 格式化后的完整文本
  */
 export async function formatDocument(body, env) {
-  const { absolute, parser } = prepare(body, env)
+  const { absolute, parser, external, root } = prepare(body, env)
   /* 与 format.range 同口径：给了 rangeStart/rangeEnd 就一并校验，
      避免两条路由对同一份入参给出不同的接受/拒绝结论。 */
   const hasRange = body.rangeStart !== undefined || body.rangeEnd !== undefined
@@ -353,8 +439,11 @@ export async function formatDocument(body, env) {
       throw new ApiError('bad-range', '选区范围无效', 400)
     }
   }
+  if (external !== null) {
+    return { content: await runExternal(body.content, external, absolute, root), formatter: external.tool }
+  }
   const config = await loadConfig(absolute)
-  return { content: await runPrettier(body.content, parser, absolute, config) }
+  return { content: await runPrettier(body.content, parser, absolute, config), formatter: 'prettier' }
 }
 
 /* ── 选区格式化 ─────────────────────────────────────────────────────── */
@@ -509,7 +598,7 @@ function keepOnlySelectedHunks(original, formatted, selStartLine, selEndLine) {
  * @returns {Promise<{content: string, changed: boolean}>}
  */
 export async function formatRange(body, env) {
-  const { absolute, parser } = prepare(body, env)
+  const { absolute, parser, external, root } = prepare(body, env)
   const original = body.content
   const rangeStart = Number(body.rangeStart)
   const rangeEnd = Number(body.rangeEnd)
@@ -517,8 +606,13 @@ export async function formatRange(body, env) {
   if (rangeStart < 0 || rangeEnd > original.length || rangeStart >= rangeEnd) {
     throw new ApiError('bad-range', '选区范围无效', 400)
   }
-  const config = await loadConfig(absolute)
-  const formatted = await runPrettier(original, parser, absolute, config)
+  let formatted
+  if (external !== null) {
+    formatted = await runExternal(original, external, absolute, root)
+  } else {
+    const config = await loadConfig(absolute)
+    formatted = await runPrettier(original, parser, absolute, config)
+  }
   if (formatted === original) return { content: original, changed: false }
   const starts = lineStarts(original)
   const selStartLine = lineIndexAt(starts, rangeStart)

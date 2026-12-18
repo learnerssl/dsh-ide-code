@@ -118,6 +118,7 @@ const DICT_ZH = {
   'palette.palette': '命令面板',
   'palette.runTask': '运行任务',
   'palette.insertSelectionRef': '插入选区引用到会话',
+  'palette.languageStatus': '查看当前文件语言能力',
   'palette.deleteLine': '删除当前行',
   'palette.selectAllOccurrences': '选中所有匹配项',
   'palette.nextProblem': '下一个问题',
@@ -470,6 +471,17 @@ const DICT_ZH = {
   'status.lines': '行',
   'status.encoding': 'UTF-8',
   'status.spaces': '空格: 2',
+  'status.languageBuiltin': '内置语义',
+  'status.languageBuiltinHint': 'JavaScript / TypeScript 由编辑器内置语义服务提供补全、诊断、跳转与重命名。',
+  'status.languageHighlightOnly': '仅高亮',
+  'status.languageHighlightOnlyHint': '该语言当前仅有语法高亮与正则定义搜索，未接入语义语言服务（补全 / 诊断 / 跳转可能不可用）。',
+  'status.languageMissing': '未连接语义服务',
+  'status.languageMissingHint': '该语言需要外部语言服务，但当前未安装或未配置。',
+  'status.languageReadyHint': '当前语言：{language}；语义服务：{server}（已就绪）。',
+  'status.languageFormatter': '格式化：{tool}',
+  'status.formatterMissing': '未安装',
+  'status.languageNoFile': '请先打开一个代码文件再查看语言能力。',
+  'status.languageNoFormat': '未配置',
   'common.refresh': '刷新',
   'common.cancel': '取消',
   'common.confirm': '确定',
@@ -522,6 +534,7 @@ const DICT_EN = {
   'palette.palette': 'Command palette',
   'palette.runTask': 'Run task',
   'palette.insertSelectionRef': 'Insert selection reference into chat',
+  'palette.languageStatus': 'Inspect language capabilities of current file',
   'palette.deleteLine': 'Delete current line',
   'palette.selectAllOccurrences': 'Select all occurrences',
   'palette.nextProblem': 'Next problem',
@@ -874,6 +887,17 @@ const DICT_EN = {
   'status.lines': 'lines',
   'status.encoding': 'UTF-8',
   'status.spaces': 'Spaces: 2',
+  'status.languageBuiltin': 'built-in semantics',
+  'status.languageBuiltinHint': 'JavaScript / TypeScript use the editor built-in language service for completion, diagnostics, go-to-definition and rename.',
+  'status.languageHighlightOnly': 'highlight only',
+  'status.languageHighlightOnlyHint': 'This language currently has only syntax highlighting and regex definition search; no semantic language server is connected.',
+  'status.languageMissing': 'language server missing',
+  'status.languageMissingHint': 'This language needs an external language server, but none is installed or configured.',
+  'status.languageReadyHint': 'Current language: {language}; language server: {server} (ready).',
+  'status.languageFormatter': 'Formatter: {tool}',
+  'status.formatterMissing': 'not installed',
+  'status.languageNoFile': 'Open a code file first to inspect its language capabilities.',
+  'status.languageNoFormat': 'not configured',
   'common.refresh': 'Refresh',
   'common.cancel': 'Cancel',
   'common.confirm': 'OK',
@@ -1335,13 +1359,14 @@ G.languageOfPath = function languageOfPath(path) {
     js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', es6: 'javascript', ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
     json: 'json', jsonc: 'json', json5: 'json', bowerrc: 'json', jshintrc: 'json', jscsrc: 'json', eslintrc: 'json', babelrc: 'json', har: 'json',
     md: 'markdown', markdown: 'markdown', mdown: 'markdown', mkdn: 'markdown', mkd: 'markdown', mdwn: 'markdown', mdtxt: 'markdown', mdtext: 'markdown', css: 'css',
-    scss: 'scss', less: 'less', html: 'html', htm: 'html', vue: 'html', svelte: 'html', astro: 'html', shtml: 'html', xhtml: 'html',
+    ...IDE_DIALECT_BY_EXTENSION,
+    scss: 'scss', less: 'less', html: 'html', htm: 'html', shtml: 'html', xhtml: 'html',
     mdoc: 'html', jsp: 'html', asp: 'html', aspx: 'html', jshtm: 'html', mdx: 'mdx', ejs: 'ejs', eta: 'ejs', hbs: 'handlebars',
     handlebars: 'handlebars', mustache: 'handlebars', pug: 'pug', jade: 'pug', njk: 'jinja', nunjucks: 'jinja', jinja: 'jinja', jinja2: 'jinja', j2: 'jinja',
     liquid: 'liquid', twig: 'twig', ftl: 'freemarker2', razor: 'razor', cshtml: 'razor', erb: 'erb', rhtml: 'erb', haml: 'haml', slim: 'slim',
     xml: 'xml', svg: 'xml', plist: 'xml', csproj: 'xml', xsd: 'xml', dtd: 'xml', ascx: 'xml', config: 'xml', props: 'xml',
     targets: 'xml', wxi: 'xml', wxl: 'xml', wxs: 'xml', xaml: 'xml', svgz: 'xml', opf: 'xml', xslt: 'xml', xsl: 'xml',
-    yaml: 'yaml', yml: 'yaml', toml: 'ini', ini: 'ini', cfg: 'ini', conf: 'ini', properties: 'ini', env: 'ini', gitconfig: 'ini',
+    yaml: 'yaml', yml: 'yaml', ini: 'ini', cfg: 'ini', conf: 'ini', properties: 'ini', env: 'ini', gitconfig: 'ini',
     py: 'python', pyw: 'python', rpy: 'python', cpy: 'python', gyp: 'python', gypi: 'python', sh: 'shell', bash: 'shell', zsh: 'shell',
     fish: 'shell', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell', bat: 'bat', cmd: 'bat', azcli: 'azcli', bicep: 'bicep', abap: 'abap',
     apex: 'apex', cls: 'apex', clj: 'clojure', cljs: 'clojure', cljc: 'clojure', edn: 'clojure', coffee: 'coffeescript', csp: 'csp', cypher: 'cypher',
@@ -1486,13 +1511,11 @@ const IDE_PIPELINE_SKIP_PATTERNS = [
   /\/test\//,
   /\/tests\//,
 ]
-/* 与 20-editor.js 的 IDE_FORMAT_LANGUAGES 保持一致；不能共用一个 const
-   （所有零件拼进同一个 factory 作用域，重名会 SyntaxError）。 */
-const IDE_PIPELINE_FORMAT_LANGUAGES = new Set(['php', 'javascript', 'typescript', 'json', 'css', 'scss', 'less', 'html', 'vue', 'svelte', 'markdown', 'yaml'])
-/* 与 20-editor.js 的 runLint 语言门一致：这些语言 Host 侧有真实诊断。 */
-const IDE_PIPELINE_LINT_LANGUAGES = new Set(['javascript', 'typescript', 'php', 'html', 'vue', 'svelte'])
-/* php/html/vue/svelte 里 <style>/<script> 的内嵌块诊断。 */
-const IDE_PIPELINE_EMBEDDED_LANGUAGES = new Set(['php', 'phtml', 'ctp', 'html', 'vue', 'svelte'])
+/* 保存流水线与编辑器共用 shared/languages.js 的能力矩阵（构建时已内联到同一作用域）。 */
+const IDE_PIPELINE_FORMAT_LANGUAGES = IDE_FORMAT_LANGUAGE_SET
+const IDE_PIPELINE_LINT_LANGUAGES = IDE_LINT_LANGUAGE_SET
+const IDE_PIPELINE_EMBEDDED_LANGUAGES = IDE_EMBEDDED_LANGUAGE_SET
+const IDE_PIPELINE_LSP_LANGUAGES = IDE_LSP_LANGUAGE_SET
 
 /** 行级粗比对：行数差 + 同行内容不同。不是 LCS，只用于「改动量够不够大」的判定。 */
 function ideChangedLineCount(before, after) {
@@ -1735,7 +1758,7 @@ G.savePipeline = {
           /* 诊断通道不可用不拦保存 */
         }
       }
-      if (language === 'php') {
+      if (IDE_PIPELINE_LSP_LANGUAGES.has(language)) {
         try {
           const result = await G.api('lsp.diagnostics', { root, path, language, content: text })
           const list = Array.isArray(result?.diagnostics) ? result.diagnostics : []
@@ -1743,7 +1766,7 @@ G.savePipeline = {
              `<script>` 里的 JS 一起读，遇到 `{list:"<?php … ?>"}` 这种对象字面量就报
              `':' expected.`（实测格式化把 PHP 调用拆成多行后必现，php -l 却是干净的）。
              语义错（Undefined variable/property、未知类型）照收，那些是真信号。 */
-          const usable = phpLintOk === true && phpLintErrors === 0
+          const usable = language === 'php' && phpLintOk === true && phpLintErrors === 0
             ? list.filter((item) => IDE_PIPELINE_SYNTAX_NOISE.test(String(item?.message ?? '')) !== true)
             : list
           severityErrors(usable, 'lsp')

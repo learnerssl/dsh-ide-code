@@ -1,0 +1,126 @@
+/**
+ * 外部工具（LSP / 格式化器）的可执行文件解析与启动。
+ *
+ * 难点只在 Windows：PATH 里的 npm 全局工具通常是 `.cmd` 包装，Node 在 shell:false
+ * 下不能直接 spawn；这里按 PATHEXT 找到文件，再通过 cmd.exe 调它。macOS 保持
+ * 直接 spawn，不经过 shell。
+ */
+import { spawn } from 'node:child_process'
+import { statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { delimiter, dirname, extname, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+function isFile(file) {
+  try {
+    return statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
+
+function pathExts() {
+  if (process.platform !== 'win32') return ['']
+  const raw = process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM'
+  return raw.split(';').filter(Boolean)
+}
+
+function dirsWith(root) {
+  const dirs = []
+  if (typeof root === 'string' && root !== '') dirs.push(join(root, 'node_modules', '.bin'))
+  dirs.push(join(dirname(dirname(fileURLToPath(import.meta.url))), 'node_modules', '.bin'))
+  const pathValue = process.env.PATH ?? process.env.Path ?? ''
+  for (const part of pathValue.split(delimiter)) if (part !== '') dirs.push(part)
+  if (process.platform === 'darwin') {
+    dirs.push('/opt/homebrew/bin', '/usr/local/bin', join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin'))
+  } else if (process.platform === 'win32') {
+    dirs.push(join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin'), join(process.env.LOCALAPPDATA ?? homedir(), 'Programs'))
+  }
+  return [...new Set(dirs)]
+}
+
+/** 解析命令为可执行文件绝对路径；找不到返回 ''。 */
+export function resolveExecutable(command, root = '') {
+  const value = String(command ?? '').trim()
+  if (value === '') return ''
+  const exts = pathExts()
+  const candidates = []
+  const hasSep = value.includes('/') || value.includes('\\')
+  if (isAbsolute(value) || hasSep) {
+    const bases = [value]
+    if (process.platform === 'win32' && extname(value) === '') for (const ext of exts) bases.push(`${value}${ext}`)
+    for (const base of bases) if (isFile(base)) return base
+    return ''
+  }
+  const dirs = dirsWith(root)
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const file = join(dir, `${value}${ext}`)
+      if (isFile(file)) return file
+      if (process.platform === 'win32' && ext === '' && isFile(join(dir, `${value}.exe`))) return join(dir, `${value}.exe`)
+    }
+  }
+  return ''
+}
+
+function quoteCmdToken(value) {
+  const text = String(value)
+  if (!/[\s"&|<>^()]/.test(text)) return text
+  return `"${text.replace(/"/g, '\\"')}"`
+}
+
+export function spawnExternal(exe, args, options = {}) {
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(exe)) {
+    const line = [exe, ...args].map(quoteCmdToken).join(' ')
+    /* cmd /s /c 要求整条命令再包一层引号，否则 exe 路径带空格时会被拆成两段。 */
+    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...options, shell: false, windowsVerbatimArguments: true })
+  }
+  return spawn(exe, args, { ...options, shell: false })
+}
+
+/** 通过 stdin 喂内容、收集 stdout；非零退出带 stderr 摘要。 */
+export function runWithStdin(exe, args, input, options = {}) {
+  const { cwd, timeoutMs = 15000, maxBytes = 8 * 1024 * 1024, env } = options
+  return new Promise((resolvePromise, rejectPromise) => {
+    let child
+    try {
+      child = spawnExternal(exe, args, { cwd, env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe'] })
+    } catch (error) {
+      rejectPromise(error)
+      return
+    }
+    const out = []
+    const err = []
+    let outBytes = 0
+    let errBytes = 0
+    let settled = false
+    const finish = (fn) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn()
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+      finish(() => rejectPromise(new Error(`工具执行超时：${exe}`)))
+    }, timeoutMs)
+    child.on('error', (error) => finish(() => rejectPromise(error)))
+    child.stdout.on('data', (chunk) => {
+      if (outBytes < maxBytes) {
+        out.push(chunk)
+        outBytes += chunk.length
+      }
+    })
+    child.stderr.on('data', (chunk) => {
+      if (errBytes < 16000) {
+        err.push(chunk)
+        errBytes += chunk.length
+      }
+    })
+    child.on('close', (code) => {
+      finish(() => resolvePromise({ code: code ?? 1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }))
+    })
+    child.stdin.on('error', () => { /* 子进程提前退出时由 close 统一报错 */ })
+    child.stdin.end(input)
+  })
+}

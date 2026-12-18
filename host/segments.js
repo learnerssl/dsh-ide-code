@@ -7,7 +7,7 @@
  */
 
 /** 会做内嵌切段的语言（Monaco languageId）。 */
-export const MARKUP_LANGUAGES = new Set(['php', 'phtml', 'ctp', 'html', 'htm', 'vue', 'svelte'])
+export const MARKUP_LANGUAGES = new Set(['php', 'phtml', 'ctp', 'html', 'htm', 'vue', 'svelte', 'astro'])
 
 /** 这些语言的文件整篇就是对应语言，没有内嵌块可找。 */
 export const WHOLE_FILE_KIND = {

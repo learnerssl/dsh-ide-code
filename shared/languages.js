@@ -1,0 +1,113 @@
+/**
+ * 跨语言能力的单一事实来源。
+ *
+ * Host 直接 import；客户端由 scripts/build-client.mjs 去掉 export 后内联，
+ * 因此这里不能 import 任何浏览器/Node 专属模块。改这里要同步跑
+ * `node scripts/build-client.mjs` 与 `node scripts/sync-language-docs.mjs`。
+ */
+
+/** Monaco languageId → 能力声明。未列出的语言按「仅高亮」处理。 */
+export const IDE_LANGUAGE_CAPABILITIES = {
+  javascript: { label: 'JavaScript', highlight: true, lsp: 'ts', format: 'prettier', lint: true, embedded: false, emmet: true, definition: true },
+  typescript: { label: 'TypeScript', highlight: true, lsp: 'ts', format: 'prettier', lint: true, embedded: false, emmet: true, definition: true },
+  php: { label: 'PHP', highlight: true, lsp: 'intelephense', format: 'prettier', lint: true, embedded: true, emmet: true, definition: true },
+  python: { label: 'Python', highlight: true, lsp: 'pyright', format: 'ruff', lint: true, embedded: false, emmet: false, definition: true },
+  json: { label: 'JSON', highlight: true, lsp: '', format: 'prettier', lint: false, embedded: false, emmet: false, definition: false },
+  css: { label: 'CSS', highlight: true, lsp: '', format: 'prettier', lint: false, embedded: false, emmet: true, definition: false },
+  scss: { label: 'SCSS', highlight: true, lsp: '', format: 'prettier', lint: false, embedded: false, emmet: true, definition: false },
+  less: { label: 'Less', highlight: true, lsp: '', format: 'prettier', lint: false, embedded: false, emmet: true, definition: false },
+  html: { label: 'HTML', highlight: true, lsp: '', format: 'prettier', lint: true, embedded: true, emmet: true, definition: false },
+  vue: { label: 'Vue', highlight: true, lsp: '', format: 'prettier', lint: true, embedded: true, emmet: true, definition: false },
+  svelte: { label: 'Svelte', highlight: true, lsp: '', format: 'prettier', lint: true, embedded: true, emmet: true, definition: false },
+  astro: { label: 'Astro', highlight: true, lsp: '', format: '', lint: true, embedded: true, emmet: true, definition: false },
+  markdown: { label: 'Markdown', highlight: true, lsp: '', format: 'prettier', lint: false, embedded: false, emmet: false, definition: false },
+  yaml: { label: 'YAML', highlight: true, lsp: '', format: 'prettier', lint: false, embedded: false, emmet: false, definition: false },
+  toml: { label: 'TOML', highlight: true, lsp: '', format: '', lint: false, embedded: false, emmet: false, definition: false },
+  go: { label: 'Go', highlight: true, lsp: 'gopls', format: 'gofmt', lint: true, embedded: false, emmet: false, definition: true },
+  java: { label: 'Java', highlight: true, lsp: 'jdtls', format: 'google-java-format', lint: true, embedded: false, emmet: false, definition: true },
+  rust: { label: 'Rust', highlight: true, lsp: 'rust-analyzer', format: 'rustfmt', lint: true, embedded: false, emmet: false, definition: true },
+  c: { label: 'C', highlight: true, lsp: 'clangd', format: 'clang-format', lint: true, embedded: false, emmet: false, definition: true },
+  cpp: { label: 'C++', highlight: true, lsp: 'clangd', format: 'clang-format', lint: true, embedded: false, emmet: false, definition: true },
+  csharp: { label: 'C#', highlight: true, lsp: 'csharp-ls', format: '', lint: true, embedded: false, emmet: false, definition: true },
+  kotlin: { label: 'Kotlin', highlight: true, lsp: 'kotlin-language-server', format: 'ktlint', lint: true, embedded: false, emmet: false, definition: true },
+  swift: { label: 'Swift', highlight: true, lsp: 'sourcekit-lsp', format: 'swift-format', lint: true, embedded: false, emmet: false, definition: true },
+  ruby: { label: 'Ruby', highlight: true, lsp: 'solargraph', format: '', lint: true, embedded: false, emmet: false, definition: true },
+  lua: { label: 'Lua', highlight: true, lsp: 'lua-language-server', format: 'stylua', lint: true, embedded: false, emmet: false, definition: true },
+  dart: { label: 'Dart', highlight: true, lsp: 'dart', format: '', lint: true, embedded: false, emmet: false, definition: true },
+  sql: { label: 'SQL', highlight: true, lsp: 'sqls', format: '', lint: true, embedded: false, emmet: false, definition: true },
+}
+
+/**
+ * 显式方言：这些扩展名不再被笼统映射到 html/ini。
+ * 客户端 15-template-languages 会为它们注册同名 Monaco languageId。
+ */
+export const IDE_DIALECT_BY_EXTENSION = {
+  vue: 'vue',
+  svelte: 'svelte',
+  astro: 'astro',
+  toml: 'toml',
+}
+
+/**
+ * LSP 服务清单。
+ * - bundled：插件自带 npm 服务，启动时从包内解析入口；缺失时才自动 npm install。
+ * - system：用户 PATH/项目本地已有的可执行文件；缺了只提示，不自动下载。
+ * - args 是默认参数，可在用户配置里覆盖。
+ */
+export const IDE_LSP_SERVERS = {
+  pyright: { label: 'Pyright', bundled: ['node_modules', 'pyright', 'langserver.index.js'], command: 'pyright-langserver', args: ['--stdio'] },
+  intelephense: { label: 'Intelephense', bundled: ['node_modules', 'intelephense', 'lib', 'intelephense.js'], command: 'intelephense', args: ['--stdio'] },
+  gopls: { label: 'gopls', command: 'gopls', args: ['serve'] },
+  jdtls: { label: 'jdtls', command: 'jdtls', args: [] },
+  'rust-analyzer': { label: 'rust-analyzer', command: 'rust-analyzer', args: [] },
+  clangd: { label: 'clangd', command: 'clangd', args: [] },
+  'csharp-ls': { label: 'csharp-ls', command: 'csharp-ls', args: [] },
+  'kotlin-language-server': { label: 'kotlin-language-server', command: 'kotlin-language-server', args: [] },
+  'sourcekit-lsp': { label: 'sourcekit-lsp', command: 'sourcekit-lsp', args: [] },
+  solargraph: { label: 'solargraph', command: 'solargraph', args: ['stdio'] },
+  'lua-language-server': { label: 'lua-language-server', command: 'lua-language-server', args: [] },
+  dart: { label: 'Dart Language Server', command: 'dart', args: ['language-server'] },
+  sqls: { label: 'sqls', command: 'sqls', args: [] },
+  ts: { label: 'TypeScript', builtin: true },
+}
+
+/**
+ * 外部格式化器。全部走 stdin → stdout，不要求工具改写项目文件。
+ * fallback 按顺序探测（例如 Python 先用 ruff，再退 black）。
+ */
+export const IDE_FORMAT_TOOLS = {
+  prettier: { label: 'Prettier', kind: 'prettier' },
+  gofmt: { label: 'gofmt', command: 'gofmt', args: [] },
+  ruff: { label: 'ruff', fallback: [
+    { command: 'ruff', args: ['format', '-'] },
+    { command: 'black', args: ['-'] },
+  ] },
+  'google-java-format': { label: 'google-java-format', command: 'google-java-format', args: ['-'] },
+  rustfmt: { label: 'rustfmt', command: 'rustfmt', args: ['--emit', 'stdout'] },
+  'clang-format': { label: 'clang-format', command: 'clang-format', args: [] },
+  ktlint: { label: 'ktlint', command: 'ktlint', args: ['-F', '--stdin'] },
+  'swift-format': { label: 'swift-format', command: 'swift-format', args: [] },
+  stylua: { label: 'StyLua', command: 'stylua', args: ['-'] },
+}
+
+export const IDE_LSP_LANGUAGES_LIST = Object.keys(IDE_LANGUAGE_CAPABILITIES).filter((language) => {
+  const server = IDE_LANGUAGE_CAPABILITIES[language].lsp
+  return server !== '' && server !== 'ts'
+})
+export const IDE_DEFINITION_LANGUAGES_LIST = Object.keys(IDE_LANGUAGE_CAPABILITIES).filter((language) => IDE_LANGUAGE_CAPABILITIES[language].definition === true)
+export const IDE_FORMAT_LANGUAGES_LIST = Object.keys(IDE_LANGUAGE_CAPABILITIES).filter((language) => IDE_LANGUAGE_CAPABILITIES[language].format !== '')
+export const IDE_LINT_LANGUAGES_LIST = Object.keys(IDE_LANGUAGE_CAPABILITIES).filter((language) => IDE_LANGUAGE_CAPABILITIES[language].lint === true)
+export const IDE_EMBEDDED_LANGUAGES_LIST = Object.keys(IDE_LANGUAGE_CAPABILITIES).filter((language) => IDE_LANGUAGE_CAPABILITIES[language].embedded === true)
+export const IDE_EMMET_LANGUAGES_LIST = Object.keys(IDE_LANGUAGE_CAPABILITIES).filter((language) => IDE_LANGUAGE_CAPABILITIES[language].emmet === true)
+
+export const IDE_LSP_LANGUAGE_SET = new Set(IDE_LSP_LANGUAGES_LIST)
+export const IDE_DEFINITION_LANGUAGE_SET = new Set(IDE_DEFINITION_LANGUAGES_LIST)
+export const IDE_FORMAT_LANGUAGE_SET = new Set(IDE_FORMAT_LANGUAGES_LIST)
+export const IDE_LINT_LANGUAGE_SET = new Set(IDE_LINT_LANGUAGES_LIST)
+export const IDE_EMBEDDED_LANGUAGE_SET = new Set(IDE_EMBEDDED_LANGUAGES_LIST)
+export const IDE_EMMET_LANGUAGE_SET = new Set(IDE_EMMET_LANGUAGES_LIST)
+
+/** 未在矩阵中声明的语言返回 null；调用方据此显示「仅高亮」。 */
+export function ideCapabilitiesOf(language) {
+  return IDE_LANGUAGE_CAPABILITIES[language] ?? null
+}

@@ -21,7 +21,8 @@ const partsDir = join(root, 'src', 'client')
 const PARTS = ['00-core.js', '10-icons.js', '20-editor.js']
 
 const editorSource = readFileSync(join(partsDir, '20-editor.js'), 'utf8')
-const source = PARTS.map((name) => `\n/* ───── ${name} ───── */\n${readFileSync(join(partsDir, name), 'utf8')}`).join('\n')
+const sharedSource = readFileSync(join(root, 'shared', 'languages.js'), 'utf8').replace(/^export\s+/gm, '')
+const source = `\n/* ───── shared/languages.js ───── */\n${sharedSource}\n` + PARTS.map((name) => `\n/* ───── ${name} ───── */\n${readFileSync(join(partsDir, name), 'utf8')}`).join('\n')
 
 /* ── 最小 React 桩：支持函数组件单次渲染时的 hooks 顺序 ───────────────── */
 function createRuntime() {

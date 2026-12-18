@@ -782,6 +782,7 @@ G.COMMAND_ENTRIES = [
   ['quickOutline', 'palette.quickOutline'],
   ['runTask', 'palette.runTask'],
   ['insertSelectionRef', 'palette.insertSelectionRef'],
+  ['languageStatus', 'palette.languageStatus'],
   ['save', 'shortcuts.save'],
   ['commit', 'palette.commit'],
   ['closeTab', 'shortcuts.closeTab'],

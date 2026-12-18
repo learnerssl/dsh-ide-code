@@ -14,6 +14,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ApiError, badRequest, mimeOf } from './context.js'
 import { dropAllSessions, registerLsp } from './lsp.js'
+import { IDE_DIALECT_BY_EXTENSION } from '../shared/languages.js'
 
 const TEXT_LIMIT = 4 * 1024 * 1024
 const runCommand = promisify(execFile)
@@ -64,7 +65,8 @@ export const LANG_BY_EXT = {
   json: 'json', jsonc: 'json', json5: 'json', bowerrc: 'json', jshintrc: 'json', jscsrc: 'json', eslintrc: 'json', babelrc: 'json', har: 'json',
   md: 'markdown', markdown: 'markdown', mdown: 'markdown', mkdn: 'markdown', mkd: 'markdown', mdwn: 'markdown', mdtxt: 'markdown', mdtext: 'markdown',
   css: 'css', scss: 'scss', less: 'less',
-  html: 'html', htm: 'html', vue: 'html', svelte: 'html', astro: 'html',
+  ...IDE_DIALECT_BY_EXTENSION,
+  html: 'html', htm: 'html',
   shtml: 'html', xhtml: 'html', mdoc: 'html', jsp: 'html', asp: 'html', aspx: 'html', jshtm: 'html',
   mdx: 'mdx',
   ejs: 'ejs', eta: 'ejs',
@@ -77,7 +79,7 @@ export const LANG_BY_EXT = {
   xml: 'xml', svg: 'xml', plist: 'xml', csproj: 'xml',
   xsd: 'xml', dtd: 'xml', ascx: 'xml', config: 'xml', props: 'xml', targets: 'xml',
   wxi: 'xml', wxl: 'xml', wxs: 'xml', xaml: 'xml', svgz: 'xml', opf: 'xml', xslt: 'xml', xsl: 'xml',
-  yaml: 'yaml', yml: 'yaml', toml: 'ini', ini: 'ini', cfg: 'ini', conf: 'ini', properties: 'ini', env: 'ini', gitconfig: 'ini',
+  yaml: 'yaml', yml: 'yaml', ini: 'ini', cfg: 'ini', conf: 'ini', properties: 'ini', env: 'ini', gitconfig: 'ini',
   py: 'python', pyw: 'python', rpy: 'python', cpy: 'python', gyp: 'python', gypi: 'python',
   sh: 'shell', bash: 'shell', zsh: 'shell', fish: 'shell', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell',
   bat: 'bat', cmd: 'bat', azcli: 'azcli', bicep: 'bicep', abap: 'abap', apex: 'apex', cls: 'apex',
