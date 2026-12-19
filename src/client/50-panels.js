@@ -693,7 +693,7 @@ G.Explorer = function Explorer(props) {
             single
               ? h(G.MenuItem, { icon: 'folder-open', label: t('explorer.revealInFinder'), onClick: closeAnd(() => revealPath(menu.path)) })
               : null,
-            single && menu.kind !== 'dir'
+            single && menu.path !== ''
               ? h(G.MenuItem, { icon: 'pencil', label: t('explorer.rename'), onClick: closeAnd(() => props.onRename?.(menu.path)) })
               : null,
             single

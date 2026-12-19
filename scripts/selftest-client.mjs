@@ -958,5 +958,14 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('commit hint is platform-neutral (no hardcoded ⌘)', messages.length === 2 && messages.every((message) => !message.includes('⌘')), JSON.stringify(messages))
 }
 
+/* 资源管理器右键：文件夹也要有「重命名」。曾因 `menu.kind !== 'dir'` 把目录排除，
+   而 F2（onRename）和 submitModal 的 fs.rename + moveOpenPaths 本就支持目录，仅右键入口缺失。 */
+{
+  const panelsSource = readFileSync(join(root, 'src/client/50-panels.js'), 'utf8')
+  const renameLine = panelsSource.split('\n').find((line) => line.includes("label: t('explorer.rename')"))
+  const renameGate = renameLine === undefined ? '' : panelsSource.split('\n')[panelsSource.split('\n').indexOf(renameLine) - 1]
+  check('explorer context menu exposes rename for folders', typeof renameLine === 'string' && !renameGate.includes("menu.kind !== 'dir'") && renameGate.includes('single'), `gate=${renameGate.trim()}`)
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
