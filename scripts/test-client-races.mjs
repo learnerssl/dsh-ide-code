@@ -62,6 +62,17 @@ function extractCallback(src, marker) {
   return src.slice(arrow, matchingBrace(src, open) + 1);
 }
 
+function extractUseCallback(src, name) {
+  const marker = `const ${name} = useCallback(`;
+  const at = src.indexOf(marker);
+  if (at < 0) throw new Error(`missing callback ${name}`);
+  const start = at + marker.length;
+  const arrow = src.indexOf('=>', start);
+  const open = src.indexOf('{', arrow);
+  if (arrow < 0 || open < 0) throw new Error(`missing arrow ${name}`);
+  return src.slice(start, matchingBrace(src, open) + 1);
+}
+
 function createMiniReact() {
   let hooks = [];
   let cleanups = [];
@@ -487,6 +498,65 @@ function check(name, condition, detail) {
     check('合并保存再次冲突时保留右侧草稿并刷新左侧到最新磁盘', ok === false && tab.kind === 'diff' && tab.diff?.merge === true && tab.diff?.left === 'REMOTE AGAIN' && tab.diff?.mergeBaseRevision === 'r4' && tab.content === 'MY MERGE' && tab.savedContent === 'REMOTE AGAIN' && tab.revision === 'r4' && tab.dirty === true, JSON.stringify(tab));
     check('合并保存再次冲突时备份草稿并提示', env.state.backedUp === true && env.state.banners.at(-1) === 'editor.mergeChangedAgain' && env.state.actions.at(-1)?.label === 'editor.saveMerge', JSON.stringify(env.state.banners));
   }
+}
+
+// 10. 工作区符号实时搜索：旧响应、关闭/取消后的响应不覆盖；空语言不发送 language
+{
+  const calls = [], timers = [], pickers = [];
+  let picker = null, banner = null, ref = { current: null };
+  let apiImpl = async () => ({ symbols: [] });
+  const setPicker = (next) => { picker = typeof next === 'function' ? next(picker) : next; pickers.push(picker); };
+  const window = {
+    setTimeout: (fn, ms) => { const item = { fn, ms, cleared: false }; timers.push(item); return item; },
+    clearTimeout: (item) => { if (item) item.cleared = true; },
+  };
+  const ctx = vm.createContext({
+    symbolSearchRef: ref, setPicker, setBanner: (value) => { banner = value; }, window,
+    G: {
+      api: (method, body) => { calls.push({ method, body }); return apiImpl(method, body); },
+      workspaceSymbolItems: (value) => (value.symbols ?? []).map((s) => ({ id: s.path, label: s.name, path: s.path, line: s.line, column: s.column })),
+      errorText: (error) => String(error?.message ?? error),
+    },
+  });
+  const cancel = vm.runInNewContext(`(${extractUseCallback(appSrc, 'cancelSymbolSearch')})`, ctx);
+  ctx.cancelSymbolSearch = cancel;
+  const runSearch = vm.runInNewContext(`(${extractCallback(appSrc, 'const runWorkspaceSymbolSearch = useCallback(')})`, ctx);
+  const handleQuery = vm.runInNewContext(`(${extractUseCallback(appSrc, 'handleSymbolQuery')})`, vm.createContext({ ...ctx, symbolSearchRef: ref, setPicker, window, runWorkspaceSymbolSearch: runSearch }));
+
+  const pending = new Map();
+  apiImpl = (method, body) => new Promise((resolve) => pending.set(body.query, resolve));
+  const state = { root: '/proj', language: 'go', seq: 1, timer: null, query: '' };
+  ref.current = state;
+  picker = { kind: 'symbols', items: [], loading: true };
+  handleQuery('g');
+  const firstTimer = timers.at(-1);
+  check('工作区符号输入按 180ms 防抖调度', firstTimer?.ms === 180 && calls.length === 0, JSON.stringify(timers));
+  firstTimer.cleared = true; firstTimer.fn();
+  handleQuery('gr');
+  const secondTimer = timers.at(-1);
+  secondTimer.cleared = true; secondTimer.fn();
+  check('工作区符号搜索携带项目根与探测语言', calls.length === 2 && calls[0].body.query === 'g' && calls[1].body.query === 'gr' && calls[1].body.language === 'go' && calls[1].method === 'lsp.workspaceSymbols', JSON.stringify(calls));
+  pending.get('gr')({ symbols: [{ name: 'main', path: 'main.go', line: 3, column: 1 }] });
+  await tick();
+  check('较新的符号响应刷新列表并结束加载', picker.loading === false && picker.items.length === 1 && picker.items[0].label === 'main', JSON.stringify(picker));
+  pending.get('g')({ symbols: [{ name: 'old', path: 'old.go', line: 1, column: 1 }] });
+  await tick();
+  check('较早的符号响应晚到时不覆盖新结果', picker.items.length === 1 && picker.items[0].label === 'main', JSON.stringify(picker));
+  handleQuery('m');
+  const thirdTimer = timers.at(-1); thirdTimer.cleared = true; thirdTimer.fn();
+  cancel();
+  picker = null; // onClose 先取消搜索再关闭弹窗
+  pending.get('m')({ symbols: [{ name: 'late', path: 'late.go', line: 1, column: 1 }] });
+  await tick();
+  check('关闭/取消后未完成的符号响应不再写回', ref.current === null && picker === null, JSON.stringify(picker));
+
+  const emptyLangState = { root: '/proj', language: '', seq: 3, timer: null, query: '' };
+  ref.current = emptyLangState;
+  picker = { kind: 'symbols', items: [], loading: true };
+  apiImpl = async () => ({ symbols: [], truncated: true });
+  await runSearch('abc', emptyLangState, 3);
+  const lastCall = calls.at(-1);
+  check('无外部 LSP 语言时不发送 language 字段并透传截断提示', lastCall.body.root === '/proj' && lastCall.body.query === 'abc' && !('language' in lastCall.body) && picker.loading === false && picker.truncated === true, JSON.stringify({ lastCall, picker }));
 }
 
 const failed = results.filter((r) => !r.pass);

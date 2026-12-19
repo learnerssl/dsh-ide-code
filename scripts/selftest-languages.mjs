@@ -4,7 +4,7 @@
  * 不启动 Harness；外部格式化器用项目 node_modules/.bin 下的假 ruff 验证。
  */
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -274,6 +274,7 @@ try {
     writeFileSync(fakeServer, [
       "import { pathToFileURL } from 'node:url'",
       "import { join } from 'node:path'",
+      "import { writeFileSync } from 'node:fs'",
       'let buffer = Buffer.alloc(0)',
       'const send = (value) => {',
       '  const body = Buffer.from(JSON.stringify(value), "utf8")',
@@ -315,6 +316,7 @@ try {
       '      ] })',
       '    }',
       '    if (message.method === "workspace/symbol") {',
+      '      writeFileSync(join(process.argv[2], "workspace-query.json"), JSON.stringify(message.params ?? null), "utf8")',
       '      const main = pathToFileURL(join(process.argv[2], "main.go")).href',
       '      send({ jsonrpc: "2.0", id: message.id, result: [',
       '        { name: "main", kind: 12, containerName: "main", location: { uri: main, range: { start: { line: 2, character: 0 }, end: { line: 2, character: 4 } } } },',
@@ -365,10 +367,13 @@ try {
       assert.deepEqual(actions.actions.map((item) => item.title), ['Rename main to run', 'Duplicate'])
       assert.equal(actions.actions[0].isPreferred, true)
       assert.deepEqual(actions.actions[0].edits, [{ path: 'main.go', line: 3, column: 10, endLine: 3, endColumn: 14, newText: 'run' }])
-      const symbols = await routes['lsp.workspaceSymbols']({ root, language: 'go', query: 'main' })
+      writeFileSync(join(root, 'go.mod'), 'module example.com/demo\n\ngo 1.22\n', 'utf8')
+      const symbols = await routes['lsp.workspaceSymbols']({ root, query: 'main' })
       assert.equal(symbols.source, 'lsp')
       assert.equal(symbols.language, 'go')
       assert.deepEqual(symbols.symbols, [{ name: 'main', kind: 12, container: 'main', path: 'main.go', line: 3, column: 1 }])
+      const recordedQuery = JSON.parse(readFileSync(join(root, 'workspace-query.json'), 'utf8'))
+      assert.equal(recordedQuery.query, 'main')
     } finally {
       dropSessions(root)
       if (old === undefined) delete process.env.IDE_CODE_LSP_CONFIG

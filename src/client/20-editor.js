@@ -1168,6 +1168,15 @@ const IDE_EMMET_LANGUAGES = IDE_EMMET_LANGUAGE_SET
    Monaco 的 php tokenizer 只做高亮内嵌，没有对应语言服务，所以补全与悬停原先
    一律交给 intelephense —— 在 <style> 里会给出 HTML 标签。这里按光标所在段分发。 */
 const IDE_EMBEDDED_LANGUAGES = IDE_EMBEDDED_LANGUAGE_SET
+/* 本地语法检查目前只覆盖 JS/TS（Host tsc/eslint）与 PHP（php -l）；其余语言按能力矩阵
+   走外部 LSP 语义诊断和/或内嵌块诊断。三路可叠加（PHP 同时走全部三路）。 */
+const IDE_LOCAL_LINT_LANGUAGES = new Set(['javascript', 'typescript', 'php'])
+function ideLintCapabilities(language) {
+  const local = IDE_LOCAL_LINT_LANGUAGES.has(language)
+  const lsp = IDE_LSP_LANGUAGES.has(language)
+  const embedded = IDE_EMBEDDED_LANGUAGES.has(language)
+  return { local, lsp, embedded, any: local || lsp || embedded }
+}
 
 /* F2 重命名的黑名单：伪变量与语言关键字。
    这些词没有「可重命名的引用」—— intelephense 对 `$this` 只回光标自己那一处，
@@ -3342,9 +3351,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             const runLint = async (model, path) => {
               if (model === null || model === undefined || typeof path !== 'string' || path === '') return
               const language = typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''
-              /* php 也走这条通道：Host 端用 php -l 做语法检查（本机无 php，走 Docker）。
-                 php/html/vue/svelte 里的 <style>/<script> 另走 embedded.diagnostics。 */
-              if (language !== 'javascript' && language !== 'typescript' && language !== 'php' && language !== 'html' && language !== 'vue' && language !== 'svelte') return
+              /* 三路按 shared/languages.js 能力矩阵分发：本地语法（JS/TS/PHP）、外部 LSP
+                 （Python/Go/Java/Rust 等）与内嵌块（html/vue/svelte/astro/php）。
+                 没有任何诊断能力的语言才直接返回，避免每个键都发一轮无效请求。 */
+              const lintCaps = ideLintCapabilities(language)
+              if (!lintCaps.any) return
               const root = modelsRootRef.current
               if (root === null || root === undefined || root === '') return
               const version = typeof model.getVersionId === 'function' ? model.getVersionId() : 0
@@ -3352,21 +3363,19 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                  大文件下等于整篇文档复制三遍并跨 IPC 传三份。末尾的 versionId 校验仍会让
                  编辑期间的旧结果作废，复用同一份内容不改变行为。 */
               const content = model.getValue()
-              let result = null
-              if (language === 'php' || language === 'javascript' || language === 'typescript') {
+              let result = { diagnostics: [] }
+              if (lintCaps.local) {
                 try {
                   result = await G.api('lint.javascript', { root, path, language, content })
                 } catch {
                   return
                 }
-              } else {
-                /* html/vue/svelte 没有 lint.javascript 的语法检查，只靠内嵌块诊断 */
-                result = { diagnostics: [] }
               }
               /* PHP 再叠一层语义诊断（intelephense）：php -l 只查语法，
-                 写错方法名 / 类名 / 参数个数它一律放行。语义层失败不能影响语法诊断。 */
+                 写错方法名 / 类名 / 参数个数它一律放行。Python/Go/Java/Rust 等
+                 没有本地检查，语义诊断就是唯一来源。语义层失败不能影响语法诊断。 */
               let semantic = []
-              if (IDE_LSP_LANGUAGES.has(language)) {
+              if (lintCaps.lsp) {
                 try {
                   const extra = await G.api('lsp.diagnostics', { root, path, language, content })
                   semantic = Array.isArray(extra?.diagnostics) ? extra.diagnostics : []
@@ -3376,7 +3385,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               }
               /* 内嵌块诊断：intelephense 只看 PHP 段，<style> 里的 CSS 拼错、HTML 标签没闭合它不报。
                  失败一律吞掉，不能连累已有诊断。 */
-              if (IDE_EMBEDDED_LANGUAGES.has(language)) {
+              if (lintCaps.embedded) {
                 try {
                   const extra = await G.api('embedded.diagnostics', { root, path, language, content })
                   const list = Array.isArray(extra?.diagnostics) ? extra.diagnostics : []
@@ -4411,6 +4420,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     resetProviders: ideResetProviders,
     providerSlots: ideProviderSlots,
     embeddedLanguages: IDE_EMBEDDED_LANGUAGES,
+    lintCapabilities: ideLintCapabilities,
     snippetRule: IDE_SNIPPET_RULE,
     lineLength: ideLineLength,
     renameEdits: ideRenameEdits,

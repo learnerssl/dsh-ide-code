@@ -1,5 +1,12 @@
 # 更新日志
 
+## 未发布
+
+### 修复
+
+- **外部 LSP 实时诊断未接入编辑器**：`runLint` 的入口白名单此前只允许 JavaScript / TypeScript / PHP / HTML / Vue / Svelte，Python（Pyright）、Go（gopls）、Java（jdtls）、Rust（rust-analyzer）、C/C++（clangd）、C#（csharp-ls）、Kotlin、Swift、Ruby、Lua、Dart、SQL 虽然已在能力矩阵中声明诊断并通过 Host 测试，编辑器中却从未触发 `lsp.diagnostics`。现按 `shared/languages.js` 的能力矩阵统一分发本地语法检查（JS/TS/PHP）、外部 LSP 语义诊断和内嵌块诊断三路，互不阻塞；同时把 `ideLintCapabilities` 暴露给单测覆盖全部语言。
+- **工作区符号搜索只认当前标签语言且不随输入刷新**：`⌘T` 原先只按打开时标签的 LSP 语言请求一次 `workspace/symbol`，且在 JS/TS 文件中即使项目是 Go/Java/Rust 也不会询问已安装的语言服务。现在 Host 在未指定语言时按项目根标记文件与源码扩展名探测外部 LSP（PHP、Python、Go、Rust、Java、Kotlin、C#、C/C++、Ruby、Swift、Dart、Lua，clangd 去重），客户端弹窗输入 180ms 防抖实时搜索、忽略过期响应并在关闭/切换项目时取消；结果超过 300 条时在弹窗内提示。原有本地声明扫描兜底保留。
+
 ## 1.16.0（2026-12-19）
 
 ### 新增

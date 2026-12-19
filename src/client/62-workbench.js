@@ -286,7 +286,10 @@ G.PickerOverlay = function PickerOverlay(props) {
   const listRef = useRef(null)
   const items = Array.isArray(props.items) ? props.items : []
   const mode = props.mode === 'fuzzy' ? 'fuzzy' : 'text'
-  const filtered = useMemo(() => G.pickerFilter(items, query, mode), [items, query, mode])
+  /* 工作区符号已在 Host 按 query 过滤（LSP 可能有模糊/缩写匹配），客户端不再二次过滤，
+     否则服务端返回的合法结果会被「必须包含完整输入」筛掉；普通文件/任务列表仍走本地过滤。 */
+  const filterLocally = props.filterLocally !== false
+  const filtered = useMemo(() => (filterLocally ? G.pickerFilter(items, query, mode) : items.slice(0, 300)), [items, query, mode, filterLocally])
   const active = filtered.length === 0 ? -1 : Math.min(Math.max(index, 0), filtered.length - 1)
 
   useEffect(() => {
@@ -308,6 +311,7 @@ G.PickerOverlay = function PickerOverlay(props) {
 
   const pick = (item) => {
     if (item === undefined || item === null) return
+    if (props.loading === true) return
     props.onPick?.(item)
   }
 
@@ -368,12 +372,19 @@ G.PickerOverlay = function PickerOverlay(props) {
         spellCheck: false,
         placeholder: props.placeholder ?? '',
         value: query,
-        onInput: (event) => setQuery(event.target.value),
+        onInput: (event) => {
+          const next = event.target.value
+          setQuery(next)
+          if (typeof props.onQueryChange === 'function') props.onQueryChange(next)
+        },
         onKeyDown,
         style: { margin: '8px 12px 6px' },
       }),
+      props.noticeText === undefined || props.noticeText === ''
+        ? null
+        : h('div', { className: 'ide-hint', style: { padding: '0 14px 6px' } }, props.noticeText),
       props.loading === true
-        ? h('div', { className: 'ide-hint', style: { padding: '10px 14px' } }, t('quickOpen.loading'))
+        ? h('div', { className: 'ide-hint', style: { padding: '10px 14px' } }, props.loadingText ?? t('quickOpen.loading'))
         : null,
       filtered.length === 0 && props.loading !== true
         ? h('div', { className: 'ide-hint', style: { padding: '10px 14px' } }, props.emptyText ?? '')

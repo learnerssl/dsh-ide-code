@@ -1205,6 +1205,32 @@ test('savePipeline 语言表覆盖 php/html/js/css', () => {
   assert.equal(internals.lintLanguages.has('css'), false)
 })
 
+test('编辑器内联诊断能力覆盖全部外部 LSP 语言与内嵌语言', () => {
+  const { G } = createIdeModule()
+  const internals = G.EditorPane.internals
+  const caps = internals.lintCapabilities
+  assert.equal(typeof caps, 'function')
+  for (const language of ['python', 'go', 'java', 'rust', 'c', 'cpp', 'csharp', 'kotlin', 'swift', 'ruby', 'lua', 'dart', 'sql']) {
+    const value = caps(language)
+    assert.equal(value.lsp, true, `${language} 应走 lsp.diagnostics`)
+    assert.equal(value.local, false, `${language} 不应调用本地 lint.javascript`)
+    assert.equal(value.any, true, `${language} 应被 runLint 处理`)
+  }
+  for (const language of internals.lspLanguages) {
+    assert.equal(caps(language).lsp, true, `${language} 在 LSP 语言表中却没有诊断能力`)
+    assert.equal(caps(language).any, true, `${language} 应被 runLint 处理`)
+  }
+  assert.deepEqual(caps('php'), { local: true, lsp: true, embedded: true, any: true })
+  assert.deepEqual(caps('javascript'), { local: true, lsp: false, embedded: false, any: true })
+  assert.deepEqual(caps('typescript'), { local: true, lsp: false, embedded: false, any: true })
+  for (const language of ['html', 'vue', 'svelte', 'astro']) {
+    assert.deepEqual(caps(language), { local: false, lsp: false, embedded: true, any: true }, language)
+  }
+  for (const language of ['css', 'scss', 'json', 'markdown', 'yaml', 'toml']) {
+    assert.equal(caps(language).any, false, `${language} 没有诊断能力`)
+  }
+})
+
 test('prepare 整理开启时用 format.document 的结果', async () => {
   const { G } = createIdeModule({ localStorage: createLocalStorageStub() })
   const calls = []

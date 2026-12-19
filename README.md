@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-224%20%2F%20460%20%2F%2018%20%2F%2099-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-228%20%2F%20463%20%2F%2018%20%2F%20100-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -152,8 +152,8 @@ cd dsh-ide-code && npm install --omit=dev
 - **重开刚关闭的标签**：`⌘⇧T`（Windows `Ctrl+Shift+T`）按项目记录最近关闭的普通文件标签位置，最多 20 个，已删除的文件自动跳过继续找更早的一个；只记路径与行列，不重新打开虚拟 diff/Graph 标签；
 - **⌘/Ctrl + 点击 / F12 跳转定义**：JS/TS 走 Monaco 内置 TypeScript 语言服务（点击前按需把 import 依赖加载进 Monaco）；PHP / Python / Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 走各自 LSP 服务（见下方能力矩阵）；未运行或未配置语言服务器时回退项目级声明搜索。目标文件未打开时，会等标签页和 Monaco 模型真正切过去后再落光标/滚动，`⌘+点击`、F12 和搜索结果都定位准确；多个真正同名的声明才弹「跳转到定义」列表；按住 ⌘/Ctrl 悬停可跳转符号显示下划线 + 手型光标。
 - **跳转历史（后退 / 前进）**：F12、⌘/Ctrl+点击、`⌘T` 工作区符号、问题面板、终端链接与切换标签都会记下跳转前的位置；macOS 用 `⌃-` / `⌃⇧-`（不占用 Option+方向键），Windows 用 `Alt+←` / `Alt+→`（不占用 Ctrl+-），也可点标签栏左侧的 ← / → 按钮。历史按项目隔离、只存内存，每侧最多 50 条并合并连续相同位置；跳到已关闭或已删除的文件会尝试重新打开，失败时保留原历史。命令面板同样提供「后退 / 前进」。
-- **标准 LSP 重命名 / 快速修复 / 工作区符号**：F2 重命名优先请求语言服务的 `textDocument/rename`，支持 `changes` 与 `documentChanges` 两种 WorkspaceEdit；先校验并算好涉及的所有文件再落盘，避免编辑范围非法/重叠时改到一半留下半套改名，含项目外路径、文件级操作或非法/重叠范围时整批拒绝并提示；服务明确不支持 rename 时才回退到原来的引用文本替换，超时或服务内部报错直接提示。`⌘.` 快速修复在插件自带 PHP 修复之外，合并语言服务返回的 `quickfix` / `source.organizeImports` / `source.fixAll`（只接受当前文件内的合法编辑，去重、上限 50，跨文件或文件级操作不展示）。`⌘T` 打开工作区符号，优先用 `workspace/symbol`，没有语言服务时扫描项目内 JS/TS/Python 等声明（跳过 `node_modules`），选中直接跳到声明位置。
-- **跨语言能力矩阵与状态可见**：所有语言能力声明都来自 `shared/languages.js` 一张表，客户端语言集合、跳转/格式化/诊断/内嵌语言列表、Host 的 LSP 路由与文档表格都由它派生，不再各处硬编码。状态栏和命令面板显示当前语言的真实能力：`仅高亮（未接语义服务）`、`LSP 服务缺失`、外部格式化器是否可用；没有对应能力的语言会明确说明，不会静默无功能。`.vue` / `.svelte` / `.astro` / `.toml` 使用各自显式的语言 ID，不再笼统落到 HTML / INI；
+- **标准 LSP 重命名 / 快速修复 / 工作区符号**：F2 重命名优先请求语言服务的 `textDocument/rename`，支持 `changes` 与 `documentChanges` 两种 WorkspaceEdit；先校验并算好涉及的所有文件再落盘，避免编辑范围非法/重叠时改到一半留下半套改名，含项目外路径、文件级操作或非法/重叠范围时整批拒绝并提示；服务明确不支持 rename 时才回退到原来的引用文本替换，超时或服务内部报错直接提示。`⌘.` 快速修复在插件自带 PHP 修复之外，合并语言服务返回的 `quickfix` / `source.organizeImports` / `source.fixAll`（只接受当前文件内的合法编辑，去重、上限 50，跨文件或文件级操作不展示）。`⌘T` 打开工作区符号：输入时防抖实时请求 `workspace/symbol`（旧请求/关闭弹窗后返回的结果不会覆盖界面），不依赖当前标签语言——有外部语言服务标记（如 `go.mod`、`Cargo.toml`、`pom.xml`、`pyproject.toml`、`Package.swift` 或根目录对应源码）时自动询问对应服务，没有可用的语言服务则扫描项目内 JS/TS/Python 等声明（跳过 `node_modules`）；超过 300 条时在弹窗内提示继续输入缩小范围，选中直接跳到声明位置。
+- **跨语言能力矩阵与状态可见**：所有语言能力声明都来自 `shared/languages.js` 一张表，客户端语言集合、跳转/格式化/诊断/内嵌语言列表、Host 的 LSP 路由与文档表格都由它派生，不再各处硬编码。所有接入外部语言服务的语言（Python、Go、Java、Rust、C/C++、C#、Kotlin、Swift、Ruby、Lua、Dart、SQL 等）与 PHP/JS/TS 一样在编辑停手后自动显示该服务的实时语义诊断，不再只对 JS/TS/PHP 和模板内嵌块生效；没有本地语法检查的语言也照常收到语义诊断，外部服务未安装时状态栏提示缺失而不误报。状态栏和命令面板显示当前语言的真实能力：`仅高亮（未接语义服务）`、`LSP 服务缺失`、外部格式化器是否可用；没有对应能力的语言会明确说明，不会静默无功能。`.vue` / `.svelte` / `.astro` / `.toml` 使用各自显式的语言 ID，不再笼统落到 HTML / INI；
 - **外部 LSP 服务**：除内置的 TypeScript、随包安装的 Pyright 与 Intelephense 外，支持 `gopls`（Go）、`jdtls`（Java）、`rust-analyzer`（Rust）、`clangd`（C/C++）、`csharp-ls`（C#）、`kotlin-language-server`（Kotlin）、`sourcekit-lsp`（Swift）、`solargraph`（Ruby）、`lua-language-server`（Lua）、`dart language-server`（Dart）、`sqls`（SQL）。优先使用项目 `node_modules/.bin` 与 PATH 中已有的工具，找不到只在状态栏提示，不自动下载，也不把服务器二进制塞进 npm 包；自定义命令、路径与参数写在 `IDE_CODE_LSP_CONFIG` 指向的 JSON 文件（默认 `~/.dsh/ide-code/language-servers.json`），格式见 `docs/语言服务配置.md`；
 - **Win / Apple Silicon 兼容**：外部工具解析兼容 Windows `PATHEXT`（`.exe` / `.cmd` / `.bat`）与 `cmd.exe` 调用（含空格路径），macOS 额外探测 `/opt/homebrew/bin`、`/usr/local/bin`、`~/go/bin`、`~/.cargo/bin`；所有 LSP / 格式化器通过 stdin/stdout 通信，不依赖 shell 脚本或 Unix 专用命令；
 - **VS Code 风格标签页**：单击文件树先开「预览标签」（斜体，同位置替换），双击固定；标签右键支持关闭 / 关闭其他 / 关闭全部 / 复制路径 / 复制相对路径；`⌘⇧W` 关闭当前标签。

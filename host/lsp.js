@@ -1273,12 +1273,43 @@ function normalizeLspWorkspaceSymbols(root, result) {
   return out
 }
 
-async function detectedWorkspaceLanguages(root) {
-  if (await fileExists(join(root, 'composer.json'))) return ['php']
-  for (const name of ['pyproject.toml', 'setup.py', 'requirements.txt', 'pytest.ini']) {
-    if (await fileExists(join(root, name))) return ['python']
+/**
+ * 从项目根标记文件与根目录源码扩展名探测可用的外部 LSP 语言。
+ * 仅返回有外部服务映射的语言（内置 TS/JS 不走外部 workspace/symbol）；
+ * 同一服务只保留第一个语言，例如 C 与 C++ 共用 clangd，避免重复拉起/请求。
+ */
+export async function detectedWorkspaceLanguages(root) {
+  let names
+  try {
+    const entries = await readdir(root, { withFileTypes: true })
+    names = entries.filter((entry) => entry.isFile() || entry.isSymbolicLink()).map((entry) => entry.name)
+  } catch {
+    return []
   }
-  return []
+  const has = (name) => names.includes(name)
+  const hasAny = (list) => list.some((name) => has(name))
+  const hasExt = (...extensions) => names.some((name) => extensions.some((extension) => name.toLowerCase().endsWith(extension)))
+  const out = []
+  const seenServers = new Set()
+  const add = (language) => {
+    const server = serverOfLanguage(language)
+    if (server === '' || seenServers.has(server)) return
+    seenServers.add(server)
+    out.push(language)
+  }
+  if (has('composer.json') || hasExt('.php')) add('php')
+  if (hasAny(['pyproject.toml', 'setup.py', 'requirements.txt', 'pytest.ini']) || hasExt('.py')) add('python')
+  if (has('go.mod') || hasExt('.go')) add('go')
+  if (has('Cargo.toml') || hasExt('.rs')) add('rust')
+  if (hasAny(['pom.xml', 'build.gradle', 'settings.gradle', 'build.sbt']) || hasExt('.java')) add('java')
+  if (hasAny(['build.gradle.kts', 'settings.gradle.kts']) || hasExt('.kt')) add('kotlin')
+  if (names.some((name) => /\.(sln|csproj)$/i.test(name)) || hasExt('.cs')) add('csharp')
+  if (hasAny(['compile_commands.json', 'CMakeLists.txt']) || hasExt('.c', '.cc', '.cpp', '.cxx', '.h', '.hpp')) add('c')
+  if (has('Gemfile') || hasExt('.rb')) add('ruby')
+  if (has('Package.swift') || hasExt('.swift')) add('swift')
+  if (has('pubspec.yaml') || hasExt('.dart')) add('dart')
+  if (hasAny(['.luarc.json', '.stylua.toml', 'stylua.toml']) || hasExt('.lua')) add('lua')
+  return out
 }
 
 async function workspaceSymbols(body, env) {
@@ -1287,9 +1318,10 @@ async function workspaceSymbols(body, env) {
   const root = project.root
   const query = typeof body.query === 'string' ? body.query.trim().slice(0, 200) : ''
   const requested = typeof body.language === 'string' ? body.language : ''
-  const candidates = serverOfLanguage(requested) !== ''
-    ? [requested]
-    : (requested === '' ? await detectedWorkspaceLanguages(root) : [])
+  const requestedLanguage = serverOfLanguage(requested) !== '' ? requested : ''
+  const candidates = requestedLanguage !== ''
+    ? [requestedLanguage]
+    : await detectedWorkspaceLanguages(root)
   for (const language of candidates) {
     let session
     try {

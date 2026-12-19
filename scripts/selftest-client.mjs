@@ -750,6 +750,24 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('pickerFilter empty query returns list', G.pickerFilter([{ id: 'a', label: 'a' }], '', 'fuzzy').length === 1)
   check('pickerFilter keeps matching item only', G.pickerFilter([{ id: 'a', label: 'alpha' }, { id: 'b', label: 'beta' }], 'alp', 'fuzzy').map((item) => item.id).join(',') === 'a')
   check('pickerFilter text mode uses label', G.pickerFilter([{ id: 'a', label: '运行任务' }], '运行', 'text').length === 1)
+  const symItems = G.workspaceSymbolItems({ symbols: [
+    { name: 'main', kind: 12, container: 'main', path: 'main.go', line: 3, column: 1 },
+    { name: 'bad', path: '', line: 1, column: 1 },
+    null,
+    { name: 'helper', container: '', path: 'src/util.go', line: 0, column: 2.9 },
+  ] })
+  check('workspaceSymbolItems filters bad entries and clamps positions',
+    symItems.length === 2 && symItems[0].label === 'main' && symItems[0].detail === 'main · main.go' && symItems[0].hint === '3:1'
+    && symItems[1].label === 'helper' && symItems[1].detail === 'src/util.go' && symItems[1].line === 1 && symItems[1].column === 2 && symItems[1].path === 'src/util.go',
+    JSON.stringify(symItems))
+  check('workspaceSymbolItems tolerates missing symbols', Array.isArray(G.workspaceSymbolItems(null)) && G.workspaceSymbolItems(null).length === 0)
+  check('workspace symbol language uses only external LSP languages',
+    G.ideWorkspaceSymbolLanguage({ path: 'main.go', language: 'go' }) === 'go'
+    && G.ideWorkspaceSymbolLanguage({ path: 'app.py' }) === 'python'
+    && G.ideWorkspaceSymbolLanguage({ path: 'whatever.txt', language: 'rust' }) === 'rust'
+    && G.ideWorkspaceSymbolLanguage({ path: 'x.js', language: 'javascript' }) === ''
+    && G.ideWorkspaceSymbolLanguage({ path: 'README.md' }) === ''
+    && G.ideWorkspaceSymbolLanguage(null) === '')
 
   const conflict = [
     'header',
@@ -933,6 +951,8 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const body = start > 0 && end > start ? editorSource.slice(start, end) : ''
   const copies = (body.match(/model\.getValue\(\)/g) ?? []).length
   check('lint copies document once for all three checks', start > 0 && end > start && copies === 1, `getValue calls=${copies}`)
+  check('runLint gates by capability helper, not a hard-coded short whitelist',
+    body.includes('ideLintCapabilities(language)') && body.includes('if (lintCaps.lsp)') && body.includes('if (lintCaps.embedded)') && !body.includes("language !== 'html'"))
 
   const limiter = G.limitSearchRender
   check('limitSearchRender null passes through', typeof limiter === 'function' && limiter(null) === null)

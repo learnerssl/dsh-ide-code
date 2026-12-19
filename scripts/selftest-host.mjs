@@ -2314,6 +2314,32 @@ try {
     check('fallback 跳过 node_modules', allSymbols.symbols.every((item) => !item.path.startsWith('node_modules/')), JSON.stringify(allSymbols.symbols))
     const noSymbols = await call(router, 'lsp.workspaceSymbols', { root: symbolRootOpened, query: 'no-such-symbol-xyz' })
     check('fallback 按 query 过滤', noSymbols.symbols.length === 0, JSON.stringify(noSymbols))
+
+    const detectRoot = join(sandbox, 'detect-languages')
+    mkdirSync(detectRoot, { recursive: true })
+    for (const name of ['composer.json', 'pyproject.toml', 'go.mod', 'Cargo.toml', 'pom.xml', 'build.gradle.kts', 'App.csproj', 'CMakeLists.txt', 'Gemfile', 'Package.swift', 'pubspec.yaml', '.luarc.json']) {
+      writeFileSync(join(detectRoot, name), '', 'utf8')
+    }
+    const detected = await lsp.detectedWorkspaceLanguages(detectRoot)
+    check('workspace 语言探测覆盖常见项目标记并保持顺序',
+      JSON.stringify(detected) === JSON.stringify(['php', 'python', 'go', 'rust', 'java', 'kotlin', 'csharp', 'c', 'ruby', 'swift', 'dart', 'lua']),
+      JSON.stringify(detected))
+
+    const detectByExtension = join(sandbox, 'detect-extensions')
+    mkdirSync(detectByExtension, { recursive: true })
+    for (const name of ['index.php', 'main.py', 'main.go', 'lib.rs', 'Main.java', 'App.cs', 'main.cpp', 'tool.rb', 'App.swift', 'main.dart', 'init.lua']) {
+      writeFileSync(join(detectByExtension, name), '', 'utf8')
+    }
+    const detectedByExtension = await lsp.detectedWorkspaceLanguages(detectByExtension)
+    check('workspace 语言探测支持根目录源码扩展名且同服务去重',
+      JSON.stringify(detectedByExtension) === JSON.stringify(['php', 'python', 'go', 'rust', 'java', 'csharp', 'c', 'ruby', 'swift', 'dart', 'lua']),
+      JSON.stringify(detectedByExtension))
+
+    const detectEmpty = join(sandbox, 'detect-empty')
+    mkdirSync(detectEmpty, { recursive: true })
+    const detectedEmpty = await lsp.detectedWorkspaceLanguages(detectEmpty)
+    const detectedMissing = await lsp.detectedWorkspaceLanguages(join(sandbox, 'no-such-detect-dir'))
+    check('workspace 语言探测对空目录/缺失目录返回空列表', detectedEmpty.length === 0 && detectedMissing.length === 0, JSON.stringify([detectedEmpty, detectedMissing]))
   }
 
   /* 终端跨平台纯逻辑：Windows PowerShell/cmd 参数分流、反斜杠 shell 标题、各平台默认 shell。 */

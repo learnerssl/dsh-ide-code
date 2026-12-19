@@ -33,6 +33,44 @@ function ideLastTaskKey(root) {
   return `${IDE_LAST_TASK_KEY_PREFIX}${String(root ?? '')}`
 }
 
+/** 当前文件若映射到外部 LSP，就把它作为工作区符号的首选语言；内置 TS/JS 与纯文本返回空，交给 Host 按项目标记探测。 */
+G.ideWorkspaceSymbolLanguage = function ideWorkspaceSymbolLanguage(tab) {
+  if (tab === null || tab === undefined || typeof tab !== 'object') return ''
+  const language = typeof tab.language === 'string' && tab.language !== ''
+    ? tab.language
+    : (typeof tab.path === 'string' && typeof G.languageOfPath === 'function' ? G.languageOfPath(tab.path) : '')
+  if (language === '') return ''
+  const capability = typeof IDE_LANGUAGE_CAPABILITIES !== 'undefined' ? IDE_LANGUAGE_CAPABILITIES[language] : null
+  const server = typeof capability?.lsp === 'string' ? capability.lsp : ''
+  return server !== '' && server !== 'ts' ? language : ''
+}
+
+/** Host workspaceSymbols 返回的符号转成选择器条目；过滤缺路径/名称的坏项，行列至少为 1。 */
+G.workspaceSymbolItems = function workspaceSymbolItems(value) {
+  const symbols = Array.isArray(value?.symbols) ? value.symbols : []
+  const items = []
+  for (let index = 0; index < symbols.length; index += 1) {
+    const symbol = symbols[index]
+    if (symbol === null || symbol === undefined || typeof symbol !== 'object') continue
+    const path = typeof symbol.path === 'string' ? symbol.path : ''
+    const name = typeof symbol.name === 'string' ? symbol.name : ''
+    if (path === '' || name === '') continue
+    const line = Number.isFinite(Number(symbol.line)) ? Math.max(1, Math.trunc(Number(symbol.line))) : 1
+    const column = Number.isFinite(Number(symbol.column)) ? Math.max(1, Math.trunc(Number(symbol.column))) : 1
+    const container = typeof symbol.container === 'string' ? symbol.container : ''
+    items.push({
+      id: `${path}:${line}:${column}:${name}:${index}`,
+      label: name,
+      detail: [container, path].filter((part) => part !== '').join(' · '),
+      hint: `${line}:${column}`,
+      path,
+      line,
+      column,
+    })
+  }
+  return items
+}
+
 /** 草稿恢复只针对真实可写文件（含工作树 diff / 合并视图）；对比、图、外部只读标签不存。 */
 G.ideDraftEligible = function ideDraftEligible(tab) {
   if (tab === null || tab === undefined || typeof tab !== 'object') return false
@@ -611,6 +649,16 @@ G.IdeApp = function IdeApp(props) {
   /* ⌘P / ⌘⇧P / ⌥⇧T 共用的选择器状态：{ kind, items, loading } */
   const [picker, setPicker] = useState(null)
   const pickerFilesRef = useRef({ at: 0, root: '', files: null })
+  /* ⌘T 工作区符号：输入时防抖重新查询；用 ref 维护序号/定时器，旧请求晚到不能覆盖新查询结果。 */
+  const symbolSearchRef = useRef(null)
+  const cancelSymbolSearch = useCallback(() => {
+    const state = symbolSearchRef.current
+    if (state === null) return
+    if (state.timer !== null && state.timer !== undefined) window.clearTimeout(state.timer)
+    state.timer = null
+    state.seq += 1
+    symbolSearchRef.current = null
+  }, [])
   const [trashUndo, setTrashUndo] = useState([])
   const [branchMenu, setBranchMenu] = useState(null)
   const [workspaceDialog, setWorkspaceDialog] = useState(null)
@@ -806,11 +854,13 @@ G.IdeApp = function IdeApp(props) {
     if (flushTimerRef.current !== null) { window.clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
     G.cursorStore.set(null)
     setGitStatus(null)
+    cancelSymbolSearch()
+    setPicker(null)
     setRefreshToken((token) => token + 1)
     setGitRefreshToken((token) => token + 1)
     setSshRefreshToken((token) => token + 1)
     return true
-  }, [syncNavAvailability])
+  }, [syncNavAvailability, cancelSymbolSearch])
 
   const openProjectPath = useCallback(async (path) => {
     setBootError('')
@@ -3612,6 +3662,7 @@ G.IdeApp = function IdeApp(props) {
 
   /** ⌘P：文件清单（Host 侧 30 秒缓存；这里再缓存一层，连按不重复请求）。 */
   const openPickerFiles = useCallback(async () => {
+    cancelSymbolSearch()
     const root = project === null ? '' : project.root
     if (root === '') {
       setBanner(t('app.noProject'))
@@ -3637,10 +3688,11 @@ G.IdeApp = function IdeApp(props) {
       setPicker(null)
       setBanner(G.errorText(error))
     }
-  }, [project, t])
+  }, [project, t, cancelSymbolSearch])
 
   /** ⌘⇧P：命令面板（条目来自 G.COMMAND_ENTRIES，与快捷键表同源）。 */
   const openCommandPalette = useCallback(() => {
+    cancelSymbolSearch()
     const entries = Array.isArray(G.COMMAND_ENTRIES) ? G.COMMAND_ENTRIES : []
     const shortcuts = Array.isArray(G.SHORTCUTS) ? G.SHORTCUTS : []
     const hintOf = (action) => {
@@ -3648,7 +3700,7 @@ G.IdeApp = function IdeApp(props) {
       return entry === undefined ? '' : G.shortcutKeyText(entry)
     }
     setPicker({ kind: 'commands', items: entries.map(([action, labelKey]) => ({ id: action, label: t(labelKey), hint: hintOf(action) })), loading: false })
-  }, [t])
+  }, [t, cancelSymbolSearch])
 
   /** 把一条任务命令送进工作区终端，并记下它作为该项目的「上次任务」。 */
   const runTerminalTask = useCallback((item) => {
@@ -3689,6 +3741,7 @@ G.IdeApp = function IdeApp(props) {
    * package.json 的 scripts 以及常见生态测试入口；具体解析规则在 G.taskItemsFromProject。
    */
   const openTaskPicker = useCallback(async () => {
+    cancelSymbolSearch()
     const root = project === null ? '' : project.root
     if (root === '') {
       setBanner(t('app.noProject'))
@@ -3740,45 +3793,72 @@ G.IdeApp = function IdeApp(props) {
         }]
       : []
     setPicker({ kind: 'tasks', items: [...rerun, ...items], loading: false })
-  }, [project, t])
+  }, [project, t, cancelSymbolSearch])
 
-  /** ⌘T：工作区符号。Host 优先问语言服务，不支持时退回本地声明扫描。 */
-  const openWorkspaceSymbols = useCallback(async () => {
+  /**
+   * 发起一次工作区符号查询。state 是本次 ⌘T 弹层的会话；await 回来时若会话已关闭、
+   * 项目已切换或输入已产生更新的请求，就丢弃旧结果，避免慢请求覆盖新列表。
+   */
+  const runWorkspaceSymbolSearch = useCallback(async (query, state, token) => {
+    if (symbolSearchRef.current !== state || state.seq !== token) return
+    let value
+    try {
+      const body = state.language === ''
+        ? { root: state.root, query }
+        : { root: state.root, query, language: state.language }
+      value = await G.api('lsp.workspaceSymbols', body)
+    } catch (error) {
+      if (symbolSearchRef.current !== state || state.seq !== token) return
+      cancelSymbolSearch()
+      setPicker((current) => (current !== null && current !== undefined && current.kind === 'symbols' ? null : current))
+      setBanner(G.errorText(error))
+      return
+    }
+    if (symbolSearchRef.current !== state || state.seq !== token) return
+    const items = G.workspaceSymbolItems(value)
+    const truncated = value !== null && value !== undefined && value.truncated === true
+    setPicker((current) => {
+      if (current === null || current === undefined || current.kind !== 'symbols') return current
+      return { ...current, items, loading: false, truncated }
+    })
+  }, [cancelSymbolSearch])
+
+  /** 工作区符号输入变化：180ms 防抖后带 query 重新请求，旧输入/旧请求的结果一律作废。 */
+  const handleSymbolQuery = useCallback((rawQuery) => {
+    const state = symbolSearchRef.current
+    if (state === null) return
+    const query = typeof rawQuery === 'string' ? rawQuery : ''
+    if (state.timer !== null && state.timer !== undefined) {
+      window.clearTimeout(state.timer)
+      state.timer = null
+    }
+    state.seq += 1
+    const token = state.seq
+    state.query = query
+    setPicker((current) => (current !== null && current !== undefined && current.kind === 'symbols'
+      ? { ...current, items: [], loading: true, truncated: false }
+      : current))
+    state.timer = window.setTimeout(() => {
+      state.timer = null
+      if (symbolSearchRef.current !== state || state.seq !== token) return
+      void runWorkspaceSymbolSearch(query, state, token)
+    }, 180)
+  }, [runWorkspaceSymbolSearch])
+
+  /** ⌘T：工作区符号。Host 优先问语言服务（带 query 与服务端过滤），不支持时退回本地声明扫描。 */
+  const openWorkspaceSymbols = useCallback(() => {
     const root = project === null ? '' : project.root
     if (root === '') {
       setBanner(t('app.noProject'))
       return
     }
+    cancelSymbolSearch()
+    const language = typeof G.ideWorkspaceSymbolLanguage === 'function' ? G.ideWorkspaceSymbolLanguage(activeTab) : ''
+    const state = { root, language, seq: 1, timer: null, query: '' }
+    symbolSearchRef.current = state
     setPicker({ kind: 'symbols', items: [], loading: true })
-    try {
-      const value = await G.api('lsp.workspaceSymbols', { root, query: '' })
-      const symbols = Array.isArray(value?.symbols) ? value.symbols : []
-      const items = []
-      for (let index = 0; index < symbols.length; index += 1) {
-        const symbol = symbols[index]
-        if (symbol === null || typeof symbol !== 'object') continue
-        const path = typeof symbol.path === 'string' ? symbol.path : ''
-        const name = typeof symbol.name === 'string' ? symbol.name : ''
-        if (path === '' || name === '') continue
-        const line = Number.isFinite(Number(symbol.line)) ? Math.max(1, Math.trunc(Number(symbol.line))) : 1
-        const column = Number.isFinite(Number(symbol.column)) ? Math.max(1, Math.trunc(Number(symbol.column))) : 1
-        const container = typeof symbol.container === 'string' ? symbol.container : ''
-        items.push({
-          id: `${path}:${line}:${column}:${name}:${index}`,
-          label: name,
-          detail: [container, path].filter((part) => part !== '').join(' · '),
-          hint: `${line}:${column}`,
-          path,
-          line,
-          column,
-        })
-      }
-      setPicker({ kind: 'symbols', items, loading: false })
-    } catch (error) {
-      setPicker(null)
-      setBanner(G.errorText(error))
-    }
-  }, [project, t])
+    void runWorkspaceSymbolSearch('', state, state.seq)
+  }, [project, activeTab, t, cancelSymbolSearch, runWorkspaceSymbolSearch])
 
   const ideShortcutHandlers = useMemo(() => ({
     commit: () => {
@@ -3959,6 +4039,7 @@ G.IdeApp = function IdeApp(props) {
   /** 选择器选中后的分派：文件 → 打开；命令 → 跑对应 handler；任务 → 丢进终端。 */
   const onPickerPick = useCallback((item) => {
     const kind = picker === null ? '' : picker.kind
+    cancelSymbolSearch()
     setPicker(null)
     if (item === null || item === undefined) return
     if (kind === 'files') {
@@ -3978,7 +4059,7 @@ G.IdeApp = function IdeApp(props) {
       if (item.key === '__rerun__' || item.id === '__rerun__') rerunTask()
       else runTerminalTask(item)
     }
-  }, [picker, openFileAt, ideShortcutHandlers, rerunTask, runTerminalTask])
+  }, [picker, openFileAt, ideShortcutHandlers, rerunTask, runTerminalTask, cancelSymbolSearch])
   G.useIdeShortcuts(ideShortcutHandlers)
 
   /* 原生快捷键服务派发到当前 App 的动作表（IDE 模式内有效）。 */
@@ -4651,9 +4732,16 @@ G.IdeApp = function IdeApp(props) {
                 ? (picker.loading === true ? '' : t('symbols.empty'))
                 : (picker.loading === true ? '' : t('tasks.none')),
           mode: picker.kind === 'files' ? 'fuzzy' : 'text',
+          filterLocally: picker.kind === 'symbols' ? false : undefined,
+          loadingText: picker.kind === 'symbols' ? t('symbols.loading') : undefined,
+          noticeText: picker.kind === 'symbols' && picker.truncated === true ? t('symbols.truncated') : undefined,
+          onQueryChange: picker.kind === 'symbols' ? handleSymbolQuery : undefined,
           items: picker.items ?? [],
           loading: picker.loading === true,
-          onClose: () => setPicker(null),
+          onClose: () => {
+            cancelSymbolSearch()
+            setPicker(null)
+          },
           onPick: onPickerPick,
         })),
     G.portal(definitionPicker === null
