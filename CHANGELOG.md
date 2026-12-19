@@ -4,6 +4,10 @@
 
 ### 修复
 
+- **标准 LSP 补全丢失 snippet 与精确替换区间**：外部 LSP 的成员/函数补全此前被客户端重建成纯文本候选，丢弃了 `textEdit`/`textEditText`、`insertTextFormat: 2`、`filterText`、`sortText`、`preselect` 与文档字段。现在 Host 透传这些字段（含 TextEdit 与 InsertReplaceEdit 两种形态），客户端按 LSP 的 0-based 偏移转成 Monaco 1-based 区间，snippet 占位符可正常插入并按 Tab 跳转，排序、过滤与预选结果保持语言服务原意。
+- **项目外定义无法打开、虚拟 URI 定义静默失败**：语言服务返回项目目录外的 `file://` 定义（如 Python 标准库、Go 模块缓存）时，点击曾直接报错。现 Host 记录语言服务近期返回的外部定义路径（10 分钟 TTL、最多 500 条），提供受限只读 `lsp.readExternal`（2 MB 上限、拒二进制、未登记路径拒绝），客户端用只读标签打开并保留行列；`jdt://` 等无本地文件的虚拟 URI 明确提示当前无法打开，不再静默无响应。
+- **Windows 正斜杠根路径导致项目白名单查询失败**：编辑器把 `G.projectRoot` 中的反斜杠转成斜杠用于路径匹配，但 Host 的项目注册表用系统原生 canonical root 精确查找；Windows 上语言服务请求可能因此报 `project-not-open`。现在项目白名单会先归一化正/反斜杠、尾斜杠及 Windows 大小写后再匹配，同时兼容 macOS 符号链接的真实路径。
+
 - **外部 LSP 实时诊断未接入编辑器**：`runLint` 的入口白名单此前只允许 JavaScript / TypeScript / PHP / HTML / Vue / Svelte，Python（Pyright）、Go（gopls）、Java（jdtls）、Rust（rust-analyzer）、C/C++（clangd）、C#（csharp-ls）、Kotlin、Swift、Ruby、Lua、Dart、SQL 虽然已在能力矩阵中声明诊断并通过 Host 测试，编辑器中却从未触发 `lsp.diagnostics`。现按 `shared/languages.js` 的能力矩阵统一分发本地语法检查（JS/TS/PHP）、外部 LSP 语义诊断和内嵌块诊断三路，互不阻塞；同时把 `ideLintCapabilities` 暴露给单测覆盖全部语言。
 - **工作区符号搜索只认当前标签语言且不随输入刷新**：`⌘T` 原先只按打开时标签的 LSP 语言请求一次 `workspace/symbol`，且在 JS/TS 文件中即使项目是 Go/Java/Rust 也不会询问已安装的语言服务。现在 Host 在未指定语言时按项目根标记文件与源码扩展名探测外部 LSP（PHP、Python、Go、Rust、Java、Kotlin、C#、C/C++、Ruby、Swift、Dart、Lua，clangd 去重），客户端弹窗输入 180ms 防抖实时搜索、忽略过期响应并在关闭/切换项目时取消；结果超过 300 条时在弹窗内提示。原有本地声明扫描兜底保留。
 

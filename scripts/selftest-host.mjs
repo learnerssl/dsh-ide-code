@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import * as assets from '../host/assets.js'
@@ -2305,6 +2305,9 @@ try {
     writeFileSync(join(symbolRoot, 'src', 'tool.py'), 'def run():\n    pass\n\nclass Worker:\n    pass\n', 'utf8')
     writeFileSync(join(symbolRoot, 'node_modules', 'skip', 'hidden.js'), 'export function greet() {}\n', 'utf8')
     const symbolRootOpened = (await call(router, 'project.open', { path: symbolRoot })).root
+    const slashVariant = `${symbolRootOpened.replace(/\\/g, '/')}/`
+    const slashFound = await call(router, 'lsp.workspaceSymbols', { root: slashVariant, query: 'greet' })
+    check('正斜杠与尾斜杠的根路径仍能被项目白名单识别', slashFound.source === 'fallback' && slashFound.symbols.length === 2, JSON.stringify(slashFound))
     const matched = await call(router, 'lsp.workspaceSymbols', { root: symbolRootOpened, query: 'greet' })
     check('workspaceSymbols 无语言服务时走 fallback 扫描', matched.source === 'fallback' && matched.symbols.length === 2 && matched.symbols.every((item) => item.path === 'src/demo.js'), JSON.stringify(matched))
     check('fallback 符号带相对路径与 1-based 行列', matched.symbols[0]?.path === 'src/demo.js' && matched.symbols[0]?.line === 1 && matched.symbols[0]?.column === 17, JSON.stringify(matched.symbols[0]))
@@ -2340,6 +2343,59 @@ try {
     const detectedEmpty = await lsp.detectedWorkspaceLanguages(detectEmpty)
     const detectedMissing = await lsp.detectedWorkspaceLanguages(join(sandbox, 'no-such-detect-dir'))
     check('workspace 语言探测对空目录/缺失目录返回空列表', detectedEmpty.length === 0 && detectedMissing.length === 0, JSON.stringify([detectedEmpty, detectedMissing]))
+
+    /* 项目外定义：默认仍只保留项目内；definition 允许外部 file:// 并登记 allowlist；虚拟 URI 单独计数。 */
+    const externalRoot = join(sandbox, 'external-defs')
+    mkdirSync(externalRoot, { recursive: true })
+    const externalFile = join(externalRoot, 'stdlib.py')
+    writeFileSync(externalFile, 'def external_helper():\n    return 42\n# naïve ✓\n', 'utf8')
+    const externalUri = pathToFileURL(externalFile).href
+    const externalRange = (line, character) => ({ start: { line, character }, end: { line, character: character + 4 } })
+    const externalDefault = lsp.normalizeLocations(symbolRootOpened, [{ uri: externalUri, range: externalRange(0, 4) }])
+    check('normalizeLocations 默认仍过滤项目外定义', externalDefault.length === 0, JSON.stringify(externalDefault))
+    let externalBefore = null
+    try {
+      await call(router, 'lsp.readExternal', { root: symbolRootOpened, path: externalFile })
+    } catch (error) {
+      externalBefore = error
+    }
+    check('lsp.readExternal 未授权外部路径返回 403', externalBefore?.code === 'external-not-allowed', externalBefore?.code)
+    const externalMatches = lsp.normalizeLocations(symbolRootOpened, [{ uri: externalUri, range: externalRange(0, 4) }], true)
+    check('definition 外部匹配带 external/absolutePath 与 1-based 行列',
+      externalMatches.length === 1 && externalMatches[0].external === true && externalMatches[0].absolutePath === externalFile && externalMatches[0].path === externalFile && externalMatches[0].line === 1 && externalMatches[0].column === 5,
+      JSON.stringify(externalMatches))
+    const externalRead = await call(router, 'lsp.readExternal', { root: symbolRootOpened, path: externalFile })
+    check('lsp.readExternal 读取最近定义过的外部文件并保留 UTF-8', externalRead.content.includes('external_helper') && externalRead.content.includes('naïve ✓') && externalRead.name === 'stdlib.py' && externalRead.absolutePath === resolve(externalFile), JSON.stringify(externalRead).slice(0, 200))
+    const unlistedExternal = join(externalRoot, 'other.py')
+    writeFileSync(unlistedExternal, 'SECRET = 1\n', 'utf8')
+    let externalUnlisted = null
+    try {
+      await call(router, 'lsp.readExternal', { root: symbolRootOpened, path: unlistedExternal })
+    } catch (error) {
+      externalUnlisted = error
+    }
+    check('lsp.readExternal 拒绝同目录未授权文件', externalUnlisted?.code === 'external-not-allowed', externalUnlisted?.code)
+    const binaryExternal = join(externalRoot, 'binary.bin')
+    writeFileSync(binaryExternal, Buffer.from([0, 1, 2, 3]))
+    lsp.normalizeLocations(symbolRootOpened, [{ uri: pathToFileURL(binaryExternal).href, range: externalRange(0, 0) }], true)
+    let externalBinary = null
+    try {
+      await call(router, 'lsp.readExternal', { root: symbolRootOpened, path: binaryExternal })
+    } catch (error) {
+      externalBinary = error
+    }
+    check('lsp.readExternal 拒绝二进制外部定义', externalBinary?.code === 'external-binary', externalBinary?.code)
+    const largeExternal = join(externalRoot, 'large.txt')
+    writeFileSync(largeExternal, 'x'.repeat(2 * 1024 * 1024 + 1), 'utf8')
+    lsp.normalizeLocations(symbolRootOpened, [{ uri: pathToFileURL(largeExternal).href, range: externalRange(0, 0) }], true)
+    let externalLarge = null
+    try {
+      await call(router, 'lsp.readExternal', { root: symbolRootOpened, path: largeExternal })
+    } catch (error) {
+      externalLarge = error
+    }
+    check('lsp.readExternal 拒绝超过 2 MB 的外部定义', externalLarge?.code === 'external-too-large', externalLarge?.code)
+    check('lsp.unsupportedLocationCount 统计虚拟 URI 定义', lsp.unsupportedLocationCount([{ uri: 'jdt://contents/java.base/java/lang/String.class?=demo', range: externalRange(0, 0) }, { uri: externalUri, range: externalRange(0, 0) }]) === 1)
   }
 
   /* 终端跨平台纯逻辑：Windows PowerShell/cmd 参数分流、反斜杠 shell 标题、各平台默认 shell。 */

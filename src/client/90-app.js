@@ -2857,16 +2857,24 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [project, tabs, patchTab, refreshGit, t])
 
-  /* TS 内置 lib 定义（parseInt/Promise 等）：以只读标签打开 */
+  /* 项目外定义以只读标签打开：TS 内置 lib 走 code.readTsLib，外部 LSP 定义（Python stdlib、JDK、
+     Go module cache、系统头等）走 lsp.readExternal；两者都不落盘，也不会覆盖项目内文件。 */
   const openExternalTab = useCallback(async (detail) => {
     if (detail === null || detail === undefined) return
     const absolutePath = typeof detail.absolutePath === 'string' ? detail.absolutePath : ''
     const libName = typeof detail.libName === 'string' ? detail.libName : ''
     if (absolutePath === '' && libName === '') return
-    const relative = libName !== ''
-      ? libName
-      : (typeof detail.path === 'string' && detail.path !== '' ? detail.path.replace(/^\/+/, '') : 'lib.d.ts')
-    const pseudoPath = `~typescript/${relative}`
+    const isLspExternal = detail.source === 'lsp' && absolutePath !== ''
+    let pseudoPath = ''
+    if (isLspExternal) {
+      const normalized = absolutePath.replace(/\\/g, '/')
+      pseudoPath = `~external/${normalized.replace(/^\/+/, '')}`
+    } else {
+      const relative = libName !== ''
+        ? libName
+        : (typeof detail.path === 'string' && detail.path !== '' ? detail.path.replace(/^\/+/, '') : 'lib.d.ts')
+      pseudoPath = `~typescript/${relative}`
+    }
     flushBuffersRef.current?.()
     const existing = (tabsRef.current ?? []).find((tab) => tab !== null && tab !== undefined && tab.path === pseudoPath)
     if (existing !== undefined) {
@@ -2880,8 +2888,17 @@ G.IdeApp = function IdeApp(props) {
       }, 120)
       return
     }
-    const doc = await G.api('code.readTsLib', libName !== '' ? { libName } : { absolutePath })
+    let doc
+    if (isLspExternal) {
+      const root = typeof detail.root === 'string' && detail.root !== '' ? detail.root : (typeof G.projectRoot === 'string' ? G.projectRoot : '')
+      doc = await G.api('lsp.readExternal', { root, path: absolutePath })
+    } else {
+      doc = await G.api('code.readTsLib', libName !== '' ? { libName } : { absolutePath })
+    }
     const content = doc !== null && doc !== undefined && typeof doc.content === 'string' ? doc.content : ''
+    const externalLanguage = isLspExternal
+      ? (doc?.language === 'string' && doc.language !== '' ? doc.language : (typeof G.languageOfPath === 'function' ? G.languageOfPath(absolutePath) : 'plaintext'))
+      : (doc?.language === 'string' && doc.language !== '' ? doc.language : 'typescript')
     const tab = {
       path: pseudoPath,
       identity: ++tabIdentityRef.current,
@@ -2891,10 +2908,10 @@ G.IdeApp = function IdeApp(props) {
       savedRevision: 'external',
       dirty: false,
       size: content.length,
-      language: doc !== null && doc !== undefined && typeof doc.language === 'string' ? doc.language : 'typescript',
+      language: externalLanguage,
       external: true,
-      absolutePath: detail.absolutePath,
-      name: doc !== null && doc !== undefined && typeof doc.name === 'string' ? doc.name : pseudoPath,
+      absolutePath,
+      name: doc?.name === 'string' && doc.name !== '' ? doc.name : pseudoPath,
     }
     setTabs((current) => (current.some((item) => item !== null && item !== undefined && item.path === pseudoPath) ? current : [...current, tab]))
     setActivePath(pseudoPath)
@@ -4776,7 +4793,18 @@ G.IdeApp = function IdeApp(props) {
                 label: `${G.basename(item.path)}  ·  ${G.dirname(item.path) === '' ? '.' : G.dirname(item.path)}  :${item.line}`,
                 onClick: () => {
                   setDefinitionPicker(null)
-                  void openFileAt(item.path, item.line, item.column)
+                  if (item.external === true && typeof item.absolutePath === 'string' && item.absolutePath !== '') {
+                    void openExternalTab({
+                      root: project?.root,
+                      absolutePath: item.absolutePath,
+                      path: typeof item.path === 'string' ? item.path : item.absolutePath,
+                      line: item.line,
+                      column: item.column,
+                      source: 'lsp',
+                    }).catch((error) => setBanner(G.errorText(error)))
+                  } else {
+                    void openFileAt(item.path, item.line, item.column)
+                  }
                 },
               }),
             ),

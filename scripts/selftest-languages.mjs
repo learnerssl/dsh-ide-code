@@ -292,10 +292,24 @@ try {
       '    if (buffer.length < headerEnd + 4 + length) break',
       '    const message = JSON.parse(buffer.slice(headerEnd + 4, headerEnd + 4 + length).toString("utf8"))',
       '    buffer = buffer.slice(headerEnd + 4 + length)',
-      '    if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { definitionProvider: true, renameProvider: true, codeActionProvider: true, workspaceSymbolProvider: true } } })',
+      '    if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { definitionProvider: true, completionProvider: { triggerCharacters: ["."] }, renameProvider: true, codeActionProvider: true, workspaceSymbolProvider: true } } })',
       '    if (message.method === "textDocument/definition") {',
+      '      if (message.params.position.line === 4) {',
+      '        const outside = pathToFileURL(process.argv[3]).href',
+      '        send({ jsonrpc: "2.0", id: message.id, result: { uri: outside, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } } }); return',
+      '      }',
+      '      if (message.params.position.line === 5) {',
+      '        send({ jsonrpc: "2.0", id: message.id, result: { uri: "jdt://contents/java.base/java/lang/String.class?=demo", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } } }); return',
+      '      }',
       '      const target = pathToFileURL(join(process.argv[2], "target.go")).href',
       '      send({ jsonrpc: "2.0", id: message.id, result: { uri: target, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } } })',
+      '    }',
+      '    if (message.method === "textDocument/completion") {',
+      '      send({ jsonrpc: "2.0", id: message.id, result: { isIncomplete: false, items: [',
+      '        { label: "console.log", kind: 3, detail: "snippet", documentation: { kind: "markdown", value: "**print**" }, insertText: "console.log(${1:msg})$0", insertTextFormat: 2, filterText: "log", sortText: "01", preselect: true, textEdit: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, newText: "console.log(${1:msg})$0" } },',
+      '        { label: "plain", kind: 6, insertText: "plainValue" },',
+      '        { label: "replace", kind: 3, insertTextFormat: 2, textEdit: { insert: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } }, replace: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } }, newText: "fn(${1:x})" } },',
+      '      ] } })',
       '    }',
       '    if (message.method === "textDocument/rename") {',
       '      if (message.params.newName === "trigger-unsupported") { send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } }); return }',
@@ -338,7 +352,10 @@ try {
       assert.equal(missingGo.available, false)
       assert.equal(missingGo.kind, 'configured')
 
-      writeFileSync(configPath, JSON.stringify({ gopls: { command: process.execPath, args: [fakeServer, root] } }), 'utf8')
+      const externalDir = mkdtempSync(join(tmpdir(), 'ide-lsp-external-'))
+      const externalGoFile = join(externalDir, 'external.go')
+      writeFileSync(externalGoFile, 'package stdlib\n\n// 外部标准库定义\nfunc ExternalFunc() {}\n', 'utf8')
+      writeFileSync(configPath, JSON.stringify({ gopls: { command: process.execPath, args: [fakeServer, root, externalGoFile] } }), 'utf8')
       const configured = await routes['lsp.status']({ root })
       const go = configured.servers.find((item) => item.language === 'go')
       assert.equal(go.available, true)
@@ -349,6 +366,31 @@ try {
       assert.equal(definition.matches.length, 1)
       assert.equal(definition.matches[0].path, 'target.go')
       assert.equal(definition.matches[0].line, 1)
+      assert.equal(definition.unsupported, 0)
+      const outsideDefinition = await routes['lsp.definition']({ root, path: 'main.go', language: 'go', content: 'package main\n\nfunc main() {}\n', line: 5, column: 1 })
+      assert.equal(outsideDefinition.matches.length, 1)
+      assert.equal(outsideDefinition.matches[0].external, true)
+      assert.equal(outsideDefinition.matches[0].absolutePath, externalGoFile)
+      assert.equal(outsideDefinition.matches[0].path, externalGoFile)
+      const outsideDoc = await routes['lsp.readExternal']({ root, path: externalGoFile })
+      assert.equal(outsideDoc.content.includes('ExternalFunc'), true)
+      assert.equal(outsideDoc.name, 'external.go')
+      const virtualDefinition = await routes['lsp.definition']({ root, path: 'main.go', language: 'go', content: 'package main\n\nfunc main() {}\n', line: 6, column: 1 })
+      assert.deepEqual(virtualDefinition.matches, [])
+      assert.equal(virtualDefinition.unsupported, 1)
+      const completions = await routes['lsp.completion']({ root, path: 'main.go', language: 'go', content: 'package main\n\nfunc main() {}\n', line: 1, column: 4 })
+      assert.equal(completions.items.length, 3)
+      assert.equal(completions.items[0].insertTextFormat, 2)
+      assert.equal(completions.items[0].insertText, 'console.log(${1:msg})$0')
+      assert.equal(completions.items[0].filterText, 'log')
+      assert.equal(completions.items[0].sortText, '01')
+      assert.equal(completions.items[0].preselect, true)
+      assert.equal(completions.items[0].documentation, '**print**')
+      assert.deepEqual(completions.items[0].textEdit, { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, newText: 'console.log(${1:msg})$0' })
+      assert.equal(completions.items[1].insertTextFormat, 1)
+      assert.equal(completions.items[1].textEdit, undefined)
+      assert.deepEqual(completions.items[2].textEdit, { insert: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } }, replace: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } }, newText: 'fn(${1:x})' })
+      rmSync(externalDir, { recursive: true, force: true })
       const source = 'package main\n\nfunc main() {}\n'
       const renamed = await routes['lsp.rename']({ root, path: 'main.go', language: 'go', content: source, line: 3, column: 10, newName: 'run' })
       assert.deepEqual(renamed.edits, [{ path: 'main.go', line: 3, column: 10, endLine: 3, endColumn: 14, newText: 'run' }])

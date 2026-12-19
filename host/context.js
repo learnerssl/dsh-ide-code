@@ -217,7 +217,20 @@ export class ProjectRegistry {
   /** 校验并返回项目根；root 必须是白名单内目录。 */
   ensure(root) {
     if (typeof root !== 'string' || root === '') throw badRequest('root is required')
-    const found = this.#projects.get(root)
+    let found = this.#projects.get(root)
+    /* 客户端做路径匹配时会把 Windows 根里的反斜杠统一成正斜杠并可能带尾斜杠；
+       项目注册表存的是系统原生 canonical root，这里先做同一路径归一化再查。 */
+    if (found === undefined && (root.includes('/') || root.includes('\\'))) {
+      let candidate = root
+      try { candidate = resolve(normalize(root)) } catch { /* 非法路径保持原样，下面按未打开处理 */ }
+      found = this.#projects.get(candidate)
+      if (found === undefined && process.platform === 'win32') {
+        const lower = candidate.toLowerCase()
+        for (const [key, project] of this.#projects) {
+          if (resolve(normalize(key)).toLowerCase() === lower) { found = project; break }
+        }
+      }
+    }
     if (found === undefined) throw new ApiError('project-not-open', '项目未打开，请先打开项目', 403)
     return found
   }

@@ -18,7 +18,7 @@ import { mkdirSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ApiError, badRequest } from './context.js'
@@ -356,6 +356,31 @@ function inside(root, target) {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
 }
 
+/* 项目外的定义（Python stdlib、Go module cache、JDK、Rust std、C/C++ 系统头）只能读「语言服务刚返回过」的文件：
+   否则只读标签会变成绕过项目边界读取任意本机文件的入口。allowlist 按打开的项目隔离，TTL + 容量都有限。 */
+const EXTERNAL_DEFINITION_TTL = 10 * 60 * 1000
+const EXTERNAL_DEFINITION_LIMIT = 500
+const EXTERNAL_FILE_LIMIT = 2 * 1024 * 1024
+const externalDefinitionFiles = new Map()
+
+function rememberExternalDefinition(root, absolute) {
+  let entries = externalDefinitionFiles.get(root)
+  if (entries === undefined) {
+    entries = new Map()
+    externalDefinitionFiles.set(root, entries)
+  }
+  const now = Date.now()
+  for (const [key, expiresAt] of entries) {
+    if (expiresAt <= now) entries.delete(key)
+  }
+  while (entries.size >= EXTERNAL_DEFINITION_LIMIT) {
+    const oldest = entries.keys().next().value
+    if (oldest === undefined) break
+    entries.delete(oldest)
+  }
+  entries.set(absolute, now + EXTERNAL_DEFINITION_TTL)
+}
+
 /** Intelephense 的索引缓存放插件目录下的 .ide-lsp，不污染用户项目。 */
 function intelephenseStorage() {
   const base = join(packageRoot, '.ide-lsp', 'intelephense')
@@ -626,7 +651,7 @@ function positionOf(body) {
   return { line: line - 1, character: column - 1 }
 }
 
-function normalizeLocations(root, result) {
+function normalizeLocations(root, result, allowExternal = false) {
   const raw = Array.isArray(result) ? result : (result === null || result === undefined ? [] : [result])
   const matches = []
   const seen = new Set()
@@ -641,8 +666,9 @@ function normalizeLocations(root, result) {
     } catch {
       continue
     }
-    if (!inside(root, absolute)) continue
-    const rel = relative(root, absolute).split(sep).join('/')
+    const isExternal = !inside(root, absolute)
+    if (isExternal && !allowExternal) continue
+    const rel = isExternal ? absolute : relative(root, absolute).split(sep).join('/')
     const line = Number(range.start?.line)
     const character = Number(range.start?.character)
     if (!Number.isFinite(line) || !Number.isFinite(character)) continue
@@ -654,6 +680,7 @@ function normalizeLocations(root, result) {
     const endLine = Number(range.end?.line)
     const endCharacter = Number(range.end?.character)
     const exact = Number.isFinite(endLine) && Number.isFinite(endCharacter)
+    if (isExternal) rememberExternalDefinition(root, absolute)
     matches.push({
       path: rel,
       line: line + 1,
@@ -661,10 +688,57 @@ function normalizeLocations(root, result) {
       kind: 'lsp',
       score: 100,
       preview: '',
+      ...(isExternal ? { external: true, absolutePath: absolute } : {}),
       ...(exact ? { endLine: endLine + 1, endColumn: endCharacter + 1 } : {}),
     })
   }
   return matches
+}
+
+function unsupportedLocationCount(result) {
+  const raw = Array.isArray(result) ? result : (result === null || result === undefined ? [] : [result])
+  let count = 0
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object') continue
+    const uri = typeof item.uri === 'string' ? item.uri : (typeof item.targetUri === 'string' ? item.targetUri : '')
+    if (uri === '') continue
+    try {
+      fileURLToPath(uri)
+    } catch {
+      count += 1
+    }
+  }
+  return count
+}
+
+async function readExternal(body, env) {
+  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body?.path !== 'string' || body.path === '' || body.path.includes('\u0000')) throw badRequest('path is required')
+  const project = env.projects.ensure(body.root)
+  const root = project.root
+  const target = resolve(body.path)
+  const entries = externalDefinitionFiles.get(root)
+  const expiresAt = entries?.get(target)
+  if (expiresAt === undefined || expiresAt <= Date.now()) {
+    if (expiresAt !== undefined) entries?.delete(target)
+    throw new ApiError('external-not-allowed', '该外部文件未被当前语言服务引用，或授权已过期。请重新跳转定义。', 403)
+  }
+  let info
+  try {
+    info = await stat(target)
+  } catch {
+    throw new ApiError('not-found', `外部定义文件不存在：${basename(target)}`, 404)
+  }
+  if (!info.isFile()) throw new ApiError('not-a-file', '外部定义不是普通文件', 400)
+  if (info.size > EXTERNAL_FILE_LIMIT) throw new ApiError('external-too-large', '外部定义文件超过 2 MB，无法以只读标签打开', 400)
+  let buffer
+  try {
+    buffer = await readFile(target)
+  } catch (error) {
+    throw new ApiError('read-failed', `读取外部定义失败：${String(error?.message ?? error)}`, 500)
+  }
+  if (buffer.includes(0)) throw new ApiError('external-binary', '外部定义是二进制文件，无法以只读标签打开', 400)
+  return { content: buffer.toString('utf8'), absolutePath: target, name: basename(target), size: buffer.length }
 }
 
 /** Hover 的 contents 有四种形状：字符串 / {kind,value} / MarkedString / 数组。统一成 markdown 字符串。 */
@@ -693,9 +767,10 @@ async function definition(body, env) {
     if (error instanceof ApiError) throw error
     throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
   }
-  const matches = normalizeLocations(context.root, result)
+  const matches = normalizeLocations(context.root, result, true)
   return {
     matches,
+    unsupported: unsupportedLocationCount(result),
     current: { path: relative(context.root, context.absolute).split(sep).join('/'), line: position.line + 1, column: position.character + 1 },
     language: context.language,
     server: context.server,
@@ -786,13 +861,28 @@ async function completion(body, env) {
     const key = `${label}\u0000${kind}`
     if (seen.has(key)) continue
     seen.add(key)
-    items.push({
+    const next = {
       label,
       kind,
       detail: typeof item?.detail === 'string' ? item.detail : '',
       documentation: typeof item?.documentation === 'string' ? item.documentation : String(item?.documentation?.value ?? ''),
       insertText: typeof item?.insertText === 'string' ? item.insertText : label,
-    })
+      insertTextFormat: Number.isInteger(item?.insertTextFormat) && item.insertTextFormat > 0 ? item.insertTextFormat : 1,
+      filterText: typeof item?.filterText === 'string' ? item.filterText : '',
+      sortText: typeof item?.sortText === 'string' ? item.sortText : '',
+      preselect: item?.preselect === true,
+    }
+    /* textEdit 可能是 TextEdit 或 InsertReplaceEdit：只透传可安全重建为 Monaco 编辑的普通区间形式；
+       其它字段保持不变，由客户端决定 snippet 规则。 */
+    const edit = item?.textEdit !== null && typeof item?.textEdit === 'object' ? item.textEdit : null
+    if (edit !== null && typeof edit.newText === 'string' && edit.insert !== null && typeof edit.insert === 'object' && edit.replace !== null && typeof edit.replace === 'object') {
+      next.textEdit = { insert: edit.insert, replace: edit.replace, newText: edit.newText }
+    } else if (edit !== null && typeof edit.newText === 'string' && edit.range !== null && typeof edit.range === 'object') {
+      next.textEdit = { range: edit.range, newText: edit.newText }
+    } else if (typeof item?.textEditText === 'string') {
+      next.textEditText = item.textEditText
+    }
+    items.push(next)
     if (items.length >= 300) break
   }
   return { items, language: context.language, server: context.server }
@@ -1609,8 +1699,9 @@ export function registerLsp(router, env) {
   router.method('lsp.rename', (body) => rename(body, env))
   router.method('lsp.codeActions', (body) => codeActions(body, env))
   router.method('lsp.workspaceSymbols', (body) => workspaceSymbols(body, env))
+  router.method('lsp.readExternal', (body) => readExternal(body, env))
   router.method('lsp.diagnostics', (body) => diagnostics(body, env))
 }
 
 /* 供未来其他 host 模块复用 */
-export { normalizeLocations }
+export { normalizeLocations, unsupportedLocationCount }

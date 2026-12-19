@@ -1542,6 +1542,65 @@ test('基线缓存键在 Docker 可用性变化时不会串味', async () => {
   assert.equal(key('/p', 'a.php', 'php', 'x', true, true), key('/p', 'a.php', 'php', 'x', true, true))
 })
 
+/* ── LSP 补全字段：snippet 规则、textEdit 区间、排序/过滤/预选 ─────────── */
+test('completionSuggestion 透传 snippet 与 textEdit 并转换 0-based 区间', () => {
+  const { G } = createIdeModule({ localStorage: createLocalStorageStub() })
+  const toSuggestion = G.EditorPane.internals.completionSuggestion
+  class FakeRange {
+    constructor(startLineNumber, startColumn, endLineNumber, endColumn) {
+      Object.assign(this, { startLineNumber, startColumn, endLineNumber, endColumn })
+    }
+  }
+  const monaco = { Range: FakeRange, languages: { CompletionItemKind: { Text: 0, Method: 1, Function: 2, Snippet: 15 } } }
+  const fallback = new FakeRange(3, 1, 3, 4)
+  const snippet = toSuggestion(monaco, {
+    label: 'console.log',
+    kind: 15,
+    insertText: 'ignored-label',
+    insertTextFormat: 2,
+    detail: 'snippet detail',
+    documentation: '**print**',
+    filterText: 'log',
+    sortText: '01',
+    preselect: true,
+    textEdit: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, newText: 'console.log(${1:msg})$0' },
+  }, fallback)
+  assert.equal(snippet.insertTextFormat, undefined)
+  assert.equal(snippet.insertTextRules, 4)
+  assert.equal(snippet.insertText, 'console.log(${1:msg})$0')
+  assert.equal(snippet.detail, 'snippet detail')
+  assert.deepEqual(snippet.documentation, { value: '**print**' })
+  assert.equal(snippet.filterText, 'log')
+  assert.equal(snippet.sortText, '01')
+  assert.equal(snippet.preselect, true)
+  assert.deepEqual(snippet.range, new FakeRange(1, 1, 1, 4), 'LSP 0-based → Monaco 1-based')
+
+  const plain = toSuggestion(monaco, { label: 'plain', kind: 6, insertText: 'plainValue' }, fallback)
+  assert.equal(plain.insertTextRules, undefined)
+  assert.equal(plain.insertText, 'plainValue')
+  assert.equal(plain.range, fallback)
+
+  const replaced = toSuggestion(monaco, {
+    label: 'fn',
+    kind: 3,
+    insertTextFormat: 2,
+    textEdit: {
+      insert: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } },
+      replace: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } },
+      newText: 'fn(${1:x})',
+    },
+  }, fallback)
+  assert.equal(replaced.insertTextRules, 4)
+  assert.equal(replaced.insertText, 'fn(${1:x})')
+  assert.deepEqual(replaced.range, { insert: new FakeRange(1, 1, 1, 3), replace: new FakeRange(1, 1, 1, 5) })
+
+  const textEditText = toSuggestion(monaco, { label: 'legacy', insertTextFormat: 2, textEditText: 'legacy(${1:a})' }, fallback)
+  assert.equal(textEditText.insertText, 'legacy(${1:a})')
+  assert.equal(textEditText.insertTextRules, 4)
+  const emptyEdit = toSuggestion(monaco, { label: 'remove', textEdit: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, newText: '' } }, fallback)
+  assert.equal(emptyEdit.insertText, '')
+})
+
 /* ── 依次执行（支持 async 用例） ─────────────────────────────────────── */
 console.log('20-editor 自测：')
 const failed = []

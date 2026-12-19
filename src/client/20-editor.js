@@ -548,6 +548,67 @@ function ideDedupeSuggestions(list) {
   return result
 }
 
+/**
+ * LSP CompletionItem → Monaco suggestion。
+ * - `insertTextFormat === 2` 必须配 insertTextRules=4，否则 `$1` / `${1:name}` 会按字面插入。
+ * - `textEdit` 的区间是 LSP 的 0-based（line/character），转成 Monaco 1-based Range；
+ *   普通 TextEdit 直接作 range，InsertReplaceEdit 保留 insert/replace 区间。没有 textEdit 时保留
+ *   调用方的单词范围（range）作兜底。
+ * @param {object} monaco Monaco 命名空间
+ * @param {object} item Host/embedded 返回的候选
+ * @param {object} fallbackRange 没有 textEdit 时使用的 Monaco Range
+ */
+function ideCompletionSuggestion(monaco, item, fallbackRange) {
+  const label = String(item?.label ?? '')
+  const edit = item?.textEdit !== null && typeof item?.textEdit === 'object' ? item.textEdit : null
+  const toRange = (value) => {
+    if (value === null || value === undefined || typeof value !== 'object') return null
+    const start = value.start
+    const end = value.end
+    if (start === null || start === undefined || end === null || end === undefined) return null
+    const startLine = Number(start.line)
+    const startCharacter = Number(start.character)
+    const endLine = Number(end.line)
+    const endCharacter = Number(end.character)
+    if (![startLine, startCharacter, endLine, endCharacter].every(Number.isFinite)) return null
+    if (startLine < 0 || startCharacter < 0 || endLine < 0 || endCharacter < 0) return null
+    if (!(typeof monaco?.Range === 'function')) return null
+    try {
+      return new monaco.Range(startLine + 1, startCharacter + 1, endLine + 1, endCharacter + 1)
+    } catch {
+      return null
+    }
+  }
+  let insertText = typeof item?.insertText === 'string' && item.insertText !== '' ? item.insertText : label
+  let range = fallbackRange
+  if (edit !== null && typeof edit.newText === 'string') {
+    insertText = edit.newText
+    if (edit.insert !== null && typeof edit.insert === 'object' && edit.replace !== null && typeof edit.replace === 'object') {
+      const insertRange = toRange(edit.insert)
+      const replaceRange = toRange(edit.replace)
+      if (insertRange !== null && replaceRange !== null) range = { insert: insertRange, replace: replaceRange }
+    } else {
+      const textRange = toRange(edit.range)
+      if (textRange !== null) range = textRange
+    }
+  } else if (typeof item?.textEditText === 'string' && item.textEditText !== '') {
+    insertText = item.textEditText
+  }
+  const suggestion = {
+    label,
+    kind: ideCompletionKind(monaco, item?.kind),
+    detail: typeof item?.detail === 'string' ? item.detail : undefined,
+    documentation: typeof item?.documentation === 'string' && item.documentation !== '' ? { value: item.documentation } : undefined,
+    insertText,
+    range,
+    ...(item?.insertTextFormat === 2 ? { insertTextRules: IDE_SNIPPET_RULE } : {}),
+    ...(typeof item?.filterText === 'string' && item.filterText !== '' ? { filterText: item.filterText } : {}),
+    ...(typeof item?.sortText === 'string' && item.sortText !== '' ? { sortText: item.sortText } : {}),
+    ...(item?.preselect === true ? { preselect: true } : {}),
+  }
+  return suggestion
+}
+
 /** LSP SymbolKind 1..26 → Monaco SymbolKind，只做名称直取，取不到退 Variable。 */
 const IDE_SYMBOL_KINDS = ['file', 'module', 'namespace', 'package', 'class', 'method', 'property', 'field', 'constructor', 'enum', 'interface', 'function', 'variable', 'constant', 'string', 'number', 'boolean', 'array', 'object', 'key', 'null', 'enumMember', 'struct', 'event', 'operator', 'typeParameter']
 function ideSymbolKind(monaco, kind) {
@@ -610,14 +671,27 @@ function ideRegisterDefinitionInfrastructure(monaco) {
       const seen = new Set()
       for (const match of list.slice(0, 10)) {
         if (match === null || typeof match !== 'object' || typeof match.path !== 'string') continue
-        /* TS lib 定义（parseInt/Promise 等）走 readTsLib 只读标签，不交给 Monaco 原生动作 */
-        if (match.external === true || typeof match.absolutePath === 'string') continue
         const line = Math.max(1, Math.trunc(Number(match.line) || 1))
         const column = Math.max(1, Math.trunc(Number(match.column) || 1))
-        const key = `${match.path}:${line}:${column}`
+        const isExternal = match.external === true || typeof match.absolutePath === 'string'
+        const targetPath = isExternal
+          ? (typeof match.absolutePath === 'string' && match.absolutePath !== '' ? match.absolutePath : match.path)
+          : match.path
+        const key = `${targetPath}:${line}:${column}`
         if (seen.has(key)) continue
         seen.add(key)
-        const uri = ideModelUri(monacoNs, root, match.path)
+        let uri = null
+        try {
+          if (isExternal) {
+            if (typeof monacoNs.Uri?.file === 'function') uri = monacoNs.Uri.file(targetPath)
+            else uri = monacoNs.Uri.parse(`file://${targetPath.startsWith('/') ? targetPath : `/${targetPath.replace(/\\/g, '/')}`}`)
+          } else {
+            uri = ideModelUri(monacoNs, root, match.path)
+          }
+        } catch {
+          continue
+        }
+        if (uri === null || uri === undefined) continue
         const range = new monacoNs.Range(line, column, line, column + Math.max(1, word.length))
         result.push({ uri, range })
       }
@@ -665,7 +739,15 @@ function ideRegisterDefinitionInfrastructure(monaco) {
                 })
               }
               if (token !== null && token !== undefined && token.isCancellationRequested === true) return []
-              return locationsOf(info.root, result !== null && result !== undefined ? result.matches : null, word, monaco)
+              const locations = locationsOf(info.root, result !== null && result !== undefined ? result.matches : null, word, monaco)
+              if (locations.length === 0 && Number(result?.unsupported) > 0) {
+                try {
+                  if (typeof G.refToast === 'function') G.refToast(G.t('editor.definitionExternalUnsupported'), 'info')
+                } catch {
+                  /* ignore */
+                }
+              }
+              return locations
             } catch {
               return []
             }
@@ -681,6 +763,7 @@ function ideRegisterDefinitionInfrastructure(monaco) {
           openCodeEditor(source, resource, selectionOrPosition) {
             const root = rootAt()
             if (root === '') return false
+            if (resource?.scheme !== undefined && resource.scheme !== 'file') return false
             let absolute = ''
             try {
               absolute = resource?.fsPath ?? (typeof resource?.path === 'string' ? decodeURIComponent(resource.path) : '')
@@ -711,7 +794,15 @@ function ideRegisterDefinitionInfrastructure(monaco) {
               }
               return true
             }
-            return false
+            /* 外部 LSP 定义（Python stdlib、JDK、Go module cache、Rust std、系统头文件）是真实绝对路径：
+               以只读标签打开，Host 只会读语言服务最近返回过的文件。虚拟 URI（jdt:// 等）不会到这里。 */
+            if (!absolute.startsWith('/') && !/^[A-Za-z]:\//.test(absolute)) return false
+            try {
+              G.bus.emit('editor:open-external', { root, absolutePath: absolute, path: absolute, line, column, source: 'lsp' })
+            } catch {
+              return false
+            }
+            return true
           },
         }))
       }
@@ -843,18 +934,7 @@ function ideRegisterDefinitionInfrastructure(monaco) {
               const range = wordInfo !== null && wordInfo !== undefined && typeof wordInfo.startColumn === 'number'
                 ? new monaco.Range(position.lineNumber, wordInfo.startColumn, position.lineNumber, wordInfo.endColumn)
                 : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column)
-              const toSuggestions = (items) => ideDedupeSuggestions(items).slice(0, 300).map((item) => ({
-                label: String(item?.label ?? ''),
-                kind: ideCompletionKind(monaco, item?.kind),
-                detail: typeof item?.detail === 'string' ? item.detail : undefined,
-                documentation: typeof item?.documentation === 'string' && item.documentation !== '' ? { value: item.documentation } : undefined,
-                insertText: typeof item?.insertText === 'string' && item.insertText !== '' ? item.insertText : String(item?.label ?? ''),
-                /* CSS/SCSS 的候选很多带 `$0`、`${1:}` 占位符（语言服务给的 insertTextFormat 是 2 =
-                   Snippet）。不标成 snippet 就会把 `margin: $0;` 原样敲进文件。Monaco 的字段叫
-                   insertTextRules，InsertAsSnippet = 4。 */
-                ...(item?.insertTextFormat === 2 ? { insertTextRules: IDE_SNIPPET_RULE } : {}),
-                range,
-              }))
+              const toSuggestions = (items) => ideDedupeSuggestions(items).slice(0, 300).map((item) => ideCompletionSuggestion(monaco, item, range))
               /* 内嵌块（<style> 里的 CSS、<script> 里的 JS）用对应语言服务；
                  php 段 handled:false，继续走下面的 intelephense。 */
               if (IDE_EMBEDDED_LANGUAGES.has(model.getLanguageId())) {
@@ -2827,6 +2907,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                       }).then((value) => ({
                         matches: value !== null && value !== undefined && Array.isArray(value.matches) ? value.matches : [],
                         current: value !== null && value !== undefined && value.current !== undefined ? value.current : undefined,
+                        unsupported: value !== null && value !== undefined && Number.isFinite(Number(value.unsupported)) ? Number(value.unsupported) : 0,
                         word,
                       }))
                     }
@@ -3098,8 +3179,28 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                           content: model.getValue(),
                         })
                         const matches = resolved !== null && resolved !== undefined && Array.isArray(resolved.matches) ? resolved.matches : []
-                        const first = matches.find((item) => item !== null && item !== undefined && typeof item.path === 'string' && item.path !== '')
-                        if (first !== undefined) G.bus.emit('editor:open-at', { path: first.path, line: first.line, column: first.column })
+                        const internal = matches.find((item) => item !== null && item !== undefined && item.external !== true && typeof item.path === 'string' && item.path !== '')
+                        if (internal !== undefined) {
+                          G.bus.emit('editor:open-at', { path: internal.path, line: internal.line, column: internal.column })
+                        } else {
+                          const external = matches.find((item) => item !== null && item !== undefined && item.external === true && typeof item.absolutePath === 'string' && item.absolutePath !== '')
+                          if (external !== undefined) {
+                            G.bus.emit('editor:open-external', {
+                              root,
+                              absolutePath: external.absolutePath,
+                              path: typeof external.path === 'string' ? external.path : external.absolutePath,
+                              line: external.line,
+                              column: external.column,
+                              source: 'lsp',
+                            })
+                          } else if (Number(resolved?.unsupported) > 0) {
+                            try {
+                              if (typeof G.refToast === 'function') G.refToast(G.t('editor.definitionExternalUnsupported'), 'info')
+                            } catch {
+                              /* ignore */
+                            }
+                          }
+                        }
                       } catch {
                         /* ignore */
                       }
@@ -3123,7 +3224,18 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                         /* ignore */
                       }
                       if (decision.kind === 'open') {
-                        G.bus.emit('editor:open-at', { path: decision.match.path, line: decision.match.line, column: decision.match.column })
+                        if (decision.match.external === true && typeof decision.match.absolutePath === 'string' && decision.match.absolutePath !== '') {
+                          G.bus.emit('editor:open-external', {
+                            root,
+                            absolutePath: decision.match.absolutePath,
+                            path: typeof decision.match.path === 'string' ? decision.match.path : decision.match.absolutePath,
+                            line: decision.match.line,
+                            column: decision.match.column,
+                            source: 'lsp',
+                          })
+                        } else {
+                          G.bus.emit('editor:open-at', { path: decision.match.path, line: decision.match.line, column: decision.match.column })
+                        }
                         clearHoverDecoration()
                         return
                       }
@@ -3140,7 +3252,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                       /* kind === 'none'：Host 没给出可跳转目标。以前直接静默落到原生兜底，
                          而 PHP 没有原生 provider，于是「什么都没发生」。现在明确告诉用户。 */
                       try {
-                        if (typeof G.refToast === 'function') G.refToast(G.t('editor.definitionNotFound'), 'info')
+                        if (typeof G.refToast === 'function') {
+                          const behindVirtual = resolved !== null && resolved !== undefined && Number(resolved.unsupported) > 0
+                          G.refToast(G.t(behindVirtual ? 'editor.definitionExternalUnsupported' : 'editor.definitionNotFound'), 'info')
+                        }
                       } catch {
                         /* ignore */
                       }
@@ -4406,6 +4521,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     monacoNlsLanguage: IDE_MONACO_NLS_LANGUAGE,
     nestSymbols: ideNestSymbols,
     completionKind: ideCompletionKind,
+    completionSuggestion: ideCompletionSuggestion,
     dedupeSuggestions: ideDedupeSuggestions,
     symbolKind: ideSymbolKind,
     lspLanguages: IDE_LSP_LANGUAGES,
