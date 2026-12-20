@@ -930,6 +930,8 @@ function ideRegisterDefinitionInfrastructure(monaco) {
               if (lspLanguageOf(model) === '') return null
               const info = pathOfModel(model)
               if (info === null) return null
+              const sequence = ideCompletionSequence(model)
+              const content = model.getValue()
               const wordInfo = typeof model.getWordUntilPosition === 'function' ? model.getWordUntilPosition(position) : null
               const range = wordInfo !== null && wordInfo !== undefined && typeof wordInfo.startColumn === 'number'
                 ? new monaco.Range(position.lineNumber, wordInfo.startColumn, position.lineNumber, wordInfo.endColumn)
@@ -943,10 +945,10 @@ function ideRegisterDefinitionInfrastructure(monaco) {
                     root: info.root,
                     path: info.path,
                     language: model.getLanguageId(),
-                    content: model.getValue(),
+                    content,
                     offset: model.getOffsetAt(position),
                   })
-                  if (token !== null && token !== undefined && token.isCancellationRequested === true) return null
+                  if (!ideCompletionIsCurrent(model, sequence) || (token !== null && token !== undefined && token.isCancellationRequested === true)) return null
                   if (embedded !== null && embedded !== undefined && embedded.handled === true) {
                     const list = Array.isArray(embedded.items) ? embedded.items : []
                     return list.length === 0 ? null : { suggestions: toSuggestions(list) }
@@ -962,9 +964,9 @@ function ideRegisterDefinitionInfrastructure(monaco) {
                   line: position.lineNumber,
                   column: position.column,
                   language,
-                  content: model.getValue(),
+                  content,
                 })
-                if (token !== null && token !== undefined && token.isCancellationRequested === true) return null
+                if (!ideCompletionIsCurrent(model, sequence) || (token !== null && token !== undefined && token.isCancellationRequested === true)) return null
                 const list = Array.isArray(result?.items) ? result.items : []
                 if (list.length === 0) return null
                 return { suggestions: toSuggestions(list) }
@@ -1279,6 +1281,19 @@ const IDE_RENAME_RESERVED = new Set([
 
 /* Monaco 的 CompletionItemInsertTextRule.InsertAsSnippet，LSP 那边对应的字段是 insertTextFormat: 2 */
 const IDE_SNIPPET_RULE = 4
+
+const IDE_COMPLETION_SEQUENCES = new WeakMap()
+
+function ideCompletionSequence(model) {
+  if (model === null || (typeof model !== 'object' && typeof model !== 'function')) return 0
+  const next = (IDE_COMPLETION_SEQUENCES.get(model) ?? 0) + 1
+  IDE_COMPLETION_SEQUENCES.set(model, next)
+  return next
+}
+
+function ideCompletionIsCurrent(model, sequence) {
+  return sequence === IDE_COMPLETION_SEQUENCES.get(model)
+}
 
 function ideRegisterFormattingInfrastructure(monaco) {
   try {
@@ -1652,7 +1667,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       contextmenu: true,
       /* 基础代码联想：显式打开自动补全与单词建议，避免依赖 Monaco 版本默认值 */
       quickSuggestions: { other: true, comments: false, strings: false },
-      quickSuggestionsDelay: 10,
+      quickSuggestionsDelay: 80,
       suggestOnTriggerCharacters: true,
       wordBasedSuggestions: 'currentDocument',
       acceptSuggestionOnEnter: 'on',
@@ -4537,6 +4552,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     completionKind: ideCompletionKind,
     completionSuggestion: ideCompletionSuggestion,
     dedupeSuggestions: ideDedupeSuggestions,
+    registerDefinitionInfrastructure: ideRegisterDefinitionInfrastructure,
     symbolKind: ideSymbolKind,
     lspLanguages: IDE_LSP_LANGUAGES,
     formatTarget: ideFormatTarget,

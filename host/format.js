@@ -312,10 +312,26 @@ async function loadConfig(absolute) {
  * 800 个内嵌块的模板实测一次格式化 845ms 冷 / 689ms 热 —— 每个块都要起一次
  * Prettier 的 html parser。模板里的 `<style>` / `<script>` 经常是**同一段重复出现**
  * （组件里复制粘贴的样式块），按「块原文的哈希」缓存后这些块零成本。
- * 键里带上 language 与 parser 语义（`tag` + `lang`），避免 css/scss 混用。
+ * 键里带上 language、parser 语义与配置签名（`tag` + `lang` + config），避免 css/scss 混用或换配置后命中旧结果。
  */
 const blockCache = new Map()
 const BLOCK_CACHE_LIMIT = 200
+
+function configSignature(config) {
+  const seen = new WeakSet()
+  try {
+    return JSON.stringify(config ?? {}, (_key, value) => {
+      if (typeof value === 'function') return `function:${value.name ?? ''}`
+      if (value !== null && typeof value === 'object') {
+        if (seen.has(value)) return '[circular]'
+        seen.add(value)
+      }
+      return value
+    }) ?? ''
+  } catch {
+    return ''
+  }
+}
 
 function rememberBlock(key, value) {
   if (blockCache.size >= BLOCK_CACHE_LIMIT) {
@@ -326,20 +342,21 @@ function rememberBlock(key, value) {
   return value
 }
 
-async function expandEmbeddedBlocks(content) {
+async function expandEmbeddedBlocks(content, absolute, config = {}) {
   /* 必须用 markupBlocks 而不是 embeddedBlocks：PHP 段里的 `'<style>…</style>'` 是字符串字面量，
      把它当成内嵌块展开会把 PHP 字符串拆成多行（实测会写坏代码）。 */
   const jobs = markupBlocks(content, 'php')
   if (jobs.length === 0) return content
+  const configKey = configSignature(config)
   /* 先并发算好每块的替换文本，再按位置拼回去：块与块互不重叠，
      顺序不敏感，但拼接必须在全部算完之后（否则缓存命中与未命中的顺序会互相影响）。 */
   const replacements = await Promise.all(
     jobs.map((job) => {
       const original = content.slice(job.start, job.end)
-      const key = `${job.tag}\u0000${job.lang}\u0000${original}`
+      const key = `${job.tag}\u0000${job.lang}\u0000${configKey}\u0000${original}`
       const cached = blockCache.get(key)
       if (cached !== undefined) return cached
-      return formatOneBlock(job, original, content).then((text) => rememberBlock(key, text))
+      return formatOneBlock(job, original, content, absolute, config).then((text) => rememberBlock(key, text))
     }),
   )
   const pieces = []
@@ -361,7 +378,7 @@ async function expandEmbeddedBlocks(content) {
  * `Unexpected closing tag "script"`（实测），而那时内层本身完全合法。
  * 只整理内层 + 原封不动保留首尾标签，既不会写坏代码，也不会让这块白白不格式化。
  */
-async function formatOneBlock(job, original, content) {
+async function formatOneBlock(job, original, content, absolute, config = {}) {
   const inner = content.slice(job.innerStart, job.innerEnd)
   /* 内层含 PHP 的块整块跳过：html parser 对「模板里混 PHP 的 `<script>`」不是幂等的 ——
      实测 `<script>{url:"<?php echo base_url(\n…\n); ?>"}` 每跑一次缩进就 +2，
@@ -373,14 +390,23 @@ async function formatOneBlock(job, original, content) {
   if (inner.includes('<?')) return original
   try {
     /* html parser 会在块后补一个换行，拼回去时会出现空行，去掉尾部换行 */
-    return (await prettierFormat(original, { parser: 'html' })).replace(/\n+$/, '')
+    return (await prettierFormat(original, {
+      ...config,
+      parser: 'html',
+      filepath: absolute,
+    })).replace(/\n+$/, '')
   } catch {
     /* 落到只格式化内层 */
   }
   const parser = job.tag === 'style' ? (job.lang === 'scss' ? 'scss' : (job.lang === 'less' ? 'less' : 'css')) : 'babel'
   try {
     /* 内层尾部换行要保留：innerEnd 正好落在闭标签的 `<` 上，去掉换行会把 `</script>` 顶到代码后面 */
-    const formatted = await prettierFormat(inner, { parser, plugins: [PHP_PLUGIN] })
+    const formatted = await prettierFormat(inner, {
+      ...config,
+      parser,
+      filepath: absolute,
+      plugins: mergePlugins([PHP_PLUGIN], config.plugins),
+    })
     return `${content.slice(job.start, job.innerStart)}${formatted}${content.slice(job.innerEnd, job.end)}`
   } catch {
     /* 内层也格式化不了（语法错）：整块保持原样，绝不拼接半成品 */
@@ -422,7 +448,7 @@ function mergePlugins(required, configured) {
 async function runPrettier(content, parser, absolute, config) {
   const eol = detectEol(content)
   try {
-    const source = parser === 'php' ? await expandEmbeddedBlocks(content) : content
+    const source = parser === 'php' ? await expandEmbeddedBlocks(content, absolute, config) : content
     /* svelte 不在 Prettier 内置 parser 表里，必须显式挂插件 */
     const requiredPlugins = [PHP_PLUGIN]
     if (parser === 'svelte') requiredPlugins.push(await loadSveltePlugin())

@@ -1934,6 +1934,36 @@ try {
     check('format 改 .prettierrc 后立即生效', cfgTwo.content !== cfgEight.content && /\n {8}\$b/.test(cfgEight.content), JSON.stringify({ two: cfgTwo.content, eight: cfgEight.content }))
     rmSync(join(sandbox, 'php-project', '.prettierrc'), { force: true })
 
+    /* PHP 模板内嵌 <style>/<script> 必须走项目 Prettier 配置；换配置后块缓存也要失效。 */
+    const embeddedConfigDir = join(sandbox, 'embedded-config-project')
+    mkdirSync(embeddedConfigDir, { recursive: true })
+    writeFileSync(join(embeddedConfigDir, '.prettierrc'), JSON.stringify({ singleQuote: true }))
+    const embeddedConfigRoot = (await call(router, 'project.open', { path: embeddedConfigDir })).root
+    const embeddedConfigPath = 'view.php'
+    const embeddedQuoteView = [
+      '<?php echo $x; ?>',
+      '<style>.embedded-quote::after{content:"x"}</style>',
+      '<script>const embeddedQuote = "x"</script>',
+      '',
+    ].join('\n')
+    const embeddedSingle = await call(router, 'format.document', {
+      root: embeddedConfigRoot, path: embeddedConfigPath, content: embeddedQuoteView,
+    })
+    check(
+      'format 内嵌 <style>/<script> 遵守项目 .prettierrc',
+      embeddedSingle.content.includes("content: 'x';") && embeddedSingle.content.includes("const embeddedQuote = 'x';"),
+      JSON.stringify(embeddedSingle.content),
+    )
+    writeFileSync(join(embeddedConfigDir, '.prettierrc'), JSON.stringify({ singleQuote: false }))
+    const embeddedDouble = await call(router, 'format.document', {
+      root: embeddedConfigRoot, path: embeddedConfigPath, content: embeddedQuoteView,
+    })
+    check(
+      'format 换 .prettierrc 后内嵌块缓存失效',
+      embeddedDouble.content.includes('content: "x";') && embeddedDouble.content.includes('const embeddedQuote = "x";'),
+      JSON.stringify(embeddedDouble.content),
+    )
+
     /* #6 svelte 真的能格式化（Prettier 内置没有 svelte parser，靠 prettier-plugin-svelte） */
     const svelteOut = await call(router, 'format.document', {
       root: hRoot, path: 'app/sample.svelte', content: '<script>let a=1</script>\n<div class="x"><p>hi</p></div>\n',

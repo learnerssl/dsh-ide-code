@@ -8,6 +8,81 @@ const IDE_LS = {
   ui: 'ide-code:ui:v1',
 }
 
+G.ideNoLspHint = function ideNoLspHint(t, capability, formatterText) {
+  const features = []
+  if (capability?.emmet === true) features.push(t('status.cap.emmet'))
+  if (capability?.embedded === true) features.push(t('status.cap.embedded'))
+  else if (capability?.lint === true) features.push(t('status.cap.lint'))
+  if (typeof formatterText === 'string' && formatterText !== '') features.push(t('status.cap.format', { tool: formatterText }))
+  const summary = features.length === 0 ? t('status.cap.none') : features.join(t('status.capJoin'))
+  return t('status.languageNoLspHint', { features: summary })
+}
+
+const gitStatusApiRaw = G.api
+G.gitStatusCache = (function createGitStatusCache() {
+  const ttl = 2000
+  const values = new Map()
+  const pending = new Map()
+  let generation = 0
+  return {
+    ttl,
+    key(root, repo, gen = generation) {
+      return JSON.stringify([gen, String(root ?? ''), String(repo ?? '')])
+    },
+    value(key, now) {
+      const entry = values.get(key)
+      if (entry === undefined) return undefined
+      if (now - entry.at >= ttl) {
+        values.delete(key)
+        return undefined
+      }
+      return entry.value
+    },
+    store(key, value, now) {
+      values.set(key, { at: now, value })
+      return value
+    },
+    pending(key) {
+      return pending.get(key)
+    },
+    track(key, promise) {
+      pending.set(key, promise)
+      const release = () => pending.delete(key)
+      promise.then(release, release)
+      return promise
+    },
+    setGeneration(next) {
+      if (next === generation) return false
+      generation = next
+      values.clear()
+      pending.clear()
+      return true
+    },
+    clear() {
+      values.clear()
+      pending.clear()
+    },
+  }
+})()
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('click', () => G.gitStatusCache.clear(), true)
+}
+G.api = async function api(method, body, signal) {
+  if (method !== 'git.status' || (signal !== undefined && signal !== null)) return gitStatusApiRaw(method, body, signal)
+  const root = typeof body?.root === 'string' ? body.root : ''
+  const repo = typeof body?.repo === 'string' && body.repo !== '' ? body.repo : root
+  const key = G.gitStatusCache.key(root, repo)
+  const cached = G.gitStatusCache.value(key, Date.now())
+  if (cached !== undefined) return cached
+  const inFlight = G.gitStatusCache.pending(key)
+  if (inFlight !== undefined) return inFlight
+  const promise = gitStatusApiRaw(method, body, signal).then((value) => {
+    G.gitStatusCache.store(key, value, Date.now())
+    return value
+  })
+  return G.gitStatusCache.track(key, promise)
+}
+
 function readJson(key) {
   try {
     const raw = localStorage.getItem(key)
@@ -691,6 +766,7 @@ G.IdeApp = function IdeApp(props) {
   const pipelineDockerHintedRef = useRef(false)
   const [refreshToken, setRefreshToken] = useState(0)
   const [gitRefreshToken, setGitRefreshToken] = useState(0)
+  G.gitStatusCache?.setGeneration?.(gitRefreshToken)
   const [sshRefreshToken, setSshRefreshToken] = useState(0)
   const [gitStatus, setGitStatus] = useState(null)
   const gitSignatureRef = useRef('')
@@ -1651,7 +1727,7 @@ G.IdeApp = function IdeApp(props) {
     if (tab === null || tab.kind === 'graph' || tab.kind === 'history' || tab.kind === 'diff') return null
     const language = typeof tab.language === 'string' && tab.language !== '' ? tab.language : G.languageOfPath(tab.path)
     if (language === '') return null
-    /* 未进能力矩阵的 Monaco 语言（shell / powershell / 各种小语言）按「仅高亮」明确提示，而不是什么都不显示。 */
+    /* 未进能力矩阵的 Monaco 语言（shell / powershell / 各种小语言）按「未接语义 LSP」明确提示，而不是什么都不显示。 */
     const capability = status?.capabilities?.[language] ?? IDE_LANGUAGE_CAPABILITIES[language] ?? { label: language, lsp: '', format: '' }
     const label = capability.label ?? language
     const lspEntry = (status?.servers ?? []).find((item) => item.language === language) ?? null
@@ -1667,7 +1743,9 @@ G.IdeApp = function IdeApp(props) {
     }
     const formatterLine = t('status.languageFormatter', { tool: formatterText })
     let text = `${label} · ${t('status.languageHighlightOnly')}`
-    let semanticLine = t('status.languageHighlightOnlyHint')
+    let semanticLine = capability.lsp === ''
+      ? G.ideNoLspHint(t, capability, formatterId === '' || formatterMissing ? '' : formatterText)
+      : t('status.languageHighlightOnlyHint')
     let tone = 'warn'
     if (capability.lsp === 'ts' || IDE_LSP_SERVERS[capability.lsp]?.builtin === true) {
       text = `${label} · ${t('status.languageBuiltin')}`

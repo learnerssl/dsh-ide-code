@@ -1058,5 +1058,56 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('buffer ops clear empties both maps', !ops.has('g.js') && opsPending.size === 0)
 }
 
+/* 状态栏能力提示：未接语义 LSP 的语言按真实能力生成文案，不再笼统说补全/诊断不可用。 */
+{
+  const hint = windowStub.__IDE_CODE__?.G?.ideNoLspHint
+  check('ideNoLspHint 暴露为纯函数', typeof hint === 'function')
+  if (typeof hint === 'function') {
+    /* 测试环境未接 DSH locale 服务，G.translate 走绑定桩；用字典桩验证组合逻辑。 */
+    const dict = {
+      'status.cap.emmet': 'Emmet 缩写',
+      'status.cap.embedded': '内嵌块代码补全/诊断',
+      'status.cap.lint': '诊断',
+      'status.cap.format': '{tool} 格式化',
+      'status.cap.none': '语法高亮与正则定义搜索',
+      'status.capJoin': '、',
+      'status.languageNoLspHint': '支持{features}；未接语义语言服务。',
+    }
+    const t = (key, params) => (dict[key] ?? key).replace(/\{(\w+)\}/g, (_m, name) => (params?.[name] ?? ''))
+    const css = hint(t, { emmet: true, lint: true, format: 'prettier', lsp: '' }, 'Prettier')
+    check('ideNoLspHint 列出 Emmet/诊断/格式化能力', css.includes('Emmet') && css.includes('诊断') && css.includes('Prettier') && !css.includes('不可用'), css)
+    const vue = hint(t, { emmet: true, embedded: true, format: 'prettier', lsp: '' }, 'Prettier')
+    check('ideNoLspHint 列出内嵌块补全并避免重复诊断', vue.includes('内嵌块') && (vue.match(/诊断/g) ?? []).length === 1, vue)
+    const plain = hint(t, { lsp: '' }, '')
+    check('ideNoLspHint 空能力回落到语法高亮', plain.includes('语法高亮') && !plain.includes('格式化'), plain)
+    const en = hint(t, { emmet: true, lsp: '' }, '')
+    check('ideNoLspHint 走 G.translate 单一字典', typeof en === 'string' && en.length > 0, en)
+  }
+}
+
+/* git.status 客户端 2s TTL 缓存：命中/过期、root+repo+generation 隔离、clear 穿透。 */
+{
+  const cache = windowStub.__IDE_CODE__?.G?.gitStatusCache
+  check('gitStatusCache 暴露 TTL 缓存', cache !== undefined && typeof cache.key === 'function' && typeof cache.clear === 'function')
+  if (cache !== undefined && typeof cache.key === 'function') {
+    cache.clear()
+    const k1 = cache.key('/a', '/a')
+    const t0 = 1_000_000
+    check('gitStatusCache store/value 命中', cache.store(k1, { branch: 'main' }, t0) !== undefined && cache.value(k1, t0 + 1999)?.branch === 'main')
+    check('gitStatusCache 2s 过期', cache.value(k1, t0 + 2000) === undefined)
+    const kRootB = cache.key('/b', '/b')
+    const kRepo = cache.key('/a', '/a/sub')
+    check('gitStatusCache root/repo key 隔离', k1 !== kRootB && k1 !== kRepo && kRepo !== kRootB)
+    cache.store(k1, 'old', t0)
+    cache.store(kRepo, 'sub', t0)
+    check('gitStatusCache 不同 key 不串值', cache.value(k1, t0) === 'old' && cache.value(kRepo, t0) === 'sub')
+    check('gitStatusCache setGeneration 换代清空', cache.setGeneration(1) === true && cache.value(k1, t0) === undefined && cache.value(kRepo, t0) === undefined)
+    check('gitStatusCache setGeneration 同代幂等', cache.setGeneration(1) === false)
+    cache.store(k1, 'x', t0)
+    cache.clear()
+    check('gitStatusCache clear 穿透', cache.value(k1, t0) === undefined)
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

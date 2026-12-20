@@ -278,6 +278,8 @@ test('编辑器选项：automaticLayout 开、minimap 关、ruler 开（查找�
   assert.equal(options.overviewRulerLanes, 1)
   assert.equal(options.renderOverviewRuler, true)
   assert.equal(options.theme, 'vs-dark')
+  assert.equal(options.quickSuggestions.other, true)
+  assert.equal(options.quickSuggestionsDelay, 80)
   assert.equal(G.EditorPane.internals.editorOptions('light').theme, 'vs')
 })
 
@@ -1599,6 +1601,88 @@ test('completionSuggestion 透传 snippet 与 textEdit 并转换 0-based 区间'
   assert.equal(textEditText.insertTextRules, 4)
   const emptyEdit = toSuggestion(monaco, { label: 'remove', textEdit: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, newText: '' } }, fallback)
   assert.equal(emptyEdit.insertText, '')
+})
+
+/* ── LSP 补全并发：序号守卫拒过期响应，PHP 内嵌 miss 只取一次全文 ─────── */
+function fakeCompletionModel(text, language, path) {
+  return {
+    uri: { fsPath: `/proj/${path}` },
+    getValueCalls: 0,
+    getValue() {
+      this.getValueCalls += 1
+      return text
+    },
+    getLanguageId: () => language,
+    getWordUntilPosition: () => ({ startColumn: 1, endColumn: 2 }),
+    getOffsetAt: () => 0,
+  }
+}
+
+function completionProviderOf(internals, language) {
+  const providers = []
+  const disposable = () => ({ dispose() {} })
+  const monaco = {
+    Range: class FakeCompletionRange {
+      constructor(startLineNumber, startColumn, endLineNumber, endColumn) {
+        Object.assign(this, { startLineNumber, startColumn, endLineNumber, endColumn })
+      }
+    },
+    languages: {
+      CompletionItemKind: { Text: 0, Method: 1, Function: 2, Variable: 5, Class: 6, Keyword: 13 },
+      CodeActionKind: { QuickFix: 'quickfix' },
+      registerDefinitionProvider: disposable,
+      registerHoverProvider: disposable,
+      registerSignatureHelpProvider: disposable,
+      registerReferenceProvider: disposable,
+      registerDocumentSymbolProvider: disposable,
+      registerCodeActionProvider: disposable,
+      registerFoldingRangeProvider: disposable,
+      registerCompletionItemProvider(id, provider) {
+        if (id === language) providers.push(provider)
+        return disposable()
+      },
+    },
+    editor: { registerEditorOpener: disposable },
+  }
+  internals.registerDefinitionInfrastructure(monaco)
+  return providers[0]
+}
+
+test('completion 过期序号结果被丢弃，只保留最新请求', async () => {
+  const { G } = createIdeModule()
+  G.projectRoot = '/proj'
+  const pending = []
+  G.api = async (method) => {
+    if (method === 'lsp.completion') return new Promise((resolve) => pending.push(resolve))
+    return null
+  }
+  const provider = completionProviderOf(G.EditorPane.internals, 'python')
+  const model = fakeCompletionModel('foo', 'python', 'a.py')
+  const token = { isCancellationRequested: false }
+  const position = { lineNumber: 1, column: 4 }
+  const first = provider.provideCompletionItems(model, position, {}, token)
+  const second = provider.provideCompletionItems(model, position, {}, token)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(pending.length, 2, '两个 lsp.completion 都应发出')
+  pending[0]({ items: [{ label: 'stale', kind: 5 }] })
+  pending[1]({ items: [{ label: 'fresh', kind: 5 }] })
+  assert.equal(await first, null, '旧序号结果即使 Host 返回也必须丢弃')
+  assert.deepEqual((await second).suggestions.map((item) => item.label), ['fresh'])
+})
+
+test('completion PHP 内嵌 miss 回退 LSP 时只复制一次全文', async () => {
+  const { G } = createIdeModule()
+  G.projectRoot = '/proj'
+  G.api = async (method) => {
+    if (method === 'embedded.completion') return { handled: false }
+    if (method === 'lsp.completion') return { items: [{ label: 'fromLsp', kind: 5 }] }
+    return null
+  }
+  const provider = completionProviderOf(G.EditorPane.internals, 'php')
+  const model = fakeCompletionModel('<?php $foo', 'php', 'a.php')
+  const result = await provider.provideCompletionItems(model, { lineNumber: 1, column: 8 }, {}, { isCancellationRequested: false })
+  assert.equal(model.getValueCalls, 1, '内嵌 miss 后回退 intelephense 不应再 getValue')
+  assert.deepEqual(result.suggestions.map((item) => item.label), ['fromLsp'])
 })
 
 /* ── 依次执行（支持 async 用例） ─────────────────────────────────────── */
