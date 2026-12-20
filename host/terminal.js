@@ -629,7 +629,7 @@ export function register(router, env) {
     if (session === undefined) throw new ApiError('not-found', '终端不存在或已关闭', 404)
     const cols = clampInteger(body?.cols, session.cols, MIN_COLS, MAX_COLS)
     const rows = clampInteger(body?.rows, session.rows, MIN_ROWS, MAX_ROWS)
-    session.resize(cols, rows)
+    if (cols !== session.cols || rows !== session.rows) session.resize(cols, rows)
     return { ok: true }
   })
 

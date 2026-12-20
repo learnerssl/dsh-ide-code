@@ -1433,6 +1433,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const terminalAuditSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
   check('终端外部链接走独立只读入口', terminalAuditSource.includes("source: 'terminal'") && appSource.includes("G.api('fs.readExternal'") && appSource.includes('isTerminalExternal') && hostFsSource.includes("router.method('fs.readExternal'"))
   check('Git 仓库列表跟随全局刷新且切换根才清空', panelSource.includes('[workspaceRoot, reloadToken, props.refreshToken]') && panelSource.includes('loadedRootRef') && panelSource.includes('setRepos(null)'))
+  check('Git 摘要单路刷新且详情复用父级结果', panelSource.includes('[workspaceRoot, repos, summaryTick, active]') && !panelSource.includes('[workspaceRoot, repos, props.refreshToken') && panelSource.includes('summaryStatus: activePath'))
   check('旧版插入引用缓存迁移到当前项目根', dragRefSource.includes('parsed.version === void 0') && dragRefSource.includes('if (migrated) saveRefs()') && dragRefSource.includes('const root = currentRefRoot()'))
   check('流水线预览在守卫通过后才标记已预览', appSource.includes('G.savePipeline.markPreviewed(project.root, pending.path)') && !appSource.includes('G.savePipeline.markPreviewed(pending.path)'))
   check('重命名两分支共用计划校验且 stale 显式报错', editorSource.includes('applyRenamePlan') && editorSource.includes('problems.renameStale') && !editorSource.includes('ideFormatRequestIsCurrent(item.openModel, item.version, null)) return'))
@@ -1586,9 +1587,9 @@ if (windowStub.__IDE_CODE__?.G !== undefined) {
   const shortcutSrc = readFileSync(join(root, 'src', 'client', '85-shortcuts.js'), 'utf8')
   const appSrc = readFileSync(join(root, 'src', 'client', '90-app.js'), 'utf8')
   const panelSrc = readFileSync(join(root, 'src', 'client', '50-panels.js'), 'utf8')
-  check('提交快捷键在 bridge 与动作 handler 双处守卫',
+  check('提交快捷键仅由按键 bridge 守卫，命令面板可直接调用 handler',
     shortcutSrc.includes("if (action === 'commit' && G.isGitCommitInputFocused() !== true) return")
-    && /commit: \(\) => \{\s*if \(G\.isGitCommitInputFocused\(\) !== true\) return/.test(appSrc)
+    && !/commit: \(\) => \{\s*if \(G\.isGitCommitInputFocused\(\) !== true\) return/.test(appSrc)
     && panelSrc.includes("'data-ide-commit-message': ''"))
 
   {

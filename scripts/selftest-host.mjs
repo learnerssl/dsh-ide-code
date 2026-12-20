@@ -242,6 +242,11 @@ try {
       call(router, 'fs.write', { root, path: 'ALIAS-DOT.TXT', content: 'case-b\n', expectedRevision: caseAliasBase }),
     ])
     check('fs.write 大小写别名并发串行（第二个 revision-conflict）', caseAlias.filter((item) => item.status === 'fulfilled').length === 1 && caseAlias.filter((item) => item.status === 'rejected' && item.reason?.code === 'revision-conflict').length === 1, JSON.stringify(summarizeSettled(caseAlias)))
+    const casedPath = join(root, 'Case-Path.txt')
+    writeFileSync(casedPath, 'cased\n')
+    const casedDoc = await call(router, 'fs.read', { root, path: 'case-path.txt' })
+    check('fs.read 返回磁盘真实大小写路径（重复标签身份一致）', casedDoc.path === 'Case-Path.txt', JSON.stringify(casedDoc.path))
+    rmSync(casedPath, { force: true })
   }
   rmSync(aliasProbePath, { force: true })
   rmSync(join(root, 'alias-dot.txt'), { force: true })

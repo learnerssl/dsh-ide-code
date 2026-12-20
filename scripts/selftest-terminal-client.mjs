@@ -46,6 +46,7 @@ check('终端查找快捷键只在终端视图内捕获', terminalSource.include
 check('输出走直连 SSE（票据鉴权）', terminalSource.includes('ide-code/terminal-stream') && terminalSource.includes('terminal.wsTicket'))
 check('输入走 HTTP terminal.input', terminalSource.includes("G.api('terminal.input'"))
 check('尺寸走 HTTP terminal.resize', terminalSource.includes("G.api('terminal.resize'"))
+check('终端尺寸上报按会话去重，失败允许重发', terminalSource.includes('postedCols === cols && postedRows === rows') && terminalSource.includes('postedCols = -1'))
 check('不再使用 WebSocket', !terminalSource.includes('new WebSocket('))
 check('监听 G.bus terminal:send', terminalSource.includes("G.bus.on('terminal:send'"))
 check('未直接 append 到 document.body', !/document\.body\.append/.test(terminalSource))

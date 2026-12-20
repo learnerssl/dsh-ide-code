@@ -397,7 +397,8 @@ async function repoContext(env, body) {
   }
   const toplevel = (await git(candidate, ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
   const root = toplevel !== '' ? resolve(toplevel) : candidate
-  const inside = toplevel !== '' && (await git(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')).trim() === 'true'
+  /* --show-toplevel 只在工作树内成功；bare 仓库或非仓库已返回空，无需再跑一次 --is-inside-work-tree。 */
+  const inside = toplevel !== ''
   let apiBase = candidate
   let prefix = ''
   if (inside) {

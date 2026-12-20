@@ -301,8 +301,7 @@ function fallbackEslintConfig() {
 }
 
 /** 优先用项目自己的 eslint（支持 eslint.config.js / 自定义规则），否则用插件内置 ESLint。 */
-async function getEslint(root) {
-  const signature = configSignature(root)
+async function getEslint(root, signature = configSignature(root)) {
   const cached = eslintCache.get(root)
   if (cached !== undefined && cached.signature === signature) return cached.instance
   let instance = null
@@ -360,9 +359,10 @@ function rememberEslint(key, diagnostics) {
 }
 
 async function eslintDiagnostics(root, absolute, content) {
-  const eslint = await getEslint(root)
+  const signature = configSignature(root)
+  const eslint = await getEslint(root, signature)
   if (eslint === null || eslint === undefined) return null
-  const cacheKey = `${configSignature(root)}\u0000${absolute}\u0000${createHash('sha1').update(content).digest('hex')}`
+  const cacheKey = `${signature}\u0000${absolute}\u0000${createHash('sha1').update(content).digest('hex')}`
   const cached = eslintResultCache.get(cacheKey)
   if (cached !== undefined) return cached
   let results = []

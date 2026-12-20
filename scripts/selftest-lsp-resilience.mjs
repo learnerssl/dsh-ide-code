@@ -275,6 +275,33 @@ async function main() {
     }
     await delay(100)
   })
+
+  await test('同 server 的不同语言配置各自建会话；配置变化重建并收尾旧会话', async () => {
+    const root = await mkroot('shared-server')
+    const writeShared = (cppTag) => writeFileSync(configPath, JSON.stringify({
+      c: { command: process.execPath, args: [fakePath, logPath, 'stdin', 'c'] },
+      cpp: { command: process.execPath, args: [fakePath, logPath, 'stdin', cppTag] },
+    }))
+    writeShared('cpp-v1')
+    try {
+      await call('lsp.hover', { root, path: 'a.c', language: 'c', content: 'int a;', line: 1, column: 1 })
+      await call('lsp.hover', { root, path: 'b.cpp', language: 'cpp', content: 'int b;', line: 1, column: 1 })
+      const before = await readLog()
+      assert.equal(before.filter((entry) => entry.tag === 'c' && entry.event === 'spawn').length, 1, 'c should spawn its own session')
+      assert.equal(before.filter((entry) => entry.tag === 'cpp-v1' && entry.event === 'spawn').length, 1, 'cpp should not reuse c session')
+      writeShared('cpp-v2')
+      await call('lsp.hover', { root, path: 'b.cpp', language: 'cpp', content: 'int b2;', line: 1, column: 1 })
+      await waitFor(async () => (await readLog()).some((entry) => entry.tag === 'cpp-v2' && entry.event === 'spawn'), 3000, 'new cpp config spawn')
+      const oldPids = before.filter((entry) => entry.tag === 'cpp-v1').map((entry) => entry.pid)
+      await waitFor(() => oldPids.every((pid) => !isAlive(pid)), 3000, 'old cpp session terminated')
+      const after = await readLog()
+      assert.equal(after.filter((entry) => entry.tag === 'c' && entry.event === 'spawn').length, 1, 'c session must stay alive')
+      assert.equal(after.filter((entry) => entry.tag === 'cpp-v2' && entry.event === 'spawn').length, 1, 'new cpp config should spawn once')
+    } finally {
+      lsp.dropSessions(root)
+    }
+    await delay(100)
+  })
 }
 
 let cleanupFailed = false

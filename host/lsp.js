@@ -464,15 +464,12 @@ function terminateSession(session) {
 
 /** 无版本服务超时后旧推送无法辨别：摘掉会话并终止进程，后续请求换新会话。 */
 function retireDiagnosticsSession(session) {
-  const key = `${session.server}\u0000${session.root}`
-  if (sessions.get(key) === session) sessions.delete(key)
+  if (session.key !== undefined && sessions.get(session.key) === session) sessions.delete(session.key)
   session.rpc.fail(new ApiError('lsp-exited', '语言服务诊断超时，正在重建会话', 500))
   void terminateSession(session)
 }
 
-async function startSession(root, language, config, isCancelled = () => false) {
-  const launch = await resolveLaunch(language, root, config, true)
-  if (isCancelled()) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+async function startSession(root, language, launch, key, isCancelled = () => false) {
   const server = launch.server
   const child = spawnExternal(launch.exe, launch.args, {
     cwd: root,
@@ -491,7 +488,7 @@ async function startSession(root, language, config, isCancelled = () => false) {
     child.once('close', finish)
     child.once('error', finish)
   })
-  const session = { root, server, language, child, rpc, ready: null, documents: new Map(), exited }
+  const session = { root, server, language, key, child, rpc, ready: null, documents: new Map(), exited }
   session.ready = (async () => {
     const rootUri = pathToFileURL(root).href
     const params = {
@@ -538,7 +535,6 @@ async function startSession(root, language, config, isCancelled = () => false) {
   })()
   session.ready.catch(() => {
     /* 只清理自己这一条：并发重试可能已经换了新 session，盲目按 key 删会把健康的那条弄丢 */
-    const key = `${server}\u0000${root}`
     if (sessions.get(key) === session) sessions.delete(key)
     void terminateSession(session)
   })
@@ -549,23 +545,50 @@ async function startSession(root, language, config, isCancelled = () => false) {
  *  不去重会各起一个子进程（intelephense 常驻约 158MB），只有一个进 sessions，另一个无人回收。 */
 const starting = new Map()
 
+/** 会话身份必须包含实际启动配置；同一 server（如 c/cpp 共用 clangd）的不同语言配置不能复用旧会话。 */
+function sessionKey(root, language, launch) {
+  return `${launch.server}\u0000${root}\u0000${language}\u0000${JSON.stringify([
+    launch.exe,
+    launch.args,
+    launch.kind,
+    launch.initializationOptions ?? null,
+  ])}`
+}
+
+function cancelStaleSessions(root, language, server, keepKey) {
+  for (const [key, session] of [...sessions]) {
+    if (key === keepKey || session.root !== root || session.language !== language || session.server !== server) continue
+    sessions.delete(key)
+    void terminateSession(session)
+  }
+}
+
 async function getSession(root, language) {
   const server = serverOfLanguage(language)
   if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
-  const key = `${server}\u0000${root}`
-  let session = sessions.get(key)
-  if (session !== undefined && session.rpc.closed !== true) {
-    await session.ready
-    return session
-  }
-  if (session !== undefined) sessions.delete(key)
-  const inflight = starting.get(key)
+  /* 配置签名要读磁盘才能算，但占位必须同步登记：dropSessions 可能紧跟第一次请求调用。 */
+  const pendingKey = `${server}\u0000${root}\u0000${language}`
+  const inflight = starting.get(pendingKey)
   if (inflight !== undefined) return await inflight.promise
-  const entry = { root, cancelled: false, session: null, promise: null }
+  const entry = { root, language, server, cancelled: false, session: null, promise: null }
   const promise = (async () => {
     const config = await loadUserServers()
     if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
-    const next = await startSession(root, language, config, () => entry.cancelled)
+    const launch = await resolveLaunch(language, root, config, true)
+    if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+    const key = sessionKey(root, language, launch)
+    /* 用户改了配置：旧配置的会话不再复用，立即收尾，避免继续占着进程与内存。 */
+    cancelStaleSessions(root, language, server, key)
+    const existing = sessions.get(key)
+    if (existing !== undefined && existing.rpc.closed !== true) {
+      entry.session = existing
+      await existing.ready
+      if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+      return existing
+    }
+    if (existing !== undefined) sessions.delete(key)
+    if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+    const next = await startSession(root, language, launch, key, () => entry.cancelled)
     entry.session = next
     /* drop 可能发生在启动途中：结果到了也不能再挂回 sessions，先收尾再报错。 */
     if (entry.cancelled) {
@@ -589,11 +612,11 @@ async function getSession(root, language) {
   })()
   entry.promise = promise
   /* 同步占位，必须在第一次 await 之前登记，否则同 root 的并发请求会各起一个进程。 */
-  starting.set(key, entry)
+  starting.set(pendingKey, entry)
   try {
     return await promise
   } finally {
-    if (starting.get(key) === entry) starting.delete(key)
+    if (starting.get(pendingKey) === entry) starting.delete(pendingKey)
   }
 }
 

@@ -1790,11 +1790,10 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     void refresh()
   }, [root, repoParam, refresh])
 
-  /* 外部刷新令牌：保留当前内容，仅后台刷新 */
+  /* 外部刷新由父级仓库摘要统一发起，详情直接复用结果，避免同一令牌再发一次 git.status。 */
   useEffect(() => {
-    if (props.refreshToken === undefined) return
-    void refresh()
-  }, [props.refreshToken, refresh])
+    if (props.summaryStatus !== undefined && props.summaryStatus !== null) setStatus(props.summaryStatus)
+  }, [props.summaryStatus])
 
   const act = async (fn) => {
     setPending(true)
@@ -2442,6 +2441,10 @@ G.GitPanel = function GitPanel(props) {
   const [reloadToken, setReloadToken] = useState(0)
   const [summaryTick, setSummaryTick] = useState(0)
   const loadedRootRef = useRef(null)
+  const activePathRef = useRef(null)
+  activePathRef.current = activePath
+  const onStatusRef = useRef(props.onStatus)
+  onStatusRef.current = props.onStatus
 
   useEffect(() => {
     let cancelled = false
@@ -2499,10 +2502,21 @@ G.GitPanel = function GitPanel(props) {
       }
     })).then((entries) => {
       if (cancelled) return
-      setSummaries((current) => ({ ...current, ...Object.fromEntries(entries.filter((entry) => entry !== null)) }))
+      const ok = entries.filter((entry) => entry !== null)
+      setSummaries((current) => ({ ...current, ...Object.fromEntries(ok) }))
+      /* 当前仓库详情直接复用这份摘要；同时把状态回传给上层标题栏/角标，令牌刷新不再让详情重发一次。 */
+      const active = ok.find(([repoPath]) => repoPath === activePathRef.current)
+      if (active !== undefined) {
+        const repo = repos.find((item) => item.path === active[0])
+        let forwarded = { ...active[1], repo: active[0] }
+        if (repo !== undefined && repo.rel !== '' && Array.isArray(forwarded.changes)) {
+          forwarded = { ...forwarded, changes: forwarded.changes.map((change) => ({ ...change, path: `${repo.rel}/${change.path}` })) }
+        }
+        try { onStatusRef.current?.(forwarded) } catch { /* 通知失败不影响面板 */ }
+      }
     })
     return () => { cancelled = true }
-  }, [workspaceRoot, repos, props.refreshToken, summaryTick, active])
+  }, [workspaceRoot, repos, summaryTick, active])
 
   /* 子目录仓库的变化不会被工作区根目录的轮询发现，面板打开时每 5s 刷新一次各仓库摘要 */
   useEffect(() => {
@@ -2540,6 +2554,7 @@ G.GitPanel = function GitPanel(props) {
   const detailProps = {
     root: workspaceRoot,
     refreshToken: props.refreshToken,
+    summaryStatus: activePath !== null ? summaries[activePath] : undefined,
     onStatus: handleStatus,
     onOpenFile: props.onOpenFile,
     onOpenDiff: props.onOpenDiff,

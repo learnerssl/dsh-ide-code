@@ -16,6 +16,7 @@ import trash from 'trash'
 import { ApiError, badRequest, mimeOf } from './context.js'
 import { dropAllSessions, registerLsp } from './lsp.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
+import { canonicalProjectPath } from './path-identity.js'
 
 const TEXT_LIMIT = 4 * 1024 * 1024
 const runCommand = promisify(execFile)
@@ -288,7 +289,8 @@ export async function resolveProjectPath(root, raw, { create = false } = {}) {
     const actual = await realpath(absolute).catch(() => undefined)
     if (actual === undefined) return undefined
     if (!withinRoot(root, actual)) throw new ApiError('path-outside', '路径超出项目范围', 403)
-    return absolute
+    /* 大小写不敏感文件系统上按请求大小写返回会让同一文件得到不同 tab 身份；统一回磁盘真实大小写。 */
+    return canonicalProjectPath(root, absolute)
   }
   /* POSIX 兼容既有 Windows 风格调用：字面路径不存在（或新建时斜杠父目录已存在）才回退按 / 解释。 */
   const legacy = process.platform !== 'win32' && raw.includes('\\') ? raw.replace(/\\/g, '/') : null

@@ -630,6 +630,8 @@ function IdeTerminalView(props) {
     let fatal = false
     let receivedBytes = 0
     let pendingOutput = ''
+    let postedCols = -1
+    let postedRows = -1
     let loggedFirstOutput = false
     let loggedFirstInput = false
     let loggedFirstMessage = false
@@ -661,8 +663,17 @@ function IdeTerminalView(props) {
 
     const postResize = (cols, rows) => {
       if (typeof cols !== 'number' || typeof rows !== 'number') return
+      /* fit() 的 onResize 与调用点的 sendCurrentSize 会报同一尺寸；客户端先按会话去重，失败再允许重发。 */
+      if (cols === postedCols && rows === postedRows) return
+      postedCols = cols
+      postedRows = rows
       const body = { root: root === null ? '' : root, id: terminalId, cols, rows }
-      inputChain = inputChain.then(() => G.api('terminal.resize', body)).catch(() => {})
+      inputChain = inputChain.then(() => G.api('terminal.resize', body)).catch(() => {
+        if (postedCols === cols && postedRows === rows) {
+          postedCols = -1
+          postedRows = -1
+        }
+      })
     }
 
     const writeTerm = (data) => {

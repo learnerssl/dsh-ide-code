@@ -1535,14 +1535,16 @@ G.IdeApp = function IdeApp(props) {
     const path = ideNormalizeProjectPath(rawPath)
     const record = options?.history !== false
     const navFrom = record ? captureNavLocation() : null
+    const previousActive = activePathRef.current === null ? null : ideNormalizeProjectPath(activePathRef.current)
     const opened = await openFile(path, { ...(options ?? {}), history: false })
     if (opened === false) return false
     const targetLine = Number.isFinite(Number(line)) ? Math.max(1, Math.trunc(Number(line))) : 1
     const targetColumn = Number.isFinite(Number(column)) ? Math.max(1, Math.trunc(Number(column))) : 1
-    const target = { path, line: targetLine, column: targetColumn }
+    /* openFile 可能把大小写别名规范成磁盘真实路径；跳转目标必须用同一个身份，否则编辑器找不到 model。 */
+    const actualPath = activePathRef.current === null ? path : ideNormalizeProjectPath(activePathRef.current)
+    const target = { path: actualPath, line: targetLine, column: targetColumn }
     if (record) recordNav(navFrom, target)
-    const currentActive = activePathRef.current === null ? null : ideNormalizeProjectPath(activePathRef.current)
-    if (currentActive === path) {
+    if (previousActive === actualPath) {
       /* 文件本来就打开着：编辑器/model 已就绪，延迟一帧即可 */
       window.setTimeout(() => {
         try { G.bus.emit('editor:reveal', target) } catch { /* ignore */ }
@@ -4744,7 +4746,6 @@ G.IdeApp = function IdeApp(props) {
 
   const ideShortcutHandlers = useMemo(() => ({
     commit: () => {
-      if (G.isGitCommitInputFocused() !== true) return
       patchUi({ view: 'git' })
       if (G.bus !== undefined && G.bus !== null && typeof G.bus.emit === 'function') G.bus.emit('git:commit')
     },
