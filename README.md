@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-259%20%2F%20474%20%2F%2018%20%2F%20103-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-262%20%2F%20477%20%2F%2018%20%2F%20103-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -219,7 +219,7 @@ cd dsh-ide-code && npm install --omit=dev
   - **冲突解决**：冲突文件显示 `C` 徽标，点行尾按钮选「用我的 / 用对方的 / 两边都要」，合并后自动暂存；读改写带 `expectedRevision`，期间被 AI 改动会报冲突而不是覆盖；
   - **改动处理**：未跟踪文件显示 `U`；还原未跟踪的新文件 = 删除（二次确认）；「撤销所有改动」会连同未跟踪新文件一起删除（保留 `.gitignore` 忽略的文件）；逐文件暂存/取消暂存/还原，以及 diff 视图内按改动块暂存/取消暂存；撤销上次提交、丢弃全部；
 
-- **SSH**：解析 `~/.ssh/config`，点一下就在终端里 `ssh <alias>`；
+- **SSH**：解析 `~/.ssh/config`，点一下就在终端里 `ssh <alias>`（Windows 自动用探测到的 OpenSSH 路径，PATH 里没有 ssh 也能连）；
 - **终端**：真实 PTY + xterm，多标签、新建/关闭、自动 resize、明暗主题，SSH 与任意命令都行。
 
 ### 右侧 AI

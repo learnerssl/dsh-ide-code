@@ -8,6 +8,8 @@
 - **状态栏「仅高亮」提示自相矛盾**：CSS / HTML / Vue / Svelte / Astro 等未接语义 LSP 的语言，状态栏先说「仅高亮」又在同一行写「补全 / 诊断可能不可用」，但 Emmet、模板内嵌块补全、诊断与 Prettier 格式化实际可用。现在改为「未接语义 LSP」并按该语言真实能力动态列出 Emmet、内嵌块补全/诊断、诊断与格式化；中英字典归位到 `00-core.js` 单一来源。
 - **补全触发过密、旧结果堆积**：基础代码联想延迟从 10ms 提到 80ms；同一 model 的多次 LSP 补全加序号守卫，Host 即使返回过期结果也丢弃（取消信号无法中止 Host 侧请求）；PHP 内嵌补全 miss 回退 LSP 时只读取一次全文，不再为两条路径各复制一份。
 - **Git 状态双轮询重复扫描**：App 的 3~4s 根仓库轮询与 Git 面板的 5s 全仓摘要轮询各自调用 `git.status`，根仓库被扫两遍。现在客户端加 2s TTL 缓存，以 root+repo+代次隔离，在途请求复用；手动刷新与工作区状态变化会换代次清空缓存穿透。
+- **Windows SSH 连接写死 `ssh` 命令**：`host/ssh.js` 探测到 Windows OpenSSH 的绝对路径（`C:\Windows\System32\OpenSSH\ssh.exe`）只用于展示，点击主机仍在终端执行字面 `ssh <alias>`；PATH 里没有 `ssh` 的 Windows 会报命令不存在。现在把探测到的 binary 透传到终端命令，含空格的路径自动加引号；macOS 仍用 `ssh`。
+- **全局搜索逐文件串行读盘**：搜索每个候选文件串做 realpath / stat / readFile，上万文件受 12s 预算截断，命中不全。现在两处搜索循环共用 8 路有界并发池，工作按数组下标归位、`total` / `truncated` / 上限语义不变，结果仍按路径排序。
 
 ### 性能
 

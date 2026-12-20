@@ -22,6 +22,26 @@ const LIST_LIMIT = 4000
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
 
 /**
+ * 有界并发 map。搜索每个候选文件要串做 realpath/stat/readFile，上万文件串行会拖满 12s 预算；
+ * 这里只并发磁盘 IO，worker 内的计数与结果按数组下标归位，保持调用顺序与上限语义。
+ */
+export async function mapBounded(items, limit, worker) {
+  const list = Array.isArray(items) ? items : Array.from(items)
+  const size = Math.max(1, Math.min(16, Math.floor(Number(limit)) || 1))
+  const results = new Array(list.length)
+  let cursor = 0
+  const runner = async () => {
+    while (cursor < list.length) {
+      const index = cursor
+      cursor += 1
+      results[index] = await worker(list[index], index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(size, list.length) }, runner))
+  return results
+}
+
+/**
  * 严格 UTF-8 校验。客户端保存一律按 UTF-8 回写，GBK/UTF-16 文本在这里解码会抛错；
  * 这类文件必须按只读处理，否则「打开→保存」一次就会把整个文件写成 U+FFFD。
  */
@@ -1130,29 +1150,27 @@ export function register(router, env) {
     }
     const searchFile = async (rel) => {
       const actual = await resolveRealInside(root, join(root, rel))
-      if (actual === undefined) return []
+      if (actual === undefined) return { matches: [], skippedLarge: 0, skippedBinary: 0 }
       const info = await stat(actual).catch(() => undefined)
-      if (info === undefined || !info.isFile()) return []
+      if (info === undefined || !info.isFile()) return { matches: [], skippedLarge: 0, skippedBinary: 0 }
       if (info.size > fileSizeLimit) {
-        skippedLarge += 1
-        return []
+        return { matches: [], skippedLarge: 1, skippedBinary: 0 }
       }
       let buffer
       try {
         buffer = await readFile(actual)
       } catch {
-        return []
+        return { matches: [], skippedLarge: 0, skippedBinary: 0 }
       }
       if (buffer.includes(0)) {
-        skippedBinary += 1
-        return []
+        return { matches: [], skippedLarge: 0, skippedBinary: 1 }
       }
       const lines = buffer.toString('utf8').split(/\r?\n/)
       const matches = []
       for (let index = 0; index < lines.length && matches.length < 50; index += 1) {
         const line = lines[index]
         for (const range of readMatches(line)) {
-          if (matches.length >= 50 || total >= maxMatches) break
+          if (matches.length >= 50) break
           const WINDOW = 300
           const windowStart = line.length > WINDOW ? Math.max(0, Math.min(line.length - WINDOW, range[0] - 80)) : 0
           matches.push({
@@ -1162,16 +1180,39 @@ export function register(router, env) {
             end: range[1] - windowStart,
             text: line.slice(windowStart, windowStart + WINDOW),
           })
-          total += 1
         }
       }
-      return matches
+      return { matches, skippedLarge: 0, skippedBinary: 0 }
     }
-    const acceptFile = async (rel) => {
-      if (!pathFilter(rel)) return
-      const matches = await searchFile(rel)
-      if (matches.length === 0) return
-      files.push({ path: rel, matches })
+    /* 并发只做磁盘 IO；计数、上限与入选顺序回到原序消费，避免完成先后改变搜索结果。 */
+    const acceptResults = (rels, results) => {
+      for (let index = 0; index < results.length; index += 1) {
+        if (results[index] === null) {
+          truncated = true
+          break
+        }
+        if (files.length >= maxFiles || total >= maxMatches || scanned >= maxScanned || Date.now() - startedAt > timeBudget) {
+          truncated = true
+          break
+        }
+        const rel = rels[index]
+        scanned += 1
+        skippedLarge += results[index].skippedLarge
+        skippedBinary += results[index].skippedBinary
+        if (!pathFilter(rel) || results[index].matches.length === 0) continue
+        const room = maxMatches - total
+        if (room <= 0) {
+          truncated = true
+          break
+        }
+        const matches = room < results[index].matches.length ? results[index].matches.slice(0, room) : results[index].matches
+        files.push({ path: rel, matches })
+        total += matches.length
+        if (files.length >= maxFiles) {
+          truncated = true
+          break
+        }
+      }
     }
     /* Git 项目用 git ls-files 拿文件清单（快、尊重 .gitignore、包含未跟踪文件）；
        非 Git 项目才走目录遍历。 */
@@ -1199,16 +1240,17 @@ export function register(router, env) {
       }
     }
     if (candidates !== null) {
-      for (const rel of candidates) {
-        if (files.length >= maxFiles || total >= maxMatches || scanned >= maxScanned || Date.now() - startedAt > timeBudget) {
-          truncated = true
-          break
+      /* 有界并发读盘；超限时后续文件不读，已读结果按候选原序消费。 */
+      let stopped = false
+      const results = await mapBounded(candidates, 8, async (rel) => {
+        if (stopped || files.length >= maxFiles || total >= maxMatches || scanned >= maxScanned || Date.now() - startedAt > timeBudget) {
+          stopped = true
+          return null
         }
-        if (SKIP_EXT.has(extensionOf(rel))) continue
-        scanned += 1
-        await acceptFile(rel)
-      }
-      if (!truncated && files.length >= maxFiles) truncated = true
+        if (SKIP_EXT.has(extensionOf(rel))) return { matches: [], skippedLarge: 0, skippedBinary: 0 }
+        return searchFile(rel)
+      })
+      acceptResults(candidates, results)
     } else {
       const queue = ['']
       let head = 0
@@ -1226,6 +1268,7 @@ export function register(router, env) {
           continue
         }
         entries.sort((a, b) => String(a.name).localeCompare(String(b.name)))
+        const batch = []
         for (const entry of entries) {
           if (entry.isDirectory()) {
             if (!EXCLUDED.has(entry.name) && !SEARCH_EXCLUDE_PREFIXES.some((prefix) => entry.name.startsWith(prefix))) queue.push(dirRel === '' ? entry.name : `${dirRel}/${entry.name}`)
@@ -1234,16 +1277,13 @@ export function register(router, env) {
           if (!entry.isFile() || EXCLUDED.has(entry.name)) continue
           const rel = dirRel === '' ? entry.name : `${dirRel}/${entry.name}`
           if (SKIP_EXT.has(extensionOf(rel))) continue
-          if (scanned >= maxScanned) {
-            truncated = true
-            break
-          }
-          scanned += 1
-          await acceptFile(rel)
-          if (files.length >= maxFiles || total >= maxMatches) {
-            truncated = true
-            break
-          }
+          batch.push(rel)
+        }
+        const results = await mapBounded(batch, 8, (rel) => searchFile(rel))
+        acceptResults(batch, results)
+        if (files.length >= maxFiles || total >= maxMatches) {
+          truncated = true
+          break
         }
       }
     }

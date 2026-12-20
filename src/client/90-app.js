@@ -18,6 +18,15 @@ G.ideNoLspHint = function ideNoLspHint(t, capability, formatterText) {
   return t('status.languageNoLspHint', { features: summary })
 }
 
+/* SSH 连接命令：binary 来自 host 探测（Windows 上可能是 System32\OpenSSH\ssh.exe），
+   不能写死 ssh——PATH 里没有 ssh 的 Windows 会因字面 ssh 命令连接失败。 */
+G.sshTerminalCommand = function sshTerminalCommand(binary, alias) {
+  const client = typeof binary === 'string' && binary !== '' ? binary : 'ssh'
+  const name = typeof alias === 'string' ? alias : ''
+  const quote = (value) => (/^[\w./\\:+-]+$/.test(value) ? value : `"${value.replace(/"/g, '\\"')}"`)
+  return `${quote(client)} ${quote(name)}`.trim()
+}
+
 const gitStatusApiRaw = G.api
 G.gitStatusCache = (function createGitStatusCache() {
   const ttl = 2000
@@ -3692,9 +3701,9 @@ G.IdeApp = function IdeApp(props) {
     patchUi({ terminalOpen: true, view: 'terminal' })
   }, [patchUi])
 
-  const connectSsh = useCallback((alias) => {
+  const connectSsh = useCallback((alias, binary) => {
     patchUi({ terminalOpen: true })
-    window.setTimeout(() => G.bus.emit('terminal:send', { text: `ssh ${alias}\r` }), 400)
+    window.setTimeout(() => G.bus.emit('terminal:send', { text: `${G.sshTerminalCommand(binary, alias)}\r` }), 400)
   }, [patchUi])
 
   /* ── 插入 AI 生成代码 ──────────────────────────────────────────────── */

@@ -2209,15 +2209,15 @@ G.GitChangeRow = function GitChangeRow(props) {
 /* ── SSH 主机 ──────────────────────────────────────────────────────────── */
 G.SshPanel = function SshPanel(props) {
   const t = G.useT()
-  const [state, setState] = useState({ status: 'loading', hosts: [], error: '', configPath: '', available: true })
+  const [state, setState] = useState({ status: 'loading', hosts: [], error: '', configPath: '', available: true, binary: '' })
 
   const refresh = useCallback(async () => {
     setState((current) => ({ ...current, status: 'loading', error: '' }))
     try {
       const value = await G.api('ssh.hosts', {})
-      setState({ status: 'ready', hosts: value.hosts ?? [], error: '', configPath: value.configPath ?? '', available: value.available !== false })
+      setState({ status: 'ready', hosts: value.hosts ?? [], error: '', configPath: value.configPath ?? '', available: value.available !== false, binary: value.binary ?? '' })
     } catch (error) {
-      setState({ status: 'error', hosts: [], error: G.errorText(error), configPath: '', available: true })
+      setState({ status: 'error', hosts: [], error: G.errorText(error), configPath: '', available: true, binary: '' })
     }
   }, [])
 
@@ -2249,7 +2249,7 @@ G.SshPanel = function SshPanel(props) {
               ...state.hosts.map((host) =>
                 h(
                   'div',
-                  { key: host.alias, className: 'ide-ssh-host', title: t('ssh.connectHint'), onClick: () => props.onConnect?.(host.alias) },
+                  { key: host.alias, className: 'ide-ssh-host', title: t('ssh.connectHint'), onClick: () => props.onConnect?.(host.alias, state.binary) },
                   h(G.Icon, { name: 'server', size: 14 }),
                   h('span', { className: 'ide-ssh-alias' }, host.alias),
                   h('span', { className: 'ide-ssh-hostname' }, [host.user ? `${host.user}@` : '', host.host !== host.alias ? host.host : '', host.port ? `:${host.port}` : ''].join('')),

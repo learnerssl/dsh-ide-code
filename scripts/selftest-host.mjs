@@ -573,6 +573,29 @@ try {
   check('普通改动不算冲突', git.isConflictStatus(' ', 'M', false) === false && git.isConflictStatus('M', ' ', false) === false)
 
   console.log('fs.search')
+  /* 并发调度器：搜索逐文件 stat/readFile 必须并发，否则上万文件串行磁盘操作会拖到 12s */
+  let peakConcurrent = 0
+  let runningConcurrent = 0
+  const bounded = await fs.mapBounded([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 4, async (n) => {
+    runningConcurrent += 1
+    peakConcurrent = Math.max(peakConcurrent, runningConcurrent)
+    await new Promise((resolve) => setTimeout(resolve, n % 3 === 0 ? 4 : 1))
+    runningConcurrent -= 1
+    return n * 2
+  })
+  check('mapBounded 并发上限生效', peakConcurrent > 1 && peakConcurrent <= 4, String(peakConcurrent))
+  check('mapBounded 保留顺序与结果', bounded.join(',') === '2,4,6,8,10,12,14,16,18,20', JSON.stringify(bounded))
+  /* 并发读盘不能让完成先后改变上限内的入选顺序 */
+  await call(router, 'fs.create', { root, path: 'search-order', kind: 'dir' })
+  for (const name of ['a.txt', 'b.txt', 'c.txt']) {
+    await call(router, 'fs.create', { root, path: `search-order/${name}`, kind: 'file' })
+    await call(router, 'fs.write', { root, path: `search-order/${name}`, content: 'beta\n' })
+  }
+  const orderedSearch = await call(router, 'fs.search', { root, query: 'beta', options: { include: 'search-order/**', maxFiles: 2 } })
+  const orderedPaths = orderedSearch.files.map((file) => file.path)
+  check('并发搜索按候选原序消费上限', orderedPaths.join(',') === 'search-order/a.txt,search-order/b.txt', JSON.stringify(orderedPaths))
+  for (const name of ['a.txt', 'b.txt', 'c.txt']) await call(router, 'fs.delete', { root, path: `search-order/${name}` }).catch(() => {})
+  await call(router, 'fs.delete', { root, path: 'search-order', kind: 'dir' }).catch(() => {})
   await call(router, 'fs.create', { root, path: 'search.txt', kind: 'file' })
   await call(router, 'fs.write', { root, path: 'search.txt', content: 'Alpha beta\nBETA gamma\nbeta BETA\n' })
   await call(router, 'fs.create', { root, path: 'node_modules', kind: 'dir' }).catch(() => {})

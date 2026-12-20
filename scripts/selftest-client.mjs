@@ -842,6 +842,10 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('command palette includes language capability inspector', G.COMMAND_ENTRIES.some((entry) => entry[0] === 'languageStatus'))
   check('command palette includes workspace symbol and rerun task', G.COMMAND_ENTRIES.some((entry) => entry[0] === 'workspaceSymbol') && G.COMMAND_ENTRIES.some((entry) => entry[0] === 'rerunTask'))
   check('shortcut help lists workspace symbol and rerun task', ['workspaceSymbol', 'rerunTask'].every((action) => G.SHORTCUTS.some((entry) => entry.action === action)))
+  /* SSH 连接必须用 host 探测到的 binary，PATH 里没有 ssh 的 Windows 才能连 */
+  check('ssh 命令默认 ssh', G.sshTerminalCommand(undefined, 'prod') === 'ssh prod', String(G.sshTerminalCommand?.(undefined, 'prod')))
+  check('ssh 命令使用探测到的 Windows OpenSSH 路径', G.sshTerminalCommand('C:\\Windows\\System32\\OpenSSH\\ssh.exe', 'prod') === 'C:\\Windows\\System32\\OpenSSH\\ssh.exe prod', String(G.sshTerminalCommand?.('C:\\Windows\\System32\\OpenSSH\\ssh.exe', 'prod')))
+  check('ssh 命令给含空格的路径加引号', G.sshTerminalCommand('C:\\Program Files\\OpenSSH\\ssh.exe', 'prod') === '"C:\\Program Files\\OpenSSH\\ssh.exe" prod', String(G.sshTerminalCommand?.('C:\\Program Files\\OpenSSH\\ssh.exe', 'prod')))
   check('client maps vue / svelte / astro / toml to explicit dialects', G.languageOfPath('A.Vue') === 'vue' && G.languageOfPath('a.svelte') === 'svelte' && G.languageOfPath('a.astro') === 'astro' && G.languageOfPath('a.toml') === 'toml')
   check('shortcut map binds quick open', typeof G.shortcutAction === 'function')
 
