@@ -447,6 +447,8 @@ const IDE_PLUGIN = {
 
     // 样式（随插件 context 卸载自动移除）
     ctx.effect(() => G.injectStyles(), 'ide-code: styles')
+    // 图标/按钮悬浮提示（自定义快速提示，替代慢速原生 title；随插件卸载移除）
+    if (typeof G.installHoverTips === 'function') ctx.effect(() => G.installHoverTips(), 'ide-code: hover tips')
 
     // 文案：注册进 Client locale 服务；缺服务时保持内置中文
     const locale = ctx.get('locale')

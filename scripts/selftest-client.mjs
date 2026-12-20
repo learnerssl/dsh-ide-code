@@ -1187,11 +1187,27 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     const fenced = G2.terminalTaskOutputContext({ id: 'cat' }, '```\ncode\n```')
     check('terminalTaskOutputContext 围栏长于输出中的反引号', fenced.includes('````text\n```\ncode\n```\n````'), fenced)
   }
+  check('hoverTipPosition 暴露', typeof G2?.hoverTipPosition === 'function')
+  if (typeof G2?.hoverTipPosition === 'function') {
+    const rect = { left: 100, top: 20, width: 30, height: 20, right: 130, bottom: 40 }
+    const below = G2.hoverTipPosition(rect, { width: 80, height: 24 }, { width: 800, height: 600 })
+    check('hoverTipPosition 默认在图标下方居中', below.left === 75 && below.top === 46, JSON.stringify(below))
+    const right = G2.hoverTipPosition({ left: 760, top: 20, width: 30, height: 20, right: 790, bottom: 40 }, { width: 120, height: 24 }, { width: 800, height: 600 })
+    check('hoverTipPosition 靠右时不超出视口', right.left === 672 && right.top === 46, JSON.stringify(right))
+    const above = G2.hoverTipPosition({ left: 100, top: 560, width: 30, height: 20, right: 130, bottom: 580 }, { width: 80, height: 24 }, { width: 800, height: 600 })
+    check('hoverTipPosition 底部空间不足时翻到图标上方', above.left === 75 && above.top === 530, JSON.stringify(above))
+    const tight = G2.hoverTipPosition({ left: 0, top: 10, width: 20, height: 20, right: 20, bottom: 30 }, { width: 900, height: 700 }, { width: 800, height: 600 })
+    check('hoverTipPosition 超大提示仍限制在视口内', tight.left === 8 && tight.top === 8, JSON.stringify(tight))
+  }
+  check('installHoverTips 暴露', typeof G2?.installHoverTips === 'function')
 
   const problemsSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
   const terminalSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   check('Problems 面板发送入口仅在选区非空时可用', problemsSource.includes('onReference') && problemsSource.includes('G.problemsContextText') && problemsSource.includes('disabled: currentGroup === undefined') && problemsSource.includes('disabled: groups.length === 0'))
+  const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
+  const mainSource = readFileSync(new URL('../src/client/99-main.js', import.meta.url), 'utf8')
+  check('图标悬停提示全局接线且保留 title/aria-label', coreSource.includes('G.installHoverTips') && coreSource.includes("closest('[title], [data-ide-tip]')") && coreSource.includes("'aria-label': props.title") && mainSource.includes('G.installHoverTips'))
   check('终端选区发送入口已接线', terminalSource.includes('getSelection()') && terminalSource.includes('onSelectionChange') && terminalSource.includes('G.terminalContextText') && terminalSource.includes('disabled: hasSelection !== true'))
   check('终端最近任务输出发送入口已接线', terminalSource.includes('getOutput(maxLines = 200)') && terminalSource.includes('G.terminalTaskOutputContext') && terminalSource.includes('sendTaskOutputToChat') && terminalSource.includes('tasks.outputSend'))
   check('任务运行事件携带任务信息', appSource.includes('G.bus.emit(\'terminal:send\', { text: `${task.id}\\r`, task })') && terminalSource.includes('taskTargetRef.current = { task, channelId: activeRef.current }'))
@@ -1226,6 +1242,92 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('Git 冲突弹窗接线让 AI 解决冲突', panelSource.includes('askAiResolveConflict') && panelSource.includes('G.aiConflictPrompt') && panelSource.includes('git.aiResolveConflict'))
   check('客户端按会话独立记录 AI 回合快照', appSource.includes("G.api('ai.turnBegin'") && appSource.includes("G.api('ai.turnEnd'") && appSource.includes('aiTurnWatchRef') && appSource.includes('sessions: new Map()') && appSource.includes('sessions.has(key)') && appSource.includes('status?.running === true') && !appSource.includes('previous.running === true'))
   check('工作区弹窗接线隔离工作区合回', appSource.includes("G.api('git.worktreeMerge'") && appSource.includes('mergeWorktree') && appSource.includes('worktree.mergeConfirm'))
+}
+
+/* 图标悬浮提示：title 暂存、定位、第二次悬停不丢目标、离开还原 */
+{
+  const G4 = windowStub.__IDE_CODE__?.G
+  const makeNode = (tag, attrs = {}) => ({
+    tag,
+    attrs: { ...attrs },
+    style: {},
+    children: [],
+    parentNode: null,
+    isConnected: true,
+    offsetWidth: 80,
+    offsetHeight: 24,
+    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null },
+    setAttribute(name, value) { this.attrs[name] = String(value) },
+    hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) },
+    removeAttribute(name) { delete this.attrs[name] },
+    appendChild(child) { this.children.push(child); child.parentNode = this; return child },
+    removeChild(child) { this.children = this.children.filter((item) => item !== child); child.parentNode = null },
+    remove() { if (this.parentNode && typeof this.parentNode.removeChild === 'function') this.parentNode.removeChild(this) },
+  })
+  const body = makeNode('body')
+  const root = makeNode('div', { class: 'ide-root' })
+  const icon = makeNode('button', { title: '新建文件' })
+  icon.getBoundingClientRect = () => ({ left: 100, top: 20, width: 26, height: 26, right: 126, bottom: 46 })
+  icon.closest = (selector) => {
+    if (selector.includes('.ide-root') || selector.includes('#ide-portal-root')) return root
+    if (selector.includes('[title]') || selector.includes('[data-ide-tip]')) {
+      return icon.hasAttribute('title') || icon.hasAttribute('data-ide-tip') ? icon : null
+    }
+    return null
+  }
+  root.closest = (selector) => (selector.includes('.ide-root') || selector.includes('#ide-portal-root') ? root : null)
+  let hit = icon
+  const handlers = new Map()
+  const add = (type, fn) => {
+    if (!handlers.has(type)) handlers.set(type, [])
+    handlers.get(type).push(fn)
+  }
+  const remove = (type, fn) => { handlers.set(type, (handlers.get(type) ?? []).filter((item) => item !== fn)) }
+  const emit = (type, event) => { for (const fn of [...(handlers.get(type) ?? [])]) fn({ type, target: icon, ...event }) }
+  const saved = {
+    body, add: documentStub.addEventListener, remove: documentStub.removeEventListener,
+    elementFromPoint: documentStub.elementFromPoint, elementsFromPoint: documentStub.elementsFromPoint,
+    createElement: documentStub.createElement, winAdd: windowStub.addEventListener, winRemove: windowStub.removeEventListener,
+  }
+  documentStub.body = body
+  documentStub.addEventListener = add
+  documentStub.removeEventListener = remove
+  documentStub.elementFromPoint = () => hit
+  documentStub.elementsFromPoint = () => [hit]
+  documentStub.createElement = (tag) => makeNode(tag)
+  windowStub.addEventListener = add
+  windowStub.removeEventListener = remove
+  try {
+    const dispose = G4.installHoverTips()
+    emit('pointermove', { pointerType: 'mouse', clientX: 110, clientY: 30 })
+    await new Promise((resolve) => setTimeout(resolve, 230))
+    const tip = body.children.find((node) => typeof node.className === 'string' && node.className.includes('ide-hover-tip'))
+    check('悬浮提示延迟显示并暂存 title（关闭慢速原生提示）', tip !== undefined && tip.style.display === 'block' && tip.textContent === '新建文件' && tip.style.left === '73px' && tip.style.top === '52px' && !icon.hasAttribute('title') && icon.getAttribute('data-ide-tip') === '新建文件', JSON.stringify({ tip: tip?.style, attrs: icon.attrs }))
+    emit('pointermove', { pointerType: 'mouse', clientX: 111, clientY: 31 })
+    check('悬浮提示在图标内移动不丢失目标', tip?.style.display === 'block' && tip?.textContent === '新建文件' && icon.getAttribute('data-ide-tip') === '新建文件')
+    hit = root
+    emit('pointermove', { pointerType: 'mouse', clientX: 300, clientY: 30 })
+    check('离开图标后隐藏并还原 title', tip?.style.display === 'none' && icon.getAttribute('title') === '新建文件' && !icon.hasAttribute('data-ide-tip'), JSON.stringify(icon.attrs))
+    hit = icon
+    emit('focusin', {})
+    check('键盘聚焦图标也显示悬浮提示', tip?.style.display === 'block' && tip?.textContent === '新建文件' && !icon.hasAttribute('title'))
+    emit('keydown', { key: 'Escape' })
+    check('Esc 关闭悬浮提示并还原 title', tip?.style.display === 'none' && icon.getAttribute('title') === '新建文件')
+    emit('pointerdown', {})
+    emit('focusin', {})
+    check('鼠标点击后的聚焦不弹出提示', tip?.style.display === 'none' && icon.getAttribute('title') === '新建文件')
+    dispose()
+    check('卸载悬浮提示时移除监听并还原 title', icon.getAttribute('title') === '新建文件' && !icon.hasAttribute('data-ide-tip') && (handlers.get('pointermove') ?? []).length === 0)
+  } finally {
+    documentStub.body = saved.body
+    documentStub.addEventListener = saved.add
+    documentStub.removeEventListener = saved.remove
+    documentStub.elementFromPoint = saved.elementFromPoint
+    documentStub.elementsFromPoint = saved.elementsFromPoint
+    documentStub.createElement = saved.createElement
+    windowStub.addEventListener = saved.winAdd
+    windowStub.removeEventListener = saved.winRemove
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

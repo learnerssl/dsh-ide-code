@@ -2624,6 +2624,7 @@ html[data-platform=darwin][data-fullscreen] .ide-titlebar{height:44px;padding-le
 .ide-search-summarybar .ide-search-summary{flex:1 1 auto;margin-left:0}
 .ide-search-summarybar .ide-search-link{flex:0 0 auto}
 .ide-tip{position:fixed;z-index:2147483600;max-width:320px;padding:4px 8px;border-radius:5px;background:#2c2f36;color:#f2f2f2;border:1px solid rgba(255,255,255,.18);font-size:11px;line-height:1.45;white-space:normal;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.ide-hover-tip{overflow-wrap:anywhere;word-break:break-word}
 .ide-search-file-dismiss{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:2px;border-radius:4px;color:var(--ide-text-dim);cursor:pointer;opacity:0;transition:opacity .12s ease}
 .ide-search-file-head:hover .ide-search-file-dismiss,.ide-search-file-head:focus-within .ide-search-file-dismiss{opacity:1}
 .ide-search-file-dismiss:hover{background:var(--ide-active);color:var(--ide-text)}
@@ -2914,6 +2915,232 @@ G.injectStyles = function injectStyles() {
   style.textContent = G.CSS
   document.head.append(style)
   return () => style.remove()
+}
+
+/**
+ * 计算悬浮提示位置：默认在目标下方居中，左右夹在视口内，底部放不下时翻到上方。
+ * 纯函数，方便无浏览器测试；返回视口坐标（px）。
+ */
+G.hoverTipPosition = function hoverTipPosition(rect, size, viewport) {
+  const margin = 8
+  const gap = 6
+  const width = Math.max(0, Number(size?.width) || 0)
+  const height = Math.max(0, Number(size?.height) || 0)
+  const vw = Math.max(0, Number(viewport?.width) || 0)
+  const vh = Math.max(0, Number(viewport?.height) || 0)
+  const left = Number(rect?.left) || 0
+  const top = Number(rect?.top) || 0
+  const rectWidth = Number(rect?.width) || 0
+  const rectHeight = Number(rect?.height) || 0
+  const bottom = Number.isFinite(Number(rect?.bottom)) ? Number(rect.bottom) : top + rectHeight
+  const maxLeft = Math.max(margin, vw - width - margin)
+  const x = Math.max(margin, Math.min(left + rectWidth / 2 - width / 2, maxLeft))
+  let y = bottom + gap
+  if (y + height > vh - margin) {
+    const above = top - gap - height
+    y = above >= margin ? above : Math.max(margin, vh - height - margin)
+  }
+  return { left: Math.round(x), top: Math.round(y) }
+}
+
+/**
+ * 全局图标/按钮悬浮提示：事件委托到 document，覆盖 .ide-root 与 body 级 IDE portal。
+ * 显示时暂存 title 到 data-ide-tip 以关闭慢速原生提示，隐藏时还原，避免破坏 React 的 title 属性。
+ */
+G.installHoverTips = function installHoverTips() {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof document.addEventListener !== 'function' || typeof document.createElement !== 'function') {
+    return () => {}
+  }
+  const doc = document
+  const win = window
+  let tip = null
+  let target = null
+  let savedTitle = null
+  let timer = null
+  let pending = null
+  let visible = false
+  let lastPointerAt = 0
+
+  const inIdeScope = (node) => {
+    if (node === null || node === undefined || typeof node.closest !== 'function') return false
+    try {
+      return node.closest('.ide-root, #ide-portal-root') !== null
+    } catch {
+      return false
+    }
+  }
+  const findTarget = (node) => {
+    if (!inIdeScope(node)) return null
+    if (typeof node.matches === 'function' && node.matches('.ide-tip')) return null
+    let el = null
+    try {
+      el = node.closest('[title], [data-ide-tip]')
+    } catch {
+      return null
+    }
+    if (el === null || !inIdeScope(el)) return null
+    const raw = el.getAttribute('title') ?? el.getAttribute('data-ide-tip')
+    if (typeof raw !== 'string' || raw.trim() === '') return null
+    return { el, text: raw.trim() }
+  }
+  const titleAtPoint = (x, y) => {
+    try {
+      const direct = findTarget(doc.elementFromPoint(x, y))
+      if (direct !== null) return direct
+    } catch {
+      /* ignore */
+    }
+    try {
+      const stack = typeof doc.elementsFromPoint === 'function' ? doc.elementsFromPoint(x, y) : []
+      for (const node of stack) {
+        const found = findTarget(node)
+        if (found !== null) return found
+      }
+    } catch {
+      /* ignore */
+    }
+    return null
+  }
+  const ensureTip = () => {
+    if (tip !== null && tip.isConnected !== false) return tip
+    tip = doc.createElement('div')
+    tip.className = 'ide-tip ide-hover-tip'
+    tip.id = 'ide-hover-tip'
+    tip.setAttribute('role', 'tooltip')
+    tip.setAttribute('aria-hidden', 'true')
+    tip.style.display = 'none'
+    doc.body.appendChild(tip)
+    return tip
+  }
+  const clearTimer = () => {
+    if (timer !== null) {
+      win.clearTimeout(timer)
+      timer = null
+    }
+  }
+  const restoreTitle = () => {
+    if (target === null || savedTitle === null || target.isConnected === false) return
+    target.removeAttribute('data-ide-tip')
+    if (!target.hasAttribute('title')) target.setAttribute('title', savedTitle)
+  }
+  const hide = () => {
+    clearTimer()
+    pending = null
+    restoreTitle()
+    target = null
+    savedTitle = null
+    visible = false
+    if (tip !== null) {
+      tip.style.display = 'none'
+      tip.setAttribute('aria-hidden', 'true')
+      tip.textContent = ''
+    }
+  }
+  const show = (found) => {
+    clearTimer()
+    pending = null
+    if (target !== found.el) {
+      restoreTitle()
+      target = found.el
+      const current = target.getAttribute('title')
+      savedTitle = current !== null && current.trim() !== '' ? current.trim() : (target.getAttribute('data-ide-tip') ?? found.text).trim()
+    } else {
+      const current = target.getAttribute('title')
+      if (current !== null && current.trim() !== '') savedTitle = current.trim()
+    }
+    if (savedTitle === null || savedTitle === '') {
+      hide()
+      return
+    }
+    target.setAttribute('data-ide-tip', savedTitle)
+    if (target.hasAttribute('title')) target.removeAttribute('title')
+    const node = ensureTip()
+    node.textContent = savedTitle
+    node.style.display = 'block'
+    node.setAttribute('aria-hidden', 'false')
+    visible = true
+    let rect = { left: 0, top: 0, width: 0, height: 0, bottom: 0 }
+    try {
+      rect = target.getBoundingClientRect()
+    } catch {
+      /* ignore */
+    }
+    const pos = G.hoverTipPosition(
+      rect,
+      { width: node.offsetWidth || 0, height: node.offsetHeight || 0 },
+      { width: win.innerWidth || 1024, height: win.innerHeight || 768 },
+    )
+    node.style.left = `${pos.left}px`
+    node.style.top = `${pos.top}px`
+  }
+  const schedule = (found) => {
+    if (found === null) {
+      if (pending !== null || timer !== null || visible || target !== null) hide()
+      return
+    }
+    if (visible && target === found.el) {
+      show(found)
+      return
+    }
+    if (pending === found.el && timer !== null) return
+    if (pending !== null || timer !== null || visible || target !== null) hide()
+    pending = found.el
+    timer = win.setTimeout(() => {
+      timer = null
+      const el = pending
+      pending = null
+      if (el === null || el === undefined || el.isConnected === false) return
+      const raw = el.getAttribute('title')
+      if (typeof raw !== 'string' || raw.trim() === '') return
+      show({ el, text: raw.trim() })
+    }, 180)
+  }
+  const onPointerMove = (event) => {
+    if (event.pointerType === 'touch') return
+    const inside = inIdeScope(event.target)
+    if (!inside && !visible && timer === null) return
+    schedule(inside ? titleAtPoint(event.clientX, event.clientY) : null)
+  }
+  const onPointerDown = () => {
+    lastPointerAt = Date.now()
+    hide()
+  }
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape' && (visible || timer !== null || target !== null)) hide()
+  }
+  const onFocusIn = (event) => {
+    if (Date.now() - lastPointerAt < 500) return
+    const found = findTarget(event.target)
+    if (found !== null) show(found)
+  }
+  const onFocusOut = () => {
+    if (target !== null) hide()
+  }
+  const onScroll = () => {
+    if (visible || timer !== null || target !== null || pending !== null) hide()
+  }
+  doc.addEventListener('pointermove', onPointerMove, { capture: true, passive: true })
+  doc.addEventListener('pointerdown', onPointerDown, true)
+  doc.addEventListener('keydown', onKeyDown, true)
+  doc.addEventListener('focusin', onFocusIn, true)
+  doc.addEventListener('focusout', onFocusOut, true)
+  win.addEventListener('scroll', onScroll, true)
+  win.addEventListener('resize', onScroll)
+  return () => {
+    hide()
+    doc.removeEventListener('pointermove', onPointerMove, true)
+    doc.removeEventListener('pointerdown', onPointerDown, true)
+    doc.removeEventListener('keydown', onKeyDown, true)
+    doc.removeEventListener('focusin', onFocusIn, true)
+    doc.removeEventListener('focusout', onFocusOut, true)
+    win.removeEventListener('scroll', onScroll, true)
+    win.removeEventListener('resize', onScroll)
+    if (tip !== null) {
+      if (typeof tip.remove === 'function') tip.remove()
+      else if (typeof tip.parentNode?.removeChild === 'function') tip.parentNode.removeChild(tip)
+    }
+    tip = null
+  }
 }
 
 /* ── 基础控件（React 元素，无第三方依赖） ───────────────────────────────── */
