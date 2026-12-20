@@ -343,6 +343,53 @@ function ideWorkspaceSessionKey(root) {
   return `${IDE_WORKSPACE_SESSION_PREFIX}${String(root ?? '')}`
 }
 
+/* 懒内容缓冲：待读取 reader 与已读取文本统一由这里管理。
+   按键只登记 reader；flush/保存/切标签/备份通过 read 或 capture 取真实文档内容，
+   任何删除/写入都必须同时清掉待读取项，避免旧 reader 稍后把新内容覆盖。 */
+G.createEditorBufferOps = function createEditorBufferOps(pendingReaders, buffers) {
+  const take = (path, reader) => {
+    pendingReaders.delete(path)
+    let value
+    try { value = reader() } catch { value = undefined }
+    if (typeof value === 'string') {
+      buffers.set(path, value)
+      return value
+    }
+    return undefined
+  }
+  return {
+    drop(path) {
+      pendingReaders.delete(path)
+      buffers.delete(path)
+    },
+    clear() {
+      pendingReaders.clear()
+      buffers.clear()
+    },
+    has(path) {
+      return pendingReaders.has(path) || buffers.has(path)
+    },
+    set(path, content) {
+      pendingReaders.delete(path)
+      if (typeof content === 'string') buffers.set(path, content)
+      else buffers.delete(path)
+    },
+    read(path, fallback) {
+      const reader = pendingReaders.get(path)
+      if (reader !== undefined) {
+        const value = take(path, reader)
+        if (value !== undefined) return value
+      }
+      if (buffers.has(path)) return buffers.get(path)
+      return fallback
+    },
+    capture() {
+      if (pendingReaders.size === 0) return
+      for (const [path, reader] of [...pendingReaders]) take(path, reader)
+    },
+  }
+}
+
 function buildWorkspaceSession(tabs, activePath, cursor) {
   const seen = new Set()
   const list = []
@@ -562,6 +609,19 @@ G.IdeApp = function IdeApp(props) {
   const selectionTimerRef = useRef(null)
   const pendingSelectionRef = useRef(null)
   const flushBuffersRef = useRef(null)
+  /* 懒内容缓冲：按键时只登记「该路径有未同步内容 + 读取器」，真正 getValue/setTabs
+     留到 300ms flush、保存、切标签或草稿备份时。Map 的值是 () => 最新文本。 */
+  const editorPendingReadersRef = useRef(new Map())
+  const editorBufferOpsRef = useRef(null)
+  if (editorBufferOpsRef.current === null) editorBufferOpsRef.current = G.createEditorBufferOps(editorPendingReadersRef.current, editorBuffersRef.current)
+  const {
+    drop: dropEditorBuffer,
+    clear: clearEditorBuffers,
+    has: hasEditorBuffer,
+    set: setEditorBuffer,
+    read: readEditorBuffer,
+    capture: capturePendingEditorBuffers,
+  } = editorBufferOpsRef.current
   /* ── 跳转历史（⌘/Ctrl 快捷键与标签栏前进后退按钮共用） ───────────── */
   const navHistoryRef = useRef(null)
   if (navHistoryRef.current === null) navHistoryRef.current = G.createNavigationHistory(50)
@@ -635,6 +695,8 @@ G.IdeApp = function IdeApp(props) {
   const [gitStatus, setGitStatus] = useState(null)
   const gitSignatureRef = useRef('')
   const gitInFlightRef = useRef(false)
+  const uiRef = useRef(ui)
+  uiRef.current = ui
   const gitFetchRef = useRef({ root: '', at: 0 })
   const [modal, setModal] = useState(null)
   const [tabMenu, setTabMenu] = useState(null)
@@ -757,7 +819,7 @@ G.IdeApp = function IdeApp(props) {
       ? options.content
       : (tab.kind === 'diff'
           ? tab.content
-          : (editorBuffersRef.current.has(path) ? editorBuffersRef.current.get(path) : tab.content))
+          : readEditorBuffer(path, tab.content))
     if (typeof content !== 'string' || content === tab.savedContent) return
     let bytes = content.length
     try {
@@ -771,7 +833,7 @@ G.IdeApp = function IdeApp(props) {
     await enqueueDraftTask(key, async () => {
       try { await G.api('fs.draftSave', { root, path, content, revision }) } catch { /* 静默：备份失败不打扰输入 */ }
     })
-  }, [project, enqueueDraftTask])
+  }, [project, enqueueDraftTask, readEditorBuffer])
   backupDraftNowRef.current = backupDraftNow
   const scheduleDraftBackup = useCallback((path) => {
     const root = G.projectRoot ?? project?.root ?? ''
@@ -788,15 +850,16 @@ G.IdeApp = function IdeApp(props) {
       window.clearTimeout(timer)
       draftTimersRef.current.delete(path)
     }
+    capturePendingEditorBuffers()
     for (const tab of tabsRef.current ?? []) {
       if (tab === null || tab === undefined) continue
       if (!G.ideDraftEligible(tab)) continue
       /* 按键后到 tabs 落脏之间最多有 300ms 窗口：缓冲已经新于 savedContent 也要备份。 */
-      const buffered = editorBuffersRef.current.has(tab.path) ? editorBuffersRef.current.get(tab.path) : undefined
+      const buffered = editorBuffersRef.current.get(tab.path)
       if (tab.dirty !== true && (buffered === undefined || buffered === tab.savedContent)) continue
       void backupDraftNowRef.current?.(tab.path)
     }
-  }, [])
+  }, [capturePendingEditorBuffers])
   flushDraftBackupsRef.current = flushDraftBackups
 
   /* ── 项目打开 ──────────────────────────────────────────────────────── */
@@ -850,7 +913,7 @@ G.IdeApp = function IdeApp(props) {
     setTabs([])
     setActivePath(null)
     setSelection(null)
-    editorBuffersRef.current.clear()
+    clearEditorBuffers()
     if (flushTimerRef.current !== null) { window.clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
     G.cursorStore.set(null)
     setGitStatus(null)
@@ -860,7 +923,7 @@ G.IdeApp = function IdeApp(props) {
     setGitRefreshToken((token) => token + 1)
     setSshRefreshToken((token) => token + 1)
     return true
-  }, [syncNavAvailability, cancelSymbolSearch])
+  }, [syncNavAvailability, cancelSymbolSearch, clearEditorBuffers])
 
   const openProjectPath = useCallback(async (path) => {
     setBootError('')
@@ -1009,28 +1072,54 @@ G.IdeApp = function IdeApp(props) {
   }, [refreshGit, gitRefreshToken])
 
   /* AI/外部进程改了文件时，Git 面板与资源管理器要能自动出现标识，不需要手动点 Git 按钮。
-     - 3.5s 轮询 git.status（窗口可见时）；状态签名变化 → 刷新 Git 面板 + 资源管理器
-     - 非 Git 项目：6s 静默重读已加载目录，至少能看到外部新建/删除的文件 */
+     - Git 状态按使用状态自适应：Git 面板打开 3s，交互中 4s，空闲降到 20s；签名变化才刷新面板/资源管理器
+     - 非 Git 项目：资源管理器打开 6s，交互中 8s，空闲降到 30s 重读已加载目录 */
   useEffect(() => {
     if (project === null) return undefined
-    const tickGit = () => {
+    let lastActivity = Date.now()
+    let gitElapsed = 0
+    let treeElapsed = 0
+    const markActivity = () => { lastActivity = Date.now() }
+    const tick = () => {
       if (document.visibilityState !== 'visible') return
-      void refreshGit()
-    }
-    const tickTree = () => {
-      if (document.visibilityState !== 'visible') return
-      if (project.isGit !== true) setRefreshToken((token) => token + 1)
+      gitElapsed += 1000
+      treeElapsed += 1000
+      const currentUi = uiRef.current ?? {}
+      const active = typeof document.hasFocus === 'function' ? document.hasFocus() : true
+      const idle = Date.now() - lastActivity >= 60000
+      const gitPanelOpen = currentUi.sidebarOpen === true && currentUi.view === 'git'
+      const explorerOpen = currentUi.sidebarOpen === true && currentUi.view === 'explorer'
+      const gitEvery = gitPanelOpen ? 3000 : active && !idle ? 4000 : 20000
+      if (gitElapsed >= gitEvery) {
+        gitElapsed = 0
+        void refreshGit()
+      }
+      if (project.isGit !== true) {
+        const treeEvery = explorerOpen ? 6000 : active && !idle ? 8000 : 30000
+        if (treeElapsed >= treeEvery) {
+          treeElapsed = 0
+          setRefreshToken((token) => token + 1)
+        }
+      }
     }
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void refreshGit()
+      if (document.visibilityState === 'visible') {
+        lastActivity = Date.now()
+        gitElapsed = 0
+        void refreshGit()
+      }
     }
-    const gitTimer = window.setInterval(tickGit, 3500)
-    const treeTimer = window.setInterval(tickTree, 6000)
+    window.addEventListener('pointerdown', markActivity, true)
+    window.addEventListener('keydown', markActivity, true)
+    window.addEventListener('wheel', markActivity, { capture: true, passive: true })
     window.addEventListener('focus', onVisible)
     document.addEventListener('visibilitychange', onVisible)
+    const timer = window.setInterval(tick, 1000)
     return () => {
-      window.clearInterval(gitTimer)
-      window.clearInterval(treeTimer)
+      window.clearInterval(timer)
+      window.removeEventListener('pointerdown', markActivity, true)
+      window.removeEventListener('keydown', markActivity, true)
+      window.removeEventListener('wheel', markActivity, true)
       window.removeEventListener('focus', onVisible)
       document.removeEventListener('visibilitychange', onVisible)
     }
@@ -1123,7 +1212,7 @@ G.IdeApp = function IdeApp(props) {
         /* 预览标签全局只有一个：找到干净的那个原地替换，不新增标签 */
         const previewTab = tabs.find((tab) => tab.preview === true && tab.dirty !== true && tab.kind !== 'diff' && tab.kind !== 'history')
         if (previewTab !== undefined) {
-          editorBuffersRef.current.delete(previewTab.path)
+          dropEditorBuffer(previewTab.path)
           const replacedPath = ideNormalizeProjectPath(doc.path ?? path)
           setTabs((current) => current.map((tab) => (
             tab.path === previewTab.path ? { ...nextTab, preview: true } : tab
@@ -1300,7 +1389,7 @@ G.IdeApp = function IdeApp(props) {
       if (draft === null || typeof draft.content !== 'string' || typeof draft.path !== 'string') continue
       const draftPath = ideNormalizeProjectPath(draft.path)
       let opened = (tabsRef.current ?? []).find((tab) => tab !== null && tab !== undefined && ideNormalizeProjectPath(tab.path) === draftPath)
-      if (opened !== undefined && (opened.dirty === true || editorBuffersRef.current.has(opened.path))) continue
+      if (opened !== undefined && (opened.dirty === true || hasEditorBuffer(opened.path))) continue
       if (opened === undefined) {
         try {
           const ok = await openFile(draftPath, { silent: true, history: false })
@@ -1316,7 +1405,7 @@ G.IdeApp = function IdeApp(props) {
         }
       }
       if (opened === undefined || !G.ideDraftEligible(opened)) continue
-      if (opened.dirty === true || editorBuffersRef.current.has(opened.path)) continue
+      if (opened.dirty === true || hasEditorBuffer(opened.path)) continue
       if (draft.content === opened.savedContent) {
         void removeDraft(queue.root, draftPath)
         continue
@@ -1334,13 +1423,13 @@ G.IdeApp = function IdeApp(props) {
           void (async () => {
             if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
             const target = (tabsRef.current ?? []).find((tab) => tab !== null && tab !== undefined && tab.path === tabPath && tab.identity === identity)
-            if (target === undefined || target.dirty === true || editorBuffersRef.current.has(tabPath) || !G.ideDraftEligible(target)) {
+            if (target === undefined || target.dirty === true || hasEditorBuffer(tabPath) || !G.ideDraftEligible(target)) {
               setBanner('')
               setBannerAction(null)
               void advanceDraftPromptRef.current?.()
               return
             }
-            editorBuffersRef.current.set(tabPath, draft.content)
+            setEditorBuffer(tabPath, draft.content)
             patchTab(tabPath, {
               content: draft.content,
               revision: typeof draft.revision === 'string' && draft.revision !== '' ? draft.revision : target.revision,
@@ -1548,7 +1637,7 @@ G.IdeApp = function IdeApp(props) {
       }
     }
     if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
-    editorBuffersRef.current.clear()
+    clearEditorBuffers()
     setTabs(docs)
     const wanted = typeof active === 'string' && docs.some((doc) => doc.path === active) ? active : (docs.length > 0 ? docs[docs.length - 1].path : null)
     setActivePath(wanted)
@@ -1634,12 +1723,12 @@ G.IdeApp = function IdeApp(props) {
       if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return false
       const latest = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path && item.identity === identity)
       if (latest === undefined) return false
-      if (latest.dirty === true || editorBuffersRef.current.has(path)) {
+      if (latest.dirty === true || hasEditorBuffer(path)) {
         if (!force) return false
       }
       const latestMerge = latest.kind === 'diff' && latest.diff?.merge === true
       if (!latestMerge && latest.revision === doc.revision && latest.content === doc.content) return false
-      editorBuffersRef.current.delete(path)
+      dropEditorBuffer(path)
       const patch = {
         content: doc.content,
         revision: doc.revision,
@@ -1721,6 +1810,7 @@ G.IdeApp = function IdeApp(props) {
 
   /* 把缓冲内容写回 tabs（停顿 / 保存 / 切换标签时调用），不会在每次按键触发渲染。 */
   const flushEditorBuffers = useCallback(() => {
+    capturePendingEditorBuffers()
     const buffers = editorBuffersRef.current
     if (buffers.size === 0) return
     setTabs((current) => {
@@ -1738,7 +1828,7 @@ G.IdeApp = function IdeApp(props) {
       tabsRef.current = next
       return next
     })
-  }, [])
+  }, [capturePendingEditorBuffers])
 
   flushBuffersRef.current = flushEditorBuffers
 
@@ -1750,8 +1840,30 @@ G.IdeApp = function IdeApp(props) {
     }, 300)
   }, [flushEditorBuffers])
 
+  /* 普通 Monaco 编辑：每个按键只登记，不调用 model.getValue()；View 等真正需要内容时再取。 */
+  const markEditorDirty = useCallback((path, readContent) => {
+    if (typeof readContent === 'function') editorPendingReadersRef.current.set(path, readContent)
+    const tab = tabsRef.current.find((item) => item !== null && item.path === path)
+    if (tab !== undefined && (tab.dirty !== true || tab.preview === true)) {
+      setTabs((current) => {
+        let changed = false
+        const next = current.map((item) => {
+          if (item === null || item.path !== path) return item
+          if (item.dirty === true && item.preview !== true) return item
+          changed = true
+          return { ...item, dirty: true, preview: false }
+        })
+        if (!changed) return current
+        tabsRef.current = next
+        return next
+      })
+    }
+    scheduleEditorFlush()
+    scheduleDraftBackup(path)
+  }, [scheduleEditorFlush, scheduleDraftBackup])
+
   const changeFile = useCallback((path, content) => {
-    editorBuffersRef.current.set(path, content)
+    setEditorBuffer(path, content)
     const tab = tabsRef.current.find((item) => item !== null && item.path === path)
     if (tab !== undefined && tab.dirty !== (content !== tab.savedContent)) {
       /* 只在「干净 ↔ 脏」变化时立刻更新标签圆点，避免每个按键重渲染整棵 IDE 树。 */
@@ -1774,7 +1886,7 @@ G.IdeApp = function IdeApp(props) {
     }
     scheduleEditorFlush()
     scheduleDraftBackup(path)
-  }, [scheduleEditorFlush, scheduleDraftBackup])
+  }, [scheduleEditorFlush, scheduleDraftBackup, setEditorBuffer])
 
   /** 合并视图的保存：把右侧合并结果写到最新磁盘版本之上；磁盘再次变化则刷新左侧但保留右侧。 */
   const saveMergeTab = useCallback(async (path) => {
@@ -1883,9 +1995,9 @@ G.IdeApp = function IdeApp(props) {
     /* 缓冲里可能有比 tabs 更新的内容（按键后 300ms 内保存/自动保存） */
     const content = typeof options?.content === 'string'
       ? options.content
-      : (editorBuffersRef.current.has(path) ? editorBuffersRef.current.get(path) : tab.content)
+      : readEditorBuffer(path, tab.content)
     if (content === tab.savedContent) {
-      editorBuffersRef.current.delete(path)
+      dropEditorBuffer(path)
       if (tab.dirty === true) patchTab(path, { content, dirty: false })
       cancelDraftTimer(path)
       void removeDraft(root, path)
@@ -1900,9 +2012,9 @@ G.IdeApp = function IdeApp(props) {
       })
       /* 写盘期间关了标签或换了项目：旧响应不能按相对路径覆盖当前同名新标签，也不能清掉它的缓冲 */
       if (!sameTab()) return false
-      const pending = editorBuffersRef.current.get(path)
+      const pending = readEditorBuffer(path, undefined)
       if (pending === undefined || pending === content) {
-        editorBuffersRef.current.delete(path)
+        dropEditorBuffer(path)
         patchTab(path, { content, revision: result.revision, savedRevision: result.revision, savedContent: content, dirty: false, size: result.size })
         cancelDraftTimer(path)
         void removeDraft(root, path)
@@ -1920,7 +2032,7 @@ G.IdeApp = function IdeApp(props) {
       if (!sameTab()) return false
       if (error.code === 'revision-conflict') {
         /* 磁盘被外部/AI 改过：先立即备份本地草稿，再进入左只读磁盘 / 右可编辑草稿的对比合并 */
-        const localDraft = editorBuffersRef.current.has(path) ? editorBuffersRef.current.get(path) : content
+        const localDraft = readEditorBuffer(path, content)
         const originalRevision = tab.revision
         void backupDraftNowRef.current?.(path, { content: localDraft, revision: originalRevision, root })
         let latest = null
@@ -1928,7 +2040,7 @@ G.IdeApp = function IdeApp(props) {
         if (!sameTab()) return false
         if (latest !== null && latest !== undefined && typeof latest.content === 'string') {
           if (localDraft === latest.content) {
-            editorBuffersRef.current.delete(path)
+            dropEditorBuffer(path)
             patchTab(path, { content: localDraft, revision: latest.revision, savedRevision: latest.revision, savedContent: localDraft, dirty: false, size: latest.size })
             cancelDraftTimer(path)
             void removeDraft(root, path)
@@ -1936,7 +2048,7 @@ G.IdeApp = function IdeApp(props) {
             setBannerAction(null)
             return true
           }
-          editorBuffersRef.current.delete(path)
+          dropEditorBuffer(path)
           patchTab(path, {
             kind: 'diff',
             diff: { left: latest.content, staged: false, editable: true, compare: false, merge: true, mergeBaseRevision: latest.revision },
@@ -1969,7 +2081,7 @@ G.IdeApp = function IdeApp(props) {
       } else setBanner(G.errorText(error))
       return false
     }
-  }, [project, patchTab, refreshGit, t, cancelDraftTimer, removeDraft])
+  }, [project, patchTab, refreshGit, t, cancelDraftTimer, removeDraft, readEditorBuffer, dropEditorBuffer])
 
   /**
    * 被自检拦下时的出口：仍然保存。
@@ -1986,7 +2098,7 @@ G.IdeApp = function IdeApp(props) {
       window.clearTimeout(pendingTimer)
       autoSaveTimersRef.current.delete(path)
     }
-    const content = editorBuffersRef.current.has(path) ? editorBuffersRef.current.get(path) : tab.content
+    const content = readEditorBuffer(path, tab.content)
     const language = typeof tab.language === 'string' && tab.language !== '' ? tab.language : G.languageOfPath(path)
     let prepared = null
     try {
@@ -2035,7 +2147,7 @@ G.IdeApp = function IdeApp(props) {
       window.clearTimeout(pendingTimer)
       autoSaveTimersRef.current.delete(path)
     }
-    const content = editorBuffersRef.current.has(path) ? editorBuffersRef.current.get(path) : tab.content
+    const content = readEditorBuffer(path, tab.content)
     const language = typeof tab.language === 'string' && tab.language !== '' ? tab.language : G.languageOfPath(path)
     let prepared = null
     try {
@@ -2117,7 +2229,7 @@ G.IdeApp = function IdeApp(props) {
        下一次按键会把未整理的旧文本又写回去。
        但 prepare 期间用户可能又敲了字（缓冲已不同于快照）：这时回灌会用旧文本盖掉
        新输入，必须跳过——缓冲为准，下一次保存自然把新文本写盘 */
-    const stillSnapshot = (editorBuffersRef.current.get(path) ?? content) === content
+    const stillSnapshot = readEditorBuffer(path, content) === content
     if (ok === true && stillSnapshot && prepared.content !== content && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
       G.bus.emit('editor:external-reload', { path, content: prepared.content })
     }
@@ -2140,13 +2252,11 @@ G.IdeApp = function IdeApp(props) {
     const tab = tabsRef.current.find((item) => item !== null && item.path === pending.path)
     if (tab === undefined || tab === null) return
     const ok = await saveFile(pending.path, { content: pending.content })
-    const current = editorBuffersRef.current.has(pending.path)
-      ? editorBuffersRef.current.get(pending.path)
-      : (typeof tab.content === 'string' ? tab.content : '')
+    const current = readEditorBuffer(pending.path, typeof tab.content === 'string' ? tab.content : '')
     if (ok === true && pending.content !== current && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
       G.bus.emit('editor:external-reload', { path: pending.path, content: pending.content })
     }
-  }, [modal, saveFile])
+  }, [modal, saveFile, readEditorBuffer])
 
   /* 搜索面板批量替换前：先把所有未落盘的编辑器缓冲保存掉，避免磁盘旧内容覆盖用户输入 */
   const beforeSearchReplace = useCallback(async () => {
@@ -2168,6 +2278,7 @@ G.IdeApp = function IdeApp(props) {
 
   /* 搜索面板替换完成后：刷新目录/Git，并把已打开标签同步成磁盘最新内容 */
   const moveOpenPaths = useCallback((from, to) => {
+    capturePendingEditorBuffers()
     const buffers = editorBuffersRef.current
     for (const key of Array.from(buffers.keys())) {
       if (key === from) {
@@ -2192,7 +2303,7 @@ G.IdeApp = function IdeApp(props) {
       if (currentPath.startsWith(`${from}/`)) return to + currentPath.slice(from.length)
       return currentPath
     })
-  }, [])
+  }, [capturePendingEditorBuffers])
 
   const onSearchFilesChanged = useCallback(async (paths) => {
     const root = project?.root ?? null
@@ -2203,14 +2314,14 @@ G.IdeApp = function IdeApp(props) {
         if (tab === undefined) continue
         const identity = tab.identity
         /* 仍有未保存编辑的标签不能被替换结果覆盖（例如保存失败后未中止的场景）。 */
-        if (editorBuffersRef.current.has(path) || tab.dirty === true) continue
+        if (hasEditorBuffer(path) || tab.dirty === true) continue
         try {
           const doc = await G.api('fs.read', { root, path })
           if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
           /* 回读期间用户又开始输入、关了标签或切了项目：替换结果过期，不能覆盖当前缓冲 */
           const latest = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path && item.identity === identity)
-          if (latest === undefined || latest.dirty === true || editorBuffersRef.current.has(path)) continue
-          editorBuffersRef.current.delete(path)
+          if (latest === undefined || latest.dirty === true || hasEditorBuffer(path)) continue
+          dropEditorBuffer(path)
           patchTab(path, {
             content: doc.content,
             revision: doc.revision,
@@ -2228,7 +2339,7 @@ G.IdeApp = function IdeApp(props) {
     setRefreshToken((token) => token + 1)
     setGitRefreshToken((token) => token + 1)
     void refreshGit()
-  }, [project, patchTab, refreshGit])
+  }, [project, patchTab, refreshGit, hasEditorBuffer, dropEditorBuffer])
 
   /** 顶栏提示：只显示错误/需要用户处理的提示；成功类操作直接看界面结果，不再弹 toast。 */
   const showBanner = useCallback((text, tone) => {
@@ -2270,7 +2381,7 @@ G.IdeApp = function IdeApp(props) {
       rememberClosedTab(closing)
       discardTabDraft(closing)
     }
-    editorBuffersRef.current.delete(path)
+    dropEditorBuffer(path)
     flushBuffersRef.current?.()
     setTabs((current) => {
       const next = current.filter((tab) => tab.path !== path)
@@ -2281,7 +2392,7 @@ G.IdeApp = function IdeApp(props) {
       }
       return next
     })
-  }, [activePath, rememberClosedTab, discardTabDraft])
+  }, [activePath, rememberClosedTab, discardTabDraft, dropEditorBuffer])
 
   const closeTabWithConfirm = useCallback((path) => {
     const tab = tabs.find((item) => item.path === path)
@@ -2300,11 +2411,11 @@ G.IdeApp = function IdeApp(props) {
     for (const tab of others) {
       rememberClosedTab(tab)
       discardTabDraft(tab)
-      editorBuffersRef.current.delete(tab.path)
+      dropEditorBuffer(tab.path)
     }
     setTabs((current) => current.filter((tab) => tab.path === path))
     setActivePath(path)
-  }, [tabs, rememberClosedTab, discardTabDraft])
+  }, [tabs, rememberClosedTab, discardTabDraft, dropEditorBuffer])
 
   /** 关闭全部标签；有未保存改动时先确认。 */
   const closeAllTabs = useCallback(() => {
@@ -2314,10 +2425,10 @@ G.IdeApp = function IdeApp(props) {
       rememberClosedTab(tab)
       discardTabDraft(tab)
     }
-    editorBuffersRef.current.clear()
+    clearEditorBuffers()
     setTabs([])
     setActivePath(null)
-  }, [tabs, rememberClosedTab, discardTabDraft])
+  }, [tabs, rememberClosedTab, discardTabDraft, clearEditorBuffers])
 
   /** 标签右键菜单用：绝对路径 / 相对路径复制。 */
   const tabAbsolutePath = useCallback((path) => {
@@ -2523,7 +2634,7 @@ G.IdeApp = function IdeApp(props) {
       // 文件/目录已删除：关闭对应编辑标签（目录则关闭其下所有文件）
       const removedPath = typeof result?.path === 'string' ? result.path : path
       /* 缓冲区必须一并丢掉：同路径文件稍后重新出现时，旧 buffer 会被 flush 贴进新标签 */
-      for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, removedPath)) editorBuffersRef.current.delete(bufferPath)
+      for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, removedPath)) dropEditorBuffer(bufferPath)
       setTabs((current) => current.filter((tab) => tab !== null && tab.path !== removedPath && !tab.path.startsWith(`${removedPath}/`)))
       setActivePath((current) => {
         if (current === null) return current
@@ -2641,7 +2752,7 @@ G.IdeApp = function IdeApp(props) {
         hunks = []
       }
       if (options?.closeIfUnchanged === true && diffMetaOk && hunks.length === 0) {
-        editorBuffersRef.current.delete(wsPath)
+        dropEditorBuffer(wsPath)
         setTabs((current) => current.filter((item) => item.path !== wsPath))
         setActivePath((current) => (current === wsPath ? null : current))
         return
@@ -2691,7 +2802,7 @@ G.IdeApp = function IdeApp(props) {
     const change = { path: diff.gitPath, staged: diff.staged === true, repo: repoRoot, repoRel: diff.gitRepoRel }
     const gitBody = repoRoot !== undefined ? { root: project.root, repo: repoRoot } : { root: project.root }
     /* 工作树一侧可能还有刚输入、未到自动保存时点的内容：先落盘再用 git 自己的 diff 校验 hunk，避免刷新时丢字 */
-    if (diff.editable === true && editorBuffersRef.current.has(path)) {
+    if (diff.editable === true && hasEditorBuffer(path)) {
       try { await saveFileRef.current?.(path) } catch { /* 保存失败由后续指纹校验兜底 */ }
     }
     let message = ''
@@ -2728,7 +2839,7 @@ G.IdeApp = function IdeApp(props) {
     const change = { path: diff.gitPath, staged: diff.staged === true, repo: repoRoot, repoRel: diff.gitRepoRel }
     const gitBody = repoRoot !== undefined ? { root: project.root, repo: repoRoot } : { root: project.root }
     /* 尚未落盘的输入必须先写盘，后续 git diff 才能拿到与按钮一致的 hunk；保存失败就不丢弃 */
-    if (diff.editable === true && editorBuffersRef.current.has(path)) {
+    if (diff.editable === true && hasEditorBuffer(path)) {
       try {
         const saved = await saveFileRef.current?.(path)
         if (saved === false) return
@@ -2748,7 +2859,7 @@ G.IdeApp = function IdeApp(props) {
     } catch (error) {
       message = G.errorText(error)
     }
-    if (message === '') editorBuffersRef.current.delete(path)
+    if (message === '') dropEditorBuffer(path)
     setGitRefreshToken((token) => token + 1)
     void refreshGit()
     try {
@@ -2801,7 +2912,7 @@ G.IdeApp = function IdeApp(props) {
     try {
       await G.api('git.discard', { root: project.root, paths: [path] })
       // 改动已还原：关掉该 diff 标签（内容已与暂存区一致）
-      editorBuffersRef.current.delete(path)
+      dropEditorBuffer(path)
       setTabs((current) => current.filter((tab) => tab.path !== path))
       setActivePath((current) => (current === path ? null : current))
       setGitRefreshToken((token) => token + 1)
@@ -3138,7 +3249,7 @@ G.IdeApp = function IdeApp(props) {
     if (missing.length === 0) return
     const missingSet = new Set(missing)
     /* 文件消失时缓冲区一起作废（同路径再现时不能把旧内容贴回去） */
-    for (const path of missing) editorBuffersRef.current.delete(path)
+    for (const path of missing) dropEditorBuffer(path)
     setTabs((current) => current.filter((tab) => tab !== null && !missingSet.has(tab.path)))
     setActivePath((current) => (current !== null && missingSet.has(current) ? null : current))
   }, [project, tabs, showBanner])
@@ -3199,7 +3310,7 @@ G.IdeApp = function IdeApp(props) {
         if (project === null) throw new Error(t('explorer.openProjectFirst'))
         await G.api('fs.delete', { root: project.root, path: modal.path })
         /* 目录删除：连带清掉子孙标签、缓冲与 activePath，避免标签指向不存在路径。 */
-        for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, modal.path)) editorBuffersRef.current.delete(bufferPath)
+        for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, modal.path)) dropEditorBuffer(bufferPath)
         setTabs((current) => current.filter((tab) => tab !== null && tab.path !== modal.path && !tab.path.startsWith(`${modal.path}/`)))
         setActivePath((current) => current === null || !(current === modal.path || current.startsWith(`${modal.path}/`)) ? current : null)
         afterTreeChange()
@@ -4176,6 +4287,7 @@ G.IdeApp = function IdeApp(props) {
     h('div', { key: 'git', style: { display: ui.view === 'git' ? 'flex' : 'none', flex: '1 1 auto', minHeight: 0, flexDirection: 'column' } },
       h(G.GitPanel, {
         root: project?.root ?? null,
+        active: ui.sidebarOpen === true && ui.view === 'git',
         refreshToken: gitRefreshToken,
         onStatus: setGitStatus,
         onOpenFile: (path) => void openFile(path),
@@ -4553,6 +4665,7 @@ G.IdeApp = function IdeApp(props) {
                       onSelectTab: handleSelectTab,
                       onCloseTab: closeTabWithConfirm,
                       onChange: changeFile,
+                      onLazyChange: markEditorDirty,
                       onSave: handleEditorSave,
                       onDiffChange: changeDiffSide,
                       onDiffMerge: saveMergeTab,

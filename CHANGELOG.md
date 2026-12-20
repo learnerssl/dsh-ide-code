@@ -2,6 +2,12 @@
 
 ## 未发布
 
+### 性能
+
+- **大文件每键复制整篇文档**：普通 Monaco 编辑的 `onDidChangeModelContent` 不再每个按键调用 `model.getValue()` 并写缓冲；按键只登记 `path → reader`、切换脏标记并启动 300ms 合并，真正读取（并缓存）发生在 flush、保存、切标签、草稿备份或关闭前。Diff/合并视图仍走即时回调；所有按路径管理缓冲、删除、保存与搜索替换的入口统一经过同一组 helper，避免懒读取器残留或旧缓冲回灌。
+- **资源管理器大目录滚动**：文件夹树改为摊平行列表，只挂载视口上下 overscan 内的行，上下用等高占位撑开滚动高度；目录展开、加载/错误/空态、范围选择、右键菜单与拖拽仍按完整可见行索引工作，不依赖 DOM 中所有行都存在。
+- **Git 与文件树后台轮询自适应**：合并为一个 1 秒 tick；Git 面板可见 3s、窗口活跃 4s、60s 无交互后 20s，非 Git 目录在资源管理器可见 6s、活跃 8s、空闲 30s；隐藏时跳过，窗口恢复可见立即刷新 Git；Git 仓库摘要轮询仅在源代码管理面板可见时运行。
+
 ### 修复
 
 - **标准 LSP 补全丢失 snippet 与精确替换区间**：外部 LSP 的成员/函数补全此前被客户端重建成纯文本候选，丢弃了 `textEdit`/`textEditText`、`insertTextFormat: 2`、`filterText`、`sortText`、`preselect` 与文档字段。现在 Host 透传这些字段（含 TextEdit 与 InsertReplaceEdit 两种形态），客户端按 LSP 的 0-based 偏移转成 Monaco 1-based 区间，snippet 占位符可正常插入并按 Tab 跳转，排序、过滤与预选结果保持语言服务原意。

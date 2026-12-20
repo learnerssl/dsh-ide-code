@@ -299,6 +299,9 @@ function check(name, condition, detail) {
       project: { root: projectRoot },
       tabsRef: state.tabsRef,
       editorBuffersRef: state.buffers,
+      hasEditorBuffer: (path) => state.buffers.current.has(path),
+      readEditorBuffer: (path, fallback) => (state.buffers.current.has(path) ? state.buffers.current.get(path) : fallback),
+      dropEditorBuffer: (path) => { state.buffers.current.delete(path) },
       sessionGenerationRef: state.sessionGenerationRef,
       patchTab: (path, patch) => { state.tabsRef.current = state.tabsRef.current.map((t) => t.path === path ? { ...t, ...patch } : t); },
       G: { projectRoot, api: (method, params) => { if (method !== 'fs.write') throw new Error(method); writeParams = params; return new Promise((r) => { resolveWrite = r; }); } },
@@ -350,6 +353,9 @@ function check(name, condition, detail) {
   };
   const ctx = vm.createContext({
     project: { root: '/projA' }, tabsRef: state.tabsRef, editorBuffersRef: state.buffers, sessionGenerationRef: state.sessionGenerationRef,
+    hasEditorBuffer: (path) => state.buffers.current.has(path),
+    readEditorBuffer: (path, fallback) => (state.buffers.current.has(path) ? state.buffers.current.get(path) : fallback),
+    dropEditorBuffer: (path) => { state.buffers.current.delete(path) },
     patchTab: (path, patch) => { state.tabsRef.current = state.tabsRef.current.map((t) => t.path === path ? { ...t, ...patch } : t); },
     G: {
       api: (method, params) => { if (method !== 'fs.read') throw new Error(method); readParams = params; return new Promise((r) => { resolveRead = r; }); },
@@ -379,6 +385,8 @@ function check(name, condition, detail) {
   };
   const ctx = vm.createContext({
     project: { root: '/projA' }, tabsRef: state.tabsRef, editorBuffersRef: state.buffers, sessionGenerationRef: state.sessionGenerationRef,
+    hasEditorBuffer: (path) => state.buffers.current.has(path),
+    dropEditorBuffer: (path) => { state.buffers.current.delete(path) },
     patchTab: (path, patch) => { state.tabsRef.current = state.tabsRef.current.map((t) => t.path === path ? { ...t, ...patch } : t); },
     G: { projectRoot: '/projA', api: (method) => { if (method !== 'fs.read') throw new Error(method); return new Promise((r) => { resolveRead = r; }); } },
     refreshGit: () => {}, setRefreshToken: (fn) => state.refreshTokens.push(typeof fn === 'function' ? fn(0) : fn), setGitRefreshToken: () => {},
@@ -438,6 +446,8 @@ function check(name, condition, detail) {
   const state = { tabsRef: { current: [{ path: 'src/a.js', content: 'NEW BASE', savedContent: 'OLD BASE', dirty: true, revision: 'r1', size: 8, identity: 1 }] } };
   const ctx = vm.createContext({
     project: { root: '/projA' }, tabsRef: state.tabsRef, editorBuffersRef: { current: new Map([['src/a.js', 'MY LOCAL']]) }, sessionGenerationRef: { current: 0 },
+    readEditorBuffer: (path, fallback) => (ctx.editorBuffersRef.current.has(path) ? ctx.editorBuffersRef.current.get(path) : fallback),
+    dropEditorBuffer: (path) => { ctx.editorBuffersRef.current.delete(path) },
     patchTab: (path, patch) => { state.tabsRef.current = state.tabsRef.current.map((t) => t.path === path ? { ...t, ...patch } : t); },
     backupDraftNowRef: { current: (path, options) => { backups.push({ path, ...options }); return Promise.resolve(); } },
     cancelDraftTimer: () => {}, removeDraft: () => Promise.resolve(),
@@ -470,6 +480,9 @@ function check(name, condition, detail) {
     };
     const ctx = vm.createContext({
       project: { root: '/projA' }, tabsRef: state.tabsRef, sessionGenerationRef: { current: 0 },
+      editorBuffersRef: { current: new Map([['src/a.js', 'MY MERGE']]) },
+      readEditorBuffer: (path, fallback) => (ctx.editorBuffersRef.current.has(path) ? ctx.editorBuffersRef.current.get(path) : fallback),
+      dropEditorBuffer: (path) => { ctx.editorBuffersRef.current.delete(path) },
       patchTab: (path, patch) => { state.tabsRef.current = state.tabsRef.current.map((t) => t.path === path ? { ...t, ...patch } : t); },
       cancelDraftTimer: () => {}, removeDraft: (root, path) => { state.draftsRemoved.push({ root, path }); return Promise.resolve(); },
       refreshGit: () => {}, setGitRefreshToken: () => {}, t: (key) => key,

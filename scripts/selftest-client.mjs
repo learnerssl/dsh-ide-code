@@ -987,5 +987,76 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('explorer context menu exposes rename for folders', typeof renameLine === 'string' && !renameGate.includes("menu.kind !== 'dir'") && renameGate.includes('single'), `gate=${renameGate.trim()}`)
 }
 
+/* 性能：资源管理器只渲染视口附近行（24px 固定行高），上下用占位撑开；目录行摊平后仍保留层级/空态/错误。 */
+{
+  const range = G.explorerVirtualRange
+  check('explorerVirtualRange returns nearest rows with overscan', typeof range === 'function' &&
+    JSON.stringify(range(1000, 0, 240, 24, 2)) === JSON.stringify({ start: 0, end: 13 }), JSON.stringify(range(1000, 0, 240, 24, 2)))
+  const middle = range(1000, 2400, 240, 24, 3)
+  check('explorerVirtualRange centers window around scrollTop', middle.start === 97 && middle.end === 114, JSON.stringify(middle))
+  const tail = range(1000, 24000, 240, 24, 5)
+  check('explorerVirtualRange clamps at list end', tail.start === 995 && tail.end === 1000, JSON.stringify(tail))
+  check('explorerVirtualRange handles empty / tiny / invalid input', JSON.stringify(range(0, 100, 200)) === JSON.stringify({ start: 0, end: 0 }) &&
+    JSON.stringify(range(3, 0, 0)) === JSON.stringify({ start: 0, end: 3 }) &&
+    JSON.stringify(range(3, -50, 100, -1, -1)) === JSON.stringify({ start: 0, end: 3 }))
+
+  const build = G.explorerBuildRows
+  const t = (key) => key
+  const dirs = {
+    '': { status: 'ready', entries: [
+      { path: 'src', name: 'src', kind: 'dir' },
+      { path: 'README.md', name: 'README.md', kind: 'file' },
+      { path: 'big', name: 'big', kind: 'dir' },
+    ], truncated: true, total: 500 },
+    src: { status: 'ready', entries: [
+      { path: 'src/a.js', name: 'a.js', kind: 'file' },
+      { path: 'src/sub', name: 'sub', kind: 'dir' },
+    ] },
+    'src/sub': { status: 'ready', entries: [] },
+  }
+  const rows = build(dirs, { src: true, 'src/sub': true }, t)
+  const keys = rows.map((row) => row.key)
+  check('explorerBuildRows flattens expanded dirs with depth', JSON.stringify(keys) === JSON.stringify(['src', 'src/a.js', 'src/sub', 'src/sub:empty', 'README.md', 'big', ':truncated']) && rows[0].depth === 0 && rows[1].depth === 1 && rows[2].depth === 1 && rows[0].isExpanded === true, JSON.stringify(keys))
+  check('explorerBuildRows marks loading/error rows', build({ '': { status: 'loading' } }, {}, t)[0].type === 'loading' && build({ '': { status: 'error', error: 'EACCES' } }, {}, t)[0].text === 'EACCES')
+  check('explorerBuildRows shows idle hint for unloaded dir', build({}, {}, t)[0].type === 'hint' && build({}, {}, t)[0].text === 'explorer.loading')
+}
+
+/* 性能：编辑器按键只登记懒读取器，flush/保存/备份才 getValue；同步回环不触发 setValue。 */
+{
+  const appSource = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
+  const editorSource = readFileSync(join(root, 'src/client/20-editor.js'), 'utf8')
+  check('editor lazy change path registers reader before returning', editorSource.includes('onLazyChange(path, () => {') && editorSource.includes('lastPropContentRef.current.set(path, value)'))
+  check('app wires onLazyChange to markEditorDirty', appSource.includes('onLazyChange: markEditorDirty') && appSource.includes('editorPendingReadersRef.current.set(path, readContent)'))
+  check('pending readers materialize before flush', appSource.includes('const flushEditorBuffers = useCallback(() => {\n    capturePendingEditorBuffers()'))
+  const opsPending = new Map()
+  const opsBuffers = new Map()
+  const ops = G.createEditorBufferOps(opsPending, opsBuffers)
+  let calls = 0
+  ops.set('a.js', 'first')
+  check('buffer ops set/has/read fallback', ops.has('a.js') && ops.read('a.js', 'fallback') === 'first' && ops.read('missing.js', 'fallback') === 'fallback')
+  const pending = new Map([['b.js', () => { calls += 1; return 'second' }], ['empty.js', () => ''], ['bad.js', () => { throw new Error('disposed') }]])
+  const pendingBuffers = new Map([['b.js', 'old'], ['bad.js', 'kept']])
+  const pendingOps = G.createEditorBufferOps(pending, pendingBuffers)
+  check('buffer ops read invokes pending reader once and overwrites cache', pendingOps.read('b.js', '') === 'second' && calls === 1 && pendingBuffers.get('b.js') === 'second' && !pending.has('b.js'))
+  check('buffer ops read handles empty string and throwing reader', pendingOps.read('empty.js', 'fallback') === '' && pendingOps.read('bad.js', 'fallback') === 'kept' && !pending.has('bad.js'))
+  ops.set('c.js', 'old')
+  ops.set('c.js', undefined)
+  check('buffer ops set non-string drops buffer and pending reader', !ops.has('c.js'))
+  ops.set('d.js', 'old')
+  opsPending.set('d.js', () => 'new')
+  ops.set('d.js', 'typed')
+  check('buffer ops set clears stale pending reader', ops.read('d.js', '') === 'typed' && opsPending.get('d.js') === undefined)
+  opsPending.set('e.js', () => 'captured')
+  ops.capture()
+  check('buffer ops capture reads all pending readers', ops.read('e.js', '') === 'captured' && opsPending.size === 0)
+  ops.set('f.js', 'value')
+  opsPending.set('f.js', () => 'late')
+  ops.drop('f.js')
+  check('buffer ops drop removes pending reader and buffer', !ops.has('f.js') && opsPending.get('f.js') === undefined)
+  opsPending.set('g.js', () => 'value')
+  ops.clear()
+  check('buffer ops clear empties both maps', !ops.has('g.js') && opsPending.size === 0)
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

@@ -3444,12 +3444,26 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             }
             host.addEventListener('keydown', onReindentKey, true)
             subscriptions.push({ dispose: () => host.removeEventListener('keydown', onReindentKey, true) })
-            /* 内容变化：记录最新内容（供 props 回环判定）并上报 App。 */
+            /* 内容变化：普通编辑器只登记「需要取内容」，不在每个按键复制整篇文档；
+               等 App 的 flush/保存/备份显式读取时再调用 model.getValue()。diff 或旧调用方仍走 onChange。 */
             subscriptions.push(instance.onDidChangeModelContent(() => {
               if (suppressChangeRef.current) return
               const model = instance.getModel()
               const path = modelPathRef.current
               if (model === null || model === undefined || path === null) return
+              const onLazyChange = propsRef.current.onLazyChange
+              if (typeof onLazyChange === 'function') {
+                onLazyChange(path, () => {
+                  if (typeof model.isDisposed === 'function' && model.isDisposed() === true) {
+                    return lastPropContentRef.current.get(path) ?? ''
+                  }
+                  const value = model.getValue()
+                  /* 回读时同步「上次 props 内容」：App flush 后把同一份文本回传时不会触发 setValue/跳光标。 */
+                  lastPropContentRef.current.set(path, value)
+                  return value
+                })
+                return
+              }
               const value = model.getValue()
               lastPropContentRef.current.set(path, value)
               const onChange = propsRef.current.onChange

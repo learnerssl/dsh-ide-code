@@ -28,6 +28,61 @@ G.limitSearchRender = function limitSearchRender(view, maxFiles, maxMatches) {
   return { files, total: shown, renderHidden: hidden }
 }
 
+/* 资源管理器虚拟滚动：行高固定 24px，只渲染视口附近的行，其余用上下占位撑开滚动高度。 */
+G.explorerVirtualRange = function explorerVirtualRange(total, scrollTop, viewportHeight, rowHeight, overscan) {
+  const count = Math.max(0, Math.floor(Number(total) || 0))
+  if (count === 0) return { start: 0, end: 0 }
+  const height = Number.isFinite(rowHeight) && rowHeight > 0 ? rowHeight : 24
+  const over = Number.isFinite(overscan) && overscan >= 0 ? Math.floor(overscan) : 6
+  const viewport = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 0
+  if (viewport === 0) return { start: 0, end: count }
+  const top = Math.max(0, Number(scrollTop) || 0)
+  const first = Math.floor(top / height)
+  const start = Math.max(0, first - over)
+  const end = Math.min(count, first + Math.ceil(viewport / height) + 1 + over)
+  return { start, end: Math.max(start, end) }
+}
+
+/* 把已加载目录按展开状态摊平成可虚拟化的行（entry / hint / loading / error）。 */
+G.explorerBuildRows = function explorerBuildRows(dirs, expanded, t) {
+  const rows = []
+  const walk = (path, depth) => {
+    const state = dirs === null || dirs === undefined ? undefined : dirs[path]
+    if (state === undefined) {
+      rows.push({ key: `${path}:idle`, type: 'hint', text: t('explorer.loading') })
+      return
+    }
+    if (state.status === 'loading') {
+      rows.push({ key: `${path}:loading`, type: 'loading' })
+      return
+    }
+    if (state.status === 'error') {
+      rows.push({ key: `${path}:error`, type: 'error', text: state.error })
+      return
+    }
+    const entries = Array.isArray(state.entries) ? state.entries : []
+    if (entries.length === 0) {
+      rows.push({ key: `${path}:empty`, type: 'hint', text: t('explorer.empty') })
+      return
+    }
+    for (const entry of entries) {
+      const isDir = entry.kind === 'dir'
+      const isExpanded = expanded !== null && expanded !== undefined && expanded[entry.path] === true
+      rows.push({ key: entry.path, type: 'entry', entry, depth, isDir, isExpanded })
+      if (isDir && isExpanded) walk(entry.path, depth + 1)
+    }
+    if (state.truncated === true) {
+      rows.push({
+        key: `${path}:truncated`,
+        type: 'hint',
+        text: t('explorer.truncated').replace('{count}', String(state.total ?? entries.length)),
+      })
+    }
+  }
+  walk('', 0)
+  return rows
+}
+
 /* ── 资源管理器 ────────────────────────────────────────────────────────── */
 G.Explorer = function Explorer(props) {
   const t = G.useT()
@@ -43,10 +98,14 @@ G.Explorer = function Explorer(props) {
   const [menuError, setMenuError] = useState('')
   const [notice, setNotice] = useState('')
   const containerRef = useRef(null)
+  const bodyRef = useRef(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewportH, setViewportH] = useState(560)
   /* 切工作区时旧请求可能后到：只认发起请求那一刻的 root，否则会把旧项目文件回填成「幽灵条目」 */
   const rootRef = useRef(root)
   rootRef.current = root
-  const flatRows = []
+  const flatRows = useMemo(() => G.explorerBuildRows(dirs, expanded, t), [dirs, expanded, t])
+  const entryRows = useMemo(() => flatRows.filter((row) => row.type === 'entry'), [flatRows])
   const kindByPathRef = useRef(new Map())
   const problems = G.useProblems()
   /* 目录里含改动的文件 → 目录也给个提示点 */
@@ -363,19 +422,19 @@ G.Explorer = function Explorer(props) {
   }
 
   const selectRangeTo = (entry) => {
-    for (const row of flatRows) kindByPathRef.current.set(row.path, row.kind)
+    for (const row of entryRows) kindByPathRef.current.set(row.entry.path, row.entry.kind)
     if (selected === null) {
       setMulti([entry.path])
       return
     }
-    const from = flatRows.findIndex((row) => row.path === selected.path)
-    const to = flatRows.findIndex((row) => row.path === entry.path)
+    const from = entryRows.findIndex((row) => row.entry.path === selected.path)
+    const to = entryRows.findIndex((row) => row.entry.path === entry.path)
     if (from === -1 || to === -1) {
       setMulti([entry.path])
       return
     }
     const [start, end] = from <= to ? [from, to] : [to, from]
-    setMulti(flatRows.slice(start, end + 1).map((row) => row.path))
+    setMulti(entryRows.slice(start, end + 1).map((row) => row.entry.path))
   }
 
   const openContextMenu = (event, entry) => {
@@ -387,115 +446,144 @@ G.Explorer = function Explorer(props) {
     setSelected({ path: entry.path, kind: entry.kind })
     const entries = paths.map((path) => {
       const remembered = kindByPathRef.current.get(path)
-      const row = flatRows.find((item) => item.path === path)
-      return { path, kind: remembered ?? (row === undefined ? 'file' : row.kind) }
+      const row = entryRows.find((item) => item.entry.path === path)
+      return { path, kind: remembered ?? (row === undefined ? 'file' : row.entry.kind) }
     })
     kindByPathRef.current.set(entry.path, entry.kind)
     const pos = clampMenuPosition(event.clientX, event.clientY, 240, 320)
     setMenu({ x: pos.x, y: pos.y, path: entry.path, kind: entry.kind, entries })
   }
 
-  const renderRows = (path, depth) => {
-    const state = dirs[path]
-    if (state === undefined) {
-      return [h('div', { key: `${path}:idle`, className: 'ide-hint', style: { padding: '4px 12px' } }, t('explorer.loading'))]
-    }
-    if (state.status === 'loading') {
-      return [h('div', { key: `${path}:loading`, className: 'ide-hint', style: { padding: '4px 12px', display: 'flex', gap: 8, alignItems: 'center' } }, h(G.Spinner), t('explorer.loading'))]
-    }
-    if (state.status === 'error') {
-      return [h('div', { key: `${path}:error`, className: 'ide-error-banner' }, state.error)]
-    }
-    if (state.entries.length === 0) {
-      return [h('div', { key: `${path}:empty`, className: 'ide-hint', style: { padding: '4px 12px' } }, t('explorer.empty'))]
-    }
-    const rows = []
-    for (const entry of state.entries) {
-      const isDir = entry.kind === 'dir'
-      const isExpanded = expanded[entry.path] === true
-      const status = props.gitStatuses?.[entry.path]
-      rows.push(
-        h(
-          'button',
-          {
-            key: entry.path,
-            type: 'button',
-            className: 'ide-tree-row',
-            'data-selected': multi.length > 0 ? (multi.includes(entry.path) ? '' : undefined) : selected !== null && selected.path === entry.path ? '' : undefined,
-            'data-kind': entry.kind,
-            'data-git-status': status !== undefined ? status : undefined,
-            /* 给 dsh-drag-ref 用：把资源管理器行变成可拖拽的 @ 引用来源 */
-            'data-edrv-path': entry.path,
-            'data-drop': isDir && dragTarget === entry.path ? '' : undefined,
-            draggable: true,
-            style: { paddingLeft: 8 + depth * 14 },
-            title: entry.path,
-            onClick: (event) => {
-              containerRef.current?.focus?.()
-              rememberKind(entry)
-              if (event.metaKey || event.ctrlKey) {
-                event.preventDefault()
-                toggleMulti(entry)
-                return
-              }
-              if (event.shiftKey) {
-                event.preventDefault()
-                selectRangeTo(entry)
-                return
-              }
-              setMulti([])
-              setSelected({ path: entry.path, kind: entry.kind })
-              if (isDir) toggleDir(entry.path)
-              else props.onOpenFile?.(entry.path, { preview: true })
-            },
-            onDoubleClick: () => {
-              if (!isDir) props.onOpenFile?.(entry.path, { preview: false })
-            },
-            onDragStart: (event) => {
-              const dragPaths = multi.length > 0 && multi.includes(entry.path) ? multi.slice() : [entry.path]
-              internalDragRef.current = dragPaths
-              try {
-                if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
-                  event.dataTransfer.effectAllowed = 'copyMove'
-                  event.dataTransfer.setData(IDE_EXPLORER_MOVE_TYPE, JSON.stringify({ paths: dragPaths }))
-                }
-              } catch {
-                /* ignore */
-              }
-            },
-            onDragEnd: () => {
-              internalDragRef.current = null
-              setDragTarget(null)
-            },
-            onContextMenu: (event) => openContextMenu(event, entry),
-          },
-          h(
-            'span',
-            { className: 'ide-tree-chevron' },
-            isDir ? h(G.Icon, { name: isExpanded ? 'chevron-down' : 'chevron-right', size: 12 }) : null,
-          ),
-          /* dsh-drag-ref 用非空的 .edrv-tree-chev 文本判断「这是文件夹」 */
-          isDir ? h('span', { className: 'edrv-tree-chev', style: { display: 'none' } }, '▸') : null,
-          h('span', { className: 'ide-tree-icon' }, h(G.Icon, { name: isDir ? (isExpanded ? 'folder-open' : 'folder') : 'file', size: 14 })),
-          h('span', { className: 'ide-tree-name' }, entry.name),
-          isDir && changedDirs.has(entry.path) ? h('span', { className: 'ide-tree-problem', 'data-level': 'dir', title: t('explorer.changedDir') }) : null,
-          !isDir && problems[entry.path] !== undefined
-            ? h('span', {
-                className: 'ide-tree-problem',
-                'data-level': problems[entry.path].errors > 0 ? undefined : 'warning',
-                title: `${problems[entry.path].errors} error(s), ${problems[entry.path].warnings} warning(s)`,
-              })
-            : null,
-          status ? h('span', { className: 'ide-tree-badge', title: status }, status) : null,
-        ),
-      )
-      if (isDir && isExpanded) rows.push(...renderRows(entry.path, depth + 1))
-    }
-    if (state.truncated === true) {
-      rows.push(h('div', { key: `${path}:truncated`, className: 'ide-hint', style: { padding: '4px 12px' } }, t('explorer.truncated').replace('{count}', String(state.total ?? state.entries.length))))
-    }
-    return rows
+  const renderEntryRow = (row) => {
+    const entry = row.entry
+    const depth = row.depth
+    const isDir = row.isDir
+    const isExpanded = row.isExpanded
+    const status = props.gitStatuses?.[entry.path]
+    return h(
+      'button',
+      {
+        key: entry.path,
+        type: 'button',
+        className: 'ide-tree-row',
+        'data-selected': multi.length > 0 ? (multi.includes(entry.path) ? '' : undefined) : selected !== null && selected.path === entry.path ? '' : undefined,
+        'data-kind': entry.kind,
+        'data-git-status': status !== undefined ? status : undefined,
+        /* 给 dsh-drag-ref 用：把资源管理器行变成可拖拽的 @ 引用来源 */
+        'data-edrv-path': entry.path,
+        'data-drop': isDir && dragTarget === entry.path ? '' : undefined,
+        draggable: true,
+        style: { paddingLeft: 8 + depth * 14 },
+        title: entry.path,
+        onClick: (event) => {
+          containerRef.current?.focus?.()
+          rememberKind(entry)
+          if (event.metaKey || event.ctrlKey) {
+            event.preventDefault()
+            toggleMulti(entry)
+            return
+          }
+          if (event.shiftKey) {
+            event.preventDefault()
+            selectRangeTo(entry)
+            return
+          }
+          setMulti([])
+          setSelected({ path: entry.path, kind: entry.kind })
+          if (isDir) toggleDir(entry.path)
+          else props.onOpenFile?.(entry.path, { preview: true })
+        },
+        onDoubleClick: () => {
+          if (!isDir) props.onOpenFile?.(entry.path, { preview: false })
+        },
+        onDragStart: (event) => {
+          const dragPaths = multi.length > 0 && multi.includes(entry.path) ? multi.slice() : [entry.path]
+          internalDragRef.current = dragPaths
+          try {
+            if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
+              event.dataTransfer.effectAllowed = 'copyMove'
+              event.dataTransfer.setData(IDE_EXPLORER_MOVE_TYPE, JSON.stringify({ paths: dragPaths }))
+            }
+          } catch {
+            /* ignore */
+          }
+        },
+        onDragEnd: () => {
+          internalDragRef.current = null
+          setDragTarget(null)
+        },
+        onContextMenu: (event) => openContextMenu(event, entry),
+      },
+      h(
+        'span',
+        { className: 'ide-tree-chevron' },
+        isDir ? h(G.Icon, { name: isExpanded ? 'chevron-down' : 'chevron-right', size: 12 }) : null,
+      ),
+      /* dsh-drag-ref 用非空的 .edrv-tree-chev 文本判断「这是文件夹」 */
+      isDir ? h('span', { className: 'edrv-tree-chev', style: { display: 'none' } }, '▸') : null,
+      h('span', { className: 'ide-tree-icon' }, h(G.Icon, { name: isDir ? (isExpanded ? 'folder-open' : 'folder') : 'file', size: 14 })),
+      h('span', { className: 'ide-tree-name' }, entry.name),
+      isDir && changedDirs.has(entry.path) ? h('span', { className: 'ide-tree-problem', 'data-level': 'dir', title: t('explorer.changedDir') }) : null,
+      !isDir && problems[entry.path] !== undefined
+        ? h('span', {
+            className: 'ide-tree-problem',
+            'data-level': problems[entry.path].errors > 0 ? undefined : 'warning',
+            title: `${problems[entry.path].errors} error(s), ${problems[entry.path].warnings} warning(s)`,
+          })
+        : null,
+      status ? h('span', { className: 'ide-tree-badge', title: status }, status) : null,
+    )
   }
+
+  const renderRow = (row) => {
+    if (row.type === 'entry') return renderEntryRow(row)
+    if (row.type === 'loading') {
+      return h('div', { key: row.key, className: 'ide-hint', style: { padding: '4px 12px', display: 'flex', gap: 8, alignItems: 'center', height: 24, boxSizing: 'border-box' } }, h(G.Spinner), t('explorer.loading'))
+    }
+    if (row.type === 'error') return h('div', { key: row.key, className: 'ide-error-banner' }, row.text)
+    return h('div', { key: row.key, className: 'ide-hint', style: { padding: '4px 12px', height: 24, boxSizing: 'border-box' } }, row.text)
+  }
+
+  const measureViewport = useCallback(() => {
+    const body = bodyRef.current
+    if (body === null || body === undefined) return
+    const height = Number(body.clientHeight) || 0
+    if (height > 0) setViewportH((previous) => (Math.abs(previous - height) < 1 ? previous : height))
+    const next = Math.max(0, Number(body.scrollTop) || 0)
+    setScrollTop((previous) => (Math.abs(previous - next) < 1 ? previous : next))
+  }, [])
+
+  useEffect(() => {
+    const body = bodyRef.current
+    if (body !== null && body !== undefined) body.scrollTop = 0
+    setScrollTop(0)
+    measureViewport()
+  }, [measureViewport, root])
+
+  useEffect(() => {
+    measureViewport()
+  }, [measureViewport, dirs, expanded])
+
+  useEffect(() => {
+    const body = bodyRef.current
+    if (body === null || body === undefined) return undefined
+    const onResize = () => measureViewport()
+    window.addEventListener('resize', onResize)
+    let observer = null
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(onResize)
+      observer.observe(body)
+    }
+    return () => {
+      window.removeEventListener('resize', onResize)
+      if (observer !== null) observer.disconnect()
+    }
+  }, [measureViewport, root])
+
+  const virtual = G.explorerVirtualRange(flatRows.length, scrollTop, viewportH, 24, 6)
+  const visibleRows = flatRows.slice(virtual.start, virtual.end)
+  const topPad = virtual.start * 24
+  const bottomPad = Math.max(0, (flatRows.length - virtual.end) * 24)
 
   return h(
     'div',
@@ -614,10 +702,12 @@ G.Explorer = function Explorer(props) {
     h(
       'div',
       {
+        ref: bodyRef,
         className: 'ide-panel-body ide-scroll',
         'data-drop-root': dragTarget === '' ? '' : undefined,
         /* 58b-drag-ref 用这个属性判断「拖动发生在资源管理器内」，别当放错位置报错 */
         'data-ide-explorer': '',
+        onScroll: measureViewport,
         onContextMenu: (event) => {
           try {
             if (event.target !== null && event.target !== undefined && typeof event.target.closest === 'function' && event.target.closest('.ide-tree-row') !== null) return
@@ -635,7 +725,15 @@ G.Explorer = function Explorer(props) {
       menuError !== ''
         ? h('div', { className: 'ide-error-banner' }, h(G.Icon, { name: 'warn', size: 13 }), h('span', { style: { flex: '1 1 auto' } }, menuError), h(G.IconButton, { title: t('common.close'), onClick: () => setMenuError('') }, h(G.Icon, { name: 'close', size: 11 })))
         : null,
-      root ? h('div', { className: 'ide-tree' }, renderRows('', 0)) : h(G.Empty, { icon: 'folder', title: t('explorer.openProjectFirst') }),
+      root
+        ? h(
+            'div',
+            { className: 'ide-tree' },
+            topPad > 0 ? h('div', { key: '__top', style: { height: topPad, flex: '0 0 auto' }, 'aria-hidden': 'true' }) : null,
+            visibleRows.map(renderRow),
+            bottomPad > 0 ? h('div', { key: '__bottom', style: { height: bottomPad, flex: '0 0 auto' }, 'aria-hidden': 'true' }) : null,
+          )
+        : h(G.Empty, { icon: 'folder', title: t('explorer.openProjectFirst') }),
     ),
     menu === null
       ? null
@@ -1868,6 +1966,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
 G.GitPanel = function GitPanel(props) {
   const t = G.useT()
   const workspaceRoot = props.root
+  const active = props.active !== false
   const [repos, setRepos] = useState(null)
   const [activePath, setActivePath] = useState(null)
   const [summaries, setSummaries] = useState({})
@@ -1907,7 +2006,7 @@ G.GitPanel = function GitPanel(props) {
   }, [workspaceRoot, props.refreshToken, reloadToken])
 
   useEffect(() => {
-    if (!workspaceRoot || repos === null || repos.length === 0) return undefined
+    if (!active || !workspaceRoot || repos === null || repos.length === 0) return undefined
     let cancelled = false
     void Promise.all(repos.map(async (repo) => {
       try {
@@ -1923,14 +2022,14 @@ G.GitPanel = function GitPanel(props) {
       setSummaries((current) => ({ ...current, ...Object.fromEntries(entries.filter((entry) => entry !== null)) }))
     })
     return () => { cancelled = true }
-  }, [workspaceRoot, repos, props.refreshToken, summaryTick])
+  }, [workspaceRoot, repos, props.refreshToken, summaryTick, active])
 
   /* 子目录仓库的变化不会被工作区根目录的轮询发现，面板打开时每 5s 刷新一次各仓库摘要 */
   useEffect(() => {
-    if (!workspaceRoot) return undefined
+    if (!workspaceRoot || !active) return undefined
     const timer = window.setInterval(() => setSummaryTick((tick) => tick + 1), 5000)
     return () => window.clearInterval(timer)
-  }, [workspaceRoot])
+  }, [workspaceRoot, active])
 
   const handleStatus = (value) => {
     const repoPath = typeof value?.repo === 'string' ? value.repo : null
