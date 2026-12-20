@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+/**
+ * AI 回合快照自测：真实临时工作区验证基线/结束快照、改动清单、单文件/整轮恢复、
+ * 不覆盖用户原有未暂存改动、回合结束后被用户改过的文件整批拒绝，以及非 Git 目录。
+ * 用法：node scripts/selftest-turns.mjs
+ */
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { ProjectRegistry } from '../host/context.js'
+import * as turns from '../host/turns.js'
+
+let passed = 0
+let failed = 0
+function check(name, condition, detail) {
+  if (condition) {
+    passed += 1
+    console.log(`  ok   ${name}`)
+  } else {
+    failed += 1
+    console.error(`  FAIL ${name}${detail === undefined ? '' : ` — ${detail}`}`)
+  }
+}
+
+function makeRouter() {
+  return { methods: new Map(), method(name, fn) { this.methods.set(name, fn) } }
+}
+
+async function call(router, name, body = {}) {
+  const fn = router.methods.get(name)
+  if (fn === undefined) throw new Error(`method not registered: ${name}`)
+  return await fn(body, {})
+}
+
+const temp = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-turns-')))
+const fakeHome = join(temp, 'home')
+const repo = join(temp, 'workspace with space')
+mkdirSync(fakeHome)
+mkdirSync(repo)
+const oldHome = process.env.HOME
+const oldUserProfile = process.env.USERPROFILE
+process.env.HOME = fakeHome
+process.env.USERPROFILE = fakeHome
+
+try {
+  writeFileSync(join(repo, 'keep.txt'), 'base\nuser edit\n')
+  writeFileSync(join(repo, 'user-only.txt'), 'my unstaged\n')
+  writeFileSync(join(repo, 'delete-me.txt'), 'gone soon\n')
+  writeFileSync(join(repo, 'binary.bin'), Buffer.from([0, 1, 2, 255]))
+  writeFileSync(join(repo, 'unchanged.txt'), 'same\n')
+
+  const projects = new ProjectRegistry()
+  await projects.open(repo)
+  const router = makeRouter()
+  turns.register(router, { projects })
+
+  const initial = await call(router, 'ai.turnState', { root: repo })
+  check('initial state has no active or last turn', initial.active === null && initial.last === null, JSON.stringify(initial))
+
+  const begun = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-a' })
+  check('turn begin returns active snapshot', begun.active === true && typeof begun.turn.turnId === 'string' && begun.turn.status === 'active')
+  const secondBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-a' })
+  check('repeated begin for same session keeps the same baseline', secondBegin.turn.turnId === begun.turn.turnId)
+
+  writeFileSync(join(repo, 'keep.txt'), 'base\nuser edit\nai edit\n')
+  writeFileSync(join(repo, 'ai-new.txt'), 'created by ai\n')
+  rmSync(join(repo, 'delete-me.txt'))
+  writeFileSync(join(repo, 'binary.bin'), Buffer.from([9, 8, 7, 0, 255]))
+
+  const ended = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-a' })
+  const files = ended.turn?.files ?? []
+  const byPath = Object.fromEntries(files.map((item) => [item.path, item]))
+  check('turn end returns changed files from AI edits', ended.active === false && byPath['keep.txt']?.status === 'M' && byPath['ai-new.txt']?.status === 'A' && byPath['delete-me.txt']?.status === 'D' && byPath['binary.bin']?.status === 'M', JSON.stringify(files))
+  check('unchanged and unrelated user files are not listed', byPath['unchanged.txt'] === undefined && byPath['user-only.txt'] === undefined)
+  const afterEnd = await call(router, 'ai.turnState', { root: repo })
+  check('state exposes last finished turn', afterEnd.active === null && afterEnd.last.turnId === ended.turn.turnId && afterEnd.last.files.length === files.length)
+
+  writeFileSync(join(repo, 'keep.txt'), 'user changed after ai turn\n')
+  let conflict = null
+  try {
+    await call(router, 'ai.turnRestore', { root: repo, turnId: ended.turn.turnId })
+  } catch (error) {
+    conflict = error
+  }
+  check('whole-turn restore refuses when a file changed after the turn', conflict?.code === 'turn-conflict' && existsSync(join(repo, 'ai-new.txt')) && !existsSync(join(repo, 'delete-me.txt')))
+
+  writeFileSync(join(repo, 'keep.txt'), 'base\nuser edit\nai edit\n')
+  const single = await call(router, 'ai.turnRestore', { root: repo, turnId: ended.turn.turnId, path: 'ai-new.txt' })
+  check('single-file restore removes an AI-created file only', single.ok === true && single.restored.length === 1 && !existsSync(join(repo, 'ai-new.txt')) && readFileSync(join(repo, 'keep.txt'), 'utf8').includes('ai edit'))
+  const halfway = await call(router, 'ai.turnState', { root: repo })
+  check('state marks restored file and partial status', halfway.last.status === 'done' && halfway.last.files.find((item) => item.path === 'ai-new.txt')?.restored === true)
+
+  const rest = await call(router, 'ai.turnRestore', { root: repo, turnId: ended.turn.turnId })
+  check('remaining turn restore finishes all pending files', rest.ok === true && rest.status === 'restored')
+  check('restore returns modified file to pre-turn content including user edit', readFileSync(join(repo, 'keep.txt'), 'utf8') === 'base\nuser edit\n')
+  check('restore recreates AI-deleted file', readFileSync(join(repo, 'delete-me.txt'), 'utf8') === 'gone soon\n')
+  check('restore returns binary bytes exactly', Buffer.compare(readFileSync(join(repo, 'binary.bin')), Buffer.from([0, 1, 2, 255])) === 0)
+  check('restore leaves unrelated user file untouched', readFileSync(join(repo, 'user-only.txt'), 'utf8') === 'my unstaged\n')
+  const done = await call(router, 'ai.turnState', { root: repo })
+  check('state reports fully restored turn', done.last.status === 'restored' && done.last.files.every((item) => item.restored === true))
+
+  const noGit = join(temp, 'plain folder')
+  mkdirSync(noGit)
+  writeFileSync(join(noGit, 'a.txt'), 'plain\n')
+  await projects.open(noGit)
+  const plainBegin = await call(router, 'ai.turnBegin', { root: noGit, sessionId: 'session-b' })
+  writeFileSync(join(noGit, 'a.txt'), 'changed by ai\n')
+  writeFileSync(join(noGit, 'b.txt'), 'new file\n')
+  const plainEnd = await call(router, 'ai.turnEnd', { root: noGit, sessionId: 'session-b' })
+  const plainRestore = await call(router, 'ai.turnRestore', { root: noGit, turnId: plainEnd.turn.turnId })
+  check('non-git workspace snapshots list and restore files', plainBegin.active === true && plainEnd.turn.files.length === 2 && plainRestore.ok === true && readFileSync(join(noGit, 'a.txt'), 'utf8') === 'plain\n' && !existsSync(join(noGit, 'b.txt')))
+
+  const gitRoot = join(temp, 'git workspace')
+  mkdirSync(gitRoot)
+  execFileSync('git', ['init', '-q'], { cwd: gitRoot })
+  execFileSync('git', ['config', 'user.email', 'selftest@example.com'], { cwd: gitRoot })
+  execFileSync('git', ['config', 'user.name', 'ide selftest'], { cwd: gitRoot })
+  writeFileSync(join(gitRoot, '.gitignore'), 'ignored.txt\n')
+  writeFileSync(join(gitRoot, 'tracked.txt'), 'tracked before\n')
+  execFileSync('git', ['add', '.gitignore', 'tracked.txt'], { cwd: gitRoot })
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: gitRoot })
+  writeFileSync(join(gitRoot, 'ignored.txt'), 'ignored before\n')
+  await projects.open(gitRoot)
+  const gitBegin = await call(router, 'ai.turnBegin', { root: gitRoot, sessionId: 'session-git' })
+  writeFileSync(join(gitRoot, 'tracked.txt'), 'tracked after\n')
+  writeFileSync(join(gitRoot, 'new-untracked.txt'), 'new\n')
+  writeFileSync(join(gitRoot, 'ignored.txt'), 'ignored after\n')
+  const gitEnd = await call(router, 'ai.turnEnd', { root: gitRoot, sessionId: 'session-git' })
+  const gitPaths = (gitEnd.turn?.files ?? []).map((item) => item.path)
+  check('git workspace uses git file list: includes tracked and untracked, excludes ignored and .git', gitBegin.active === true && gitPaths.includes('tracked.txt') && gitPaths.includes('new-untracked.txt') && !gitPaths.includes('ignored.txt') && gitPaths.every((path) => !path.startsWith('.git/')), JSON.stringify(gitPaths))
+  const gitRestore = await call(router, 'ai.turnRestore', { root: gitRoot, turnId: gitEnd.turn.turnId })
+  check('git workspace restore restores tracked, removes AI-created untracked, leaves ignored file alone', gitRestore.ok === true && readFileSync(join(gitRoot, 'tracked.txt'), 'utf8') === 'tracked before\n' && !existsSync(join(gitRoot, 'new-untracked.txt')) && readFileSync(join(gitRoot, 'ignored.txt'), 'utf8') === 'ignored after\n')
+
+  const switchedBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-c' })
+  writeFileSync(join(repo, 'keep.txt'), 'changed by c\n')
+  const otherBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-d' })
+  const staleEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-c' })
+  const afterSwitch = await call(router, 'ai.turnState', { root: repo })
+  check('begin from another session finalizes the previous active turn', switchedBegin.turn.turnId !== otherBegin.turn.turnId && afterSwitch.active?.sessionId === 'session-d')
+  check('stale end signal from the old session does not close the new turn', staleEnd.turn === null && afterSwitch.active?.turnId === otherBegin.turn.turnId)
+  await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-d' })
+} finally {
+  if (oldHome === undefined) delete process.env.HOME
+  else process.env.HOME = oldHome
+  if (oldUserProfile === undefined) delete process.env.USERPROFILE
+  else process.env.USERPROFILE = oldUserProfile
+  rmSync(temp, { recursive: true, force: true })
+}
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed === 0 ? 0 : 1)

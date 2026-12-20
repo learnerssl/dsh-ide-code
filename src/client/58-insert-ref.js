@@ -125,6 +125,20 @@ G.insertIntoComposer = function insertIntoComposer(text) {
 }
 
 /**
+ * Git 提交区的 AI 提示词：只带仓库与已暂存文件范围，不把未暂存改动混进来。
+ * 不自动发送、不自动暂存/提交/改文件。
+ */
+G.aiCommitPrompt = function aiCommitPrompt(kind, repoPath, files) {
+  const list = (Array.isArray(files) ? files : []).map((item) => String(item ?? '')).filter((item) => item !== '')
+  if (list.length === 0) return ''
+  const scope = `仓库：${String(repoPath ?? '')}\n已暂存文件（共 ${list.length} 个，仅这些文件）：\n${list.map((path) => `- ${path}`).join('\n')}`
+  if (kind === 'commit-message') {
+    return `请根据当前已暂存改动生成一条简洁的中文提交信息，只回复提交信息本身，不要执行提交、暂存或修改任何文件。\n${scope}\n只读取这些文件的已暂存 diff；未暂存改动不在范围内。`
+  }
+  return `请审查当前已暂存的改动。只审查下面这些文件的已暂存内容，不要审查或修改未暂存改动，也不要自动提交、暂存或修改任何文件。\n${scope}\n请先读取这些文件的已暂存 diff，按严重级别指出缺陷并给出最小修复建议。`
+}
+
+/**
  * 安装「粘贴文件 → @引用」监听。
  * @param {object} ctx client 根 context
  * @returns {() => void} 卸载器

@@ -830,6 +830,7 @@ G.IdeApp = function IdeApp(props) {
   /* 会话运行状态（与经典侧边栏同源：uiSession.sessionStatus，含 running/pendingInteraction/completionUnread） */
   const [sessionStatuses, setSessionStatuses] = useState(() => new Map())
   const [sessionStatusReady, setSessionStatusReady] = useState(false)
+  const aiTurnWatchRef = useRef({ key: '', root: '', sessionId: '', running: false, chain: Promise.resolve() })
   useEffect(() => {
     const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiSession')
     const source = ui?.sessionStatus
@@ -850,6 +851,31 @@ G.IdeApp = function IdeApp(props) {
       if (typeof dispose === 'function') dispose()
     }
   }, [])
+  /* 跟随右侧官方会话的运行状态记录 AI 回合：running 上升沿拍基线，下降沿收尾并生成本轮文件清单。 */
+  useEffect(() => {
+    const root = typeof project?.root === 'string' ? project.root : ''
+    const sessionId = typeof currentSessionId === 'string' ? currentSessionId : ''
+    const status = sessionId !== '' && sessionStatuses instanceof Map ? sessionStatuses.get(sessionId) : undefined
+    const running = status?.running === true
+    const watch = aiTurnWatchRef.current
+    const key = `${root}\u0000${sessionId}\u0000${running ? '1' : '0'}`
+    if (watch.key === key) return
+    const previous = watch
+    const tasks = []
+    if (previous.running === true && previous.root !== '' && previous.sessionId !== '' && (previous.root !== root || previous.sessionId !== sessionId)) {
+      tasks.push(() => G.api('ai.turnEnd', { root: previous.root, sessionId: previous.sessionId }).catch(() => undefined))
+    }
+    if (running) {
+      if (root !== '') tasks.push(() => G.api('ai.turnBegin', { root, sessionId }).catch(() => undefined))
+    } else if (previous.running === true && previous.root === root && previous.sessionId === sessionId && root !== '') {
+      tasks.push(() => G.api('ai.turnEnd', { root, sessionId }).catch(() => undefined))
+    }
+    const next = { ...previous, key, root, sessionId, running }
+    next.chain = previous.chain.then(async () => {
+      for (const task of tasks) await task()
+    })
+    aiTurnWatchRef.current = next
+  }, [sessionStatuses, currentSessionId, project?.root])
   const [sessionGroupOpen, setSessionGroupOpen] = useState({})
   const [workspaceBusy, setWorkspaceBusy] = useState(false)
   const [branchInput, setBranchInput] = useState('')
@@ -3578,6 +3604,29 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [project, refreshWorktrees, t])
 
+  /* 隔离工作区合回主工作区：只走 Host 的受控 merge，不自动解决冲突、不推送、不删 worktree。 */
+  const mergeWorktree = useCallback(async (entry) => {
+    if (project === null || project.isGit !== true) return
+    const label = entry.branch !== '' ? entry.branch : G.basename(entry.path)
+    if (typeof window.confirm === 'function' && !window.confirm(t('worktree.mergeConfirm', { branch: label }))) return
+    setWorktreeBusy(true)
+    try {
+      const result = await G.api('git.worktreeMerge', { root: project.root, path: entry.path })
+      if (result?.merged === true) {
+        setGitRefreshToken((token) => token + 1)
+        G.refToast(t('worktree.merged', { branch: label }), 'ok')
+      } else {
+        G.refToast(t('worktree.mergeUpToDate', { branch: label }), 'ok')
+      }
+      await refreshWorktrees()
+    } catch (error) {
+      setBanner(G.errorText(error))
+      setGitRefreshToken((token) => token + 1)
+    } finally {
+      setWorktreeBusy(false)
+    }
+  }, [project, refreshWorktrees, setGitRefreshToken, t])
+
   /* 点击左侧工作区名 → 切换已有工作区（与经典模式同一份 workspace 列表） */
   const switchWorkspace = useCallback(async (workspace) => {
     if (workspace === null || workspace === undefined) return
@@ -5191,6 +5240,11 @@ G.IdeApp = function IdeApp(props) {
                             G.basename(entry.path),
                           ),
                           project.root === entry.path ? h('span', { className: 'ide-branch-tag' }, t('worktree.current')) : null,
+                          h(
+                            G.IconButton,
+                            { title: t('worktree.merge'), disabled: worktreeBusy || project.root === entry.path, onClick: () => void mergeWorktree(entry) },
+                            h(G.Icon, { name: 'arrow-down', size: 12 }),
+                          ),
                           h(
                             G.IconButton,
                             { title: t('worktree.remove'), disabled: worktreeBusy || project.root === entry.path, onClick: () => void removeWorktree(entry) },

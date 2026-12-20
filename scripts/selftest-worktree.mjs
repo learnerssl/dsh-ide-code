@@ -114,6 +114,74 @@ try {
   check('clean worktree removal succeeds', removed.ok === true && !existsSync(createdPath))
   check('removal keeps branch for merge or recovery', execFileSync('git', ['branch', '--list', created.branch], { cwd: repo, encoding: 'utf8' }).trim() === created.branch)
   check('main checkout unaffected after removal', readFileSync(join(repo, 'README.md'), 'utf8') === 'hello\n' && execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' }).trim() === '')
+
+  /* ── 隔离工作区合回主工作区 ── */
+  const mergeTree = await call(router, 'git.worktreeCreate', { root: repo })
+  const mergePath = resolve(mergeTree.path)
+  writeFileSync(join(mergePath, 'merged.txt'), 'from worktree\n')
+  let sourceDirty = null
+  try {
+    await call(router, 'git.worktreeMerge', { root: repo, path: mergePath })
+  } catch (error) {
+    sourceDirty = error
+  }
+  check('merge refuses dirty isolated worktree', sourceDirty?.code === 'worktree-dirty' && !existsSync(join(repo, 'merged.txt')))
+  execFileSync('git', ['add', 'merged.txt'], { cwd: mergePath })
+  execFileSync('git', ['commit', '-q', '-m', 'worktree change'], { cwd: mergePath })
+
+  writeFileSync(join(repo, 'main-local.txt'), 'main dirty\n')
+  let mainDirty = null
+  try {
+    await call(router, 'git.worktreeMerge', { root: repo, path: mergePath })
+  } catch (error) {
+    mainDirty = error
+  }
+  check('merge refuses dirty main workspace', mainDirty?.code === 'worktree-dirty' && !existsSync(join(repo, 'merged.txt')))
+  rmSync(join(repo, 'main-local.txt'))
+
+  await projects.open(second.path)
+  let nonMain = null
+  try {
+    await call(router, 'git.worktreeMerge', { root: second.path, path: mergePath })
+  } catch (error) {
+    nonMain = error
+  }
+  check('merge only runs from the main workspace', nonMain?.code === 'bad-request' && !existsSync(join(repo, 'merged.txt')), `${nonMain?.code}: ${nonMain?.message}`)
+
+  const fastForward = await call(router, 'git.worktreeMerge', { root: repo, path: mergePath })
+  check('clean isolated worktree merges into main (fast-forward)', fastForward.ok === true && fastForward.merged === true && fastForward.strategy === 'fast-forward' && readFileSync(join(repo, 'merged.txt'), 'utf8') === 'from worktree\n')
+  check('merge keeps worktree and branch, does not push', existsSync(mergePath) && execFileSync('git', ['show-ref', '--verify', '--hash', `refs/heads/${mergeTree.branch}`], { cwd: repo, encoding: 'utf8' }).trim() !== '')
+
+  const upToDate = await call(router, 'git.worktreeMerge', { root: repo, path: mergePath })
+  check('merge reports already up-to-date without another commit', upToDate.ok === true && upToDate.merged === false && upToDate.reason === 'already-up-to-date')
+
+  writeFileSync(join(mergePath, 'diverged.txt'), 'from branch\n')
+  execFileSync('git', ['add', 'diverged.txt'], { cwd: mergePath })
+  execFileSync('git', ['commit', '-q', '-m', 'diverged branch change'], { cwd: mergePath })
+  writeFileSync(join(repo, 'main-only.txt'), 'from main\n')
+  execFileSync('git', ['add', 'main-only.txt'], { cwd: repo })
+  execFileSync('git', ['commit', '-q', '-m', 'main advance'], { cwd: repo })
+  const merged = await call(router, 'git.worktreeMerge', { root: repo, path: mergePath })
+  const parents = execFileSync('git', ['rev-list', '--parents', '-n', '1', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim().split(/\s+/u)
+  check('diverged clean branch creates a merge commit', merged.ok === true && merged.merged === true && merged.strategy === 'merge' && readFileSync(join(repo, 'diverged.txt'), 'utf8') === 'from branch\n' && readFileSync(join(repo, 'main-only.txt'), 'utf8') === 'from main\n' && parents.length === 3, JSON.stringify({ merged, parents }))
+
+  writeFileSync(join(mergePath, 'conflict.txt'), 'worktree side\n')
+  execFileSync('git', ['add', 'conflict.txt'], { cwd: mergePath })
+  execFileSync('git', ['commit', '-q', '-m', 'worktree conflict side'], { cwd: mergePath })
+  writeFileSync(join(repo, 'conflict.txt'), 'main side\n')
+  execFileSync('git', ['add', 'conflict.txt'], { cwd: repo })
+  execFileSync('git', ['commit', '-q', '-m', 'main conflict side'], { cwd: repo })
+  let conflict = null
+  try {
+    await call(router, 'git.worktreeMerge', { root: repo, path: mergePath })
+  } catch (error) {
+    conflict = error
+  }
+  const conflictText = readFileSync(join(repo, 'conflict.txt'), 'utf8')
+  const gitDir = resolve(repo, execFileSync('git', ['rev-parse', '--git-dir'], { cwd: repo, encoding: 'utf8' }).trim())
+  check('merge conflict stops and leaves markers for manual resolution', conflict?.code === 'worktree-conflict' && conflict.message.includes('conflict.txt') && conflictText.includes('<<<<<<<') && existsSync(join(gitDir, 'MERGE_HEAD')))
+  check('conflict does not remove isolated worktree or branch', existsSync(mergePath) && execFileSync('git', ['show-ref', '--verify', '--hash', `refs/heads/${mergeTree.branch}`], { cwd: repo, encoding: 'utf8' }).trim() !== '')
+  execFileSync('git', ['merge', '--abort'], { cwd: repo })
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

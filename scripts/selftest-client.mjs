@@ -1185,5 +1185,27 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('工作区弹窗接线隔离工作区创建与清理', appSource.includes('git.worktreeCreate') && appSource.includes('git.worktrees') && appSource.includes('git.worktreeRemove'))
 }
 
+/* AI 回合改动、提交区 AI 提示词与隔离工作区合回的客户端接线 */
+{
+  const G3 = windowStub.__IDE_CODE__?.G
+  check('aiCommitPrompt 暴露', typeof G3?.aiCommitPrompt === 'function')
+  if (typeof G3?.aiCommitPrompt === 'function') {
+    const review = G3.aiCommitPrompt('review', 'C:\\work\\repo with space', ['src/a.ts', 'src/b c.ts'])
+    check('aiCommitPrompt 审查只带精确暂存文件范围', review.includes('C:\\work\\repo with space') && review.includes('- src/a.ts') && review.includes('- src/b c.ts') && review.includes('共 2 个，仅这些文件') && review.includes('已暂存') && review.includes('不要审查或修改未暂存改动') && review.includes('不要自动提交、暂存或修改任何文件'), review)
+    const commit = G3.aiCommitPrompt('commit-message', '/repo', ['src/a.ts'])
+    check('aiCommitPrompt 提交信息只要求回复建议', commit.includes('提交信息') && commit.includes('- src/a.ts') && commit.includes('未暂存改动不在范围内') && commit.includes('不要执行提交、暂存或修改'))
+    check('aiCommitPrompt 空暂存清单返回空串', G3.aiCommitPrompt('review', '/repo', []) === '')
+  }
+  const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
+  const newKeys = ['worktree.merge', 'worktree.mergeConfirm', 'worktree.merged', 'worktree.mergeUpToDate', 'git.aiReview', 'git.aiCommitMessage', 'git.aiNeedsStaged', 'git.aiInsertFailed', 'git.aiStagedOnlyHint', 'ai.changesRunning', 'ai.changesTitle', 'ai.restoreFile', 'ai.restoreFileConfirm', 'ai.restoreAll', 'ai.restoreAllConfirm', 'ai.restored', 'ai.restoredAll']
+  check('新增文案中英成对', newKeys.every((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length === 2), newKeys.filter((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length !== 2).join(','))
+  const panelSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  check('Git 面板接线 AI 回合列表与撤销', panelSource.includes("G.api('ai.turnState'") && panelSource.includes("G.api('ai.turnRestore'") && panelSource.includes('aiLast.files') && panelSource.includes('ai.restoreAll') && panelSource.includes('ai.restoreFile'))
+  check('Git 提交区只把已暂存文件交给 AI', panelSource.includes("G.api('git.status'") && panelSource.includes('staged.map((item) => item.path)') && panelSource.includes('askAiAboutStaged') && panelSource.includes('G.insertIntoComposer(prompt)'))
+  check('客户端跟随会话运行状态拍 AI 回合快照', appSource.includes("G.api('ai.turnBegin'") && appSource.includes("G.api('ai.turnEnd'") && appSource.includes('aiTurnWatchRef') && appSource.includes('status?.running === true'))
+  check('工作区弹窗接线隔离工作区合回', appSource.includes("G.api('git.worktreeMerge'") && appSource.includes('mergeWorktree') && appSource.includes('worktree.mergeConfirm'))
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

@@ -950,6 +950,49 @@ export function register(router, env) {
     return { ok: true, path: target }
   })
 
+  /**
+   * 把受管 worktree 分支合回当前主工作区：要求当前在主工作区且两边都干净；
+   * 能快进则快进，否则普通合并；冲突停下保留现场给 Git 面板处理，不自动提交、不推送、不删 worktree。
+   */
+  router.method('git.worktreeMerge', async (body) => {
+    const { root, isGit } = await repoContext(env, body)
+    if (!isGit) throw badRequest('当前工作区不是 Git 仓库')
+    const raw = typeof body.path === 'string' ? body.path.trim() : ''
+    if (raw === '') throw badRequest('缺少要合回的 worktree 路径')
+    const target = resolve(raw)
+    if (!isManagedWorktreePath(target)) throw badRequest('只能合回由 IDE 创建的隔离工作区')
+    if (samePath(target, root)) throw badRequest('不能把工作区合回自己')
+    const records = parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
+    const main = records.find((record) => record.main === true)
+    if (main === undefined || !samePath(main.path, root)) throw badRequest('请先切回主工作区，再合回隔离工作区')
+    const record = records.find((item) => samePath(item.path, target))
+    if (record === undefined) throw new ApiError('worktree-not-found', '隔离工作区不存在', 404)
+    if (!record.managed || record.main || record.bare) throw badRequest('只能合回由 IDE 创建的隔离工作区')
+    if (record.detached || record.branch === '') throw new ApiError('worktree-detached', '隔离工作区处于 detached HEAD，无法确定要合回的分支', 400)
+    const sourceDirty = await git(target, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    if (sourceDirty !== '') throw new ApiError('worktree-dirty', '隔离工作区还有未提交改动，请先提交后再合回', 409)
+    const mainDirty = await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    if (mainDirty !== '') throw new ApiError('worktree-dirty', '主工作区还有未提交改动，请先提交后再合回', 409)
+    const ref = `refs/heads/${record.branch}`
+    const counts = (await git(root, ['rev-list', '--left-right', '--count', `HEAD...${ref}`])).trim().split(/\s+/u)
+    const mainOnly = Number(counts[0]) || 0
+    const branchOnly = Number(counts[1]) || 0
+    if (branchOnly === 0) return { ok: true, merged: false, reason: 'already-up-to-date', branch: record.branch }
+    try {
+      await git(root, ['merge', '--no-edit', '--', ref], 120_000)
+    } catch (error) {
+      const unmerged = await git(root, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '')
+      const files = unmerged.split('\u0000').filter((item) => item !== '')
+      if (files.length > 0) {
+        throw new ApiError('worktree-conflict', `合并发生冲突，已停止；请在源代码管理面板解决：${files.join('、')}`, 409)
+      }
+      const mergeHead = await git(root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')
+      if (mergeHead.trim() !== '') await git(root, ['merge', '--abort'], 120_000).catch(() => {})
+      throw error
+    }
+    return { ok: true, merged: true, branch: record.branch, strategy: mainOnly === 0 ? 'fast-forward' : 'merge' }
+  })
+
   router.method('git.isRepo', async (body) => {
     const project = env.projects.ensure(body.root)
     const text = await git(project.root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')

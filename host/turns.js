@@ -1,0 +1,491 @@
+/**
+ * AI 回合快照：按官方会话的运行状态给工作区拍基线/结束快照，支持列出本轮文件并撤销。
+ * 快照是插件自己的，内容按 SHA-256 存在 ~/.dsh/ide-code/turns/blobs，不写进项目，不依赖 Git 或平台命令。
+ * 恢复前逐文件核对当前内容仍等于回合结束快照，回合结束后用户又改过的文件绝不覆盖。
+ */
+import { execFile } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+import { ApiError, badRequest } from './context.js'
+
+const run = promisify(execFile)
+const MAX_BUFFER = 32 * 1024 * 1024
+const SKIP_DIRS = new Set([
+  '.git', 'node_modules', 'dist', 'build', 'out', 'target', '.next', '.turbo', '.cache', 'coverage',
+  '.venv', 'venv', '__pycache__', 'Pods', 'DerivedData', '.gradle', '.mvn', 'vendor', '.idea', '.vscode',
+])
+const locks = new Map()
+
+function turnsRoot() {
+  return resolve(join(homedir(), '.dsh', 'ide-code', 'turns'))
+}
+
+function blobsDir() {
+  return join(turnsRoot(), 'blobs')
+}
+
+function rootKey(root) {
+  const normalized = process.platform === 'win32' ? resolve(root).toLowerCase() : resolve(root)
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 24)
+}
+
+function rootDir(root) {
+  return join(turnsRoot(), 'roots', rootKey(root))
+}
+
+function within(root, target) {
+  const rel = relative(root, target)
+  return rel === '' || rel === '.' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+function safeJoin(root, rel) {
+  if (typeof rel !== 'string' || rel === '' || rel.includes('\0') || rel.includes('\\')) throw badRequest('path is invalid')
+  if (rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) throw badRequest('path is invalid')
+  if (rel.split('/').some((part) => part === '' || part === '.' || part === '..')) throw badRequest('path is invalid')
+  const absolute = resolve(root, ...rel.split('/'))
+  if (!within(root, absolute)) throw badRequest('path is outside workspace')
+  return absolute
+}
+
+function sha256(buffer) {
+  return createHash('sha256').update(buffer).digest('hex')
+}
+
+function withLock(root, fn) {
+  const key = rootKey(root)
+  const previous = locks.get(key) ?? Promise.resolve()
+  const result = previous.catch(() => undefined).then(fn)
+  const tail = result.catch(() => undefined)
+  locks.set(key, tail)
+  void tail.finally(() => { if (locks.get(key) === tail) locks.delete(key) })
+  return result
+}
+
+async function gitOut(root, args) {
+  const { stdout } = await run('git', ['-C', root, ...args], {
+    maxBuffer: MAX_BUFFER,
+    timeout: 30_000,
+    encoding: 'utf8',
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' },
+  })
+  return stdout
+}
+
+async function listFiles(root) {
+  const inside = await gitOut(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')
+  if (inside.trim() === 'true') {
+    /* ls-files 在子目录运行输出相对当前目录的路径；-z 保留空格/中文且不做转义。 */
+    const out = await gitOut(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+    return out.split('\0').filter((item) => item !== '')
+  }
+  const files = []
+  const queue = ['']
+  while (queue.length > 0) {
+    const relDir = queue.shift()
+    let entries = []
+    try {
+      entries = await readdir(relDir === '' ? root : safeJoin(root, relDir), { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const rel = relDir === '' ? entry.name : `${relDir}/${entry.name}`
+      if (entry.isSymbolicLink()) continue
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) queue.push(rel)
+      } else if (entry.isFile()) {
+        files.push(rel)
+      }
+    }
+  }
+  return files
+}
+
+async function ensureBlob(hash, buffer) {
+  const dir = blobsDir()
+  const target = join(dir, hash)
+  try {
+    await stat(target)
+    return
+  } catch {
+    /* 首次写入 */
+  }
+  await mkdir(dir, { recursive: true })
+  const temp = join(dir, `.${hash}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`)
+  await writeFile(temp, buffer)
+  try {
+    await rename(temp, target)
+  } catch (error) {
+    await unlink(temp).catch(() => {})
+    try {
+      await stat(target)
+    } catch {
+      throw error
+    }
+  }
+}
+
+async function snapshotWorkspace(root) {
+  const paths = await listFiles(root)
+  const entries = {}
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < paths.length) {
+      const index = cursor
+      cursor += 1
+      const rel = paths[index]
+      let abs
+      try {
+        abs = safeJoin(root, rel)
+      } catch {
+        continue
+      }
+      const info = await lstat(abs).catch(() => null)
+      if (info === null || !info.isFile()) continue
+      const buffer = await readFile(abs)
+      const hash = sha256(buffer)
+      await ensureBlob(hash, buffer)
+      entries[rel] = { hash, size: buffer.length, mode: info.mode & 0o777 }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, Math.max(1, paths.length)) }, () => worker()))
+  return entries
+}
+
+async function writeJsonAtomic(file, value) {
+  await mkdir(dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  await writeFile(temp, JSON.stringify(value), 'utf8')
+  try {
+    await rename(temp, file)
+  } catch (error) {
+    await unlink(temp).catch(() => {})
+    throw error
+  }
+}
+
+async function readJson(file) {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function validTurnId(value) {
+  return typeof value === 'string' && /^[a-z0-9-]{8,80}$/i.test(value)
+}
+
+function manifestPath(root, turnId) {
+  if (!validTurnId(turnId)) throw badRequest('turnId is invalid')
+  return join(rootDir(root), `${turnId}.json`)
+}
+
+async function readManifest(root, turnId) {
+  return await readJson(manifestPath(root, turnId))
+}
+
+async function writeManifest(root, manifest) {
+  await writeJsonAtomic(manifestPath(root, manifest.turnId), manifest)
+}
+
+async function setActive(root, manifest) {
+  await writeJsonAtomic(join(rootDir(root), 'active.json'), {
+    turnId: manifest.turnId,
+    sessionId: manifest.sessionId,
+    startedAt: manifest.startedAt,
+    at: Date.now(),
+  })
+}
+
+async function clearActive(root) {
+  await rm(join(rootDir(root), 'active.json'), { force: true })
+}
+
+async function readActive(root) {
+  const active = await readJson(join(rootDir(root), 'active.json'))
+  if (active === null || !validTurnId(active.turnId)) return null
+  const manifest = await readManifest(root, active.turnId).catch(() => null)
+  return manifest !== null && manifest.status === 'active' ? manifest : null
+}
+
+async function writeLastSummary(root, manifest) {
+  await writeJsonAtomic(join(rootDir(root), 'last.json'), publicSummary(manifest, false))
+}
+
+async function listManifests(root) {
+  let names = []
+  try {
+    names = await readdir(rootDir(root))
+  } catch {
+    return []
+  }
+  const manifests = []
+  for (const name of names) {
+    if (!name.endsWith('.json') || name === 'active.json' || name === 'last.json') continue
+    const turnId = name.slice(0, -'.json'.length)
+    if (!validTurnId(turnId)) continue
+    const manifest = await readJson(manifestPath(root, turnId))
+    if (manifest !== null && typeof manifest === 'object' && Array.isArray(manifest.changed)) manifests.push(manifest)
+  }
+  return manifests
+}
+
+function publicSummary(manifest, active = false) {
+  const restored = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
+  return {
+    turnId: manifest.turnId,
+    sessionId: manifest.sessionId,
+    status: active ? 'active' : manifest.status,
+    startedAt: manifest.startedAt,
+    finishedAt: manifest.finishedAt ?? null,
+    restoredAt: manifest.restoredAt ?? null,
+    files: active
+      ? []
+      : (Array.isArray(manifest.changed) ? manifest.changed : []).map((item) => ({ ...item, restored: restored.has(item.path) })),
+  }
+}
+
+function diffSnapshots(baseline, final, restoredPaths) {
+  const restored = new Set(restoredPaths)
+  const keys = new Set([...Object.keys(baseline), ...Object.keys(final)])
+  const changed = []
+  for (const path of keys) {
+    const before = baseline[path]
+    const after = final[path]
+    if (before?.hash === after?.hash) continue
+    const status = before === undefined ? 'A' : after === undefined ? 'D' : 'M'
+    const entry = { path, status }
+    if (restored.has(path)) entry.restored = true
+    changed.push(entry)
+  }
+  changed.sort((a, b) => a.path.localeCompare(b.path))
+  return changed
+}
+
+async function finalizeLocked(root, manifest) {
+  const final = await snapshotWorkspace(root)
+  const restoredPaths = Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : []
+  const finished = {
+    ...manifest,
+    status: 'done',
+    finishedAt: Date.now(),
+    final,
+    changed: diffSnapshots(manifest.baseline ?? {}, final, restoredPaths),
+  }
+  await writeManifest(root, finished)
+  await clearActive(root)
+  await writeLastSummary(root, finished)
+  await prune(root)
+  return finished
+}
+
+async function prune(root) {
+  const manifests = await listManifests(root)
+  manifests.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+  for (const manifest of manifests.slice(10)) {
+    await rm(manifestPath(root, manifest.turnId), { force: true })
+  }
+}
+
+/** 只在回合结束后清理超过 24 小时且没被任何保留回合引用的内容块；刚写入的块留给在途快照。 */
+async function garbageCollectOldBlobs() {
+  const dir = blobsDir()
+  const roots = join(turnsRoot(), 'roots')
+  let rootNames = []
+  let names = []
+  try {
+    rootNames = await readdir(roots)
+    names = await readdir(dir)
+  } catch {
+    return
+  }
+  const referenced = new Set()
+  for (const rootName of rootNames) {
+    for (const manifest of await listManifestsByDir(join(roots, rootName))) {
+      for (const side of [manifest.baseline, manifest.final]) {
+        if (side === null || typeof side !== 'object') continue
+        for (const entry of Object.values(side)) if (typeof entry?.hash === 'string') referenced.add(entry.hash)
+      }
+    }
+  }
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000
+  for (const name of names) {
+    if (referenced.has(name) || name.startsWith('.')) continue
+    const file = join(dir, name)
+    const info = await stat(file).catch(() => null)
+    if (info !== null && info.mtimeMs < cutoff) await unlink(file).catch(() => {})
+  }
+}
+
+async function listManifestsByDir(dir) {
+  let names = []
+  try {
+    names = await readdir(dir)
+  } catch {
+    return []
+  }
+  const out = []
+  for (const name of names) {
+    if (!name.endsWith('.json') || name === 'active.json' || name === 'last.json') continue
+    const manifest = await readJson(join(dir, name))
+    if (manifest !== null && typeof manifest === 'object') out.push(manifest)
+  }
+  return out
+}
+
+function newTurnId() {
+  return `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`
+}
+
+async function beginLocked(root, sessionId) {
+  const active = await readActive(root)
+  if (active !== null) {
+    if (active.sessionId === sessionId) return { active: true, turn: publicSummary(active, true) }
+    /* 同一工作区另一个会话开始：旧回合还没收到结束信号，先按当前磁盘状态收尾，保证下一轮基线准确。 */
+    await finalizeLocked(root, active)
+  }
+  const baseline = await snapshotWorkspace(root)
+  const manifest = {
+    turnId: newTurnId(),
+    root,
+    sessionId,
+    status: 'active',
+    startedAt: Date.now(),
+    finishedAt: null,
+    baseline,
+    final: null,
+    changed: [],
+    restoredPaths: [],
+  }
+  await writeManifest(root, manifest)
+  await setActive(root, manifest)
+  return { active: true, turn: publicSummary(manifest, true) }
+}
+
+async function endLocked(root, sessionId) {
+  const active = await readActive(root)
+  if (active === null) return { active: false, turn: null }
+  if (sessionId !== '' && active.sessionId !== '' && active.sessionId !== sessionId) return { active: true, turn: null }
+  const finished = await finalizeLocked(root, active)
+  return { active: false, turn: publicSummary(finished, false) }
+}
+
+async function hashCurrentFile(abs) {
+  const info = await lstat(abs).catch(() => null)
+  if (info === null || !info.isFile()) return null
+  return sha256(await readFile(abs))
+}
+
+async function restoreLocked(root, turnId, rawPath) {
+  const manifest = await readManifest(root, turnId)
+  if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
+  if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
+  const changed = Array.isArray(manifest.changed) ? manifest.changed : []
+  const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
+  const requested = typeof rawPath === 'string' && rawPath !== '' ? rawPath : null
+  if (requested !== null && !changed.some((item) => item.path === requested)) {
+    if (restoredPaths.has(requested)) return { ok: true, restored: [], alreadyRestored: true, status: manifest.status }
+    throw new ApiError('turn-path-not-found', '该文件不在本回合改动清单中', 404)
+  }
+  const targets = changed
+    .map((item) => item.path)
+    .filter((path) => (requested === null || path === requested) && !restoredPaths.has(path))
+  if (targets.length === 0) return { ok: true, restored: [], alreadyRestored: true, status: manifest.status }
+
+  /* 先整批核对，再动手：只要有一个目标在回合结束后被用户改过，整批拒绝，不留下半套撤销。 */
+  const conflicts = []
+  for (const path of targets) {
+    const current = await hashCurrentFile(safeJoin(root, path))
+    const expected = manifest.final?.[path]?.hash ?? null
+    if (current !== expected) conflicts.push(path)
+  }
+  if (conflicts.length > 0) {
+    throw new ApiError('turn-conflict', `这些文件在回合结束后又被修改，未撤销：${conflicts.join('、')}`, 409)
+  }
+
+  const restored = []
+  try {
+    for (const path of targets) {
+      const abs = safeJoin(root, path)
+      const base = manifest.baseline?.[path]
+      if (base === undefined) {
+        await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
+      } else {
+        const buffer = await readFile(join(blobsDir(), base.hash))
+        await mkdir(dirname(abs), { recursive: true })
+        const temp = join(dirname(abs), `.ide-ai-restore-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
+        await writeFile(temp, buffer)
+        try {
+          await rename(temp, abs)
+        } catch (error) {
+          await unlink(temp).catch(() => {})
+          throw error
+        }
+        if (process.platform !== 'win32' && typeof base.mode === 'number') await chmod(abs, base.mode).catch(() => {})
+      }
+      restored.push(path)
+    }
+  } catch (error) {
+    const partial = restored.length > 0 ? `已恢复：${restored.join('、')}；` : ''
+    throw new ApiError('turn-restore-failed', `${partial}${error instanceof Error ? error.message : String(error)}`, 500)
+  }
+
+  const nextRestored = [...restoredPaths, ...restored]
+  manifest.restoredPaths = nextRestored
+  manifest.restoredAt = Date.now()
+  manifest.status = nextRestored.length >= changed.length ? 'restored' : 'done'
+  await writeManifest(root, manifest)
+  await writeLastSummary(root, manifest)
+  return { ok: true, restored, status: manifest.status }
+}
+
+export function register(router, env) {
+  const projectRoot = (body) => env.projects.ensure(body?.root).root
+
+  router.method('ai.turnBegin', async (body) => {
+    const root = projectRoot(body)
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    return await withLock(root, () => beginLocked(root, sessionId))
+  })
+
+  router.method('ai.turnEnd', async (body) => {
+    const root = projectRoot(body)
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    const result = await withLock(root, () => endLocked(root, sessionId))
+    void garbageCollectOldBlobs().catch(() => {})
+    return result
+  })
+
+  router.method('ai.turnState', async (body) => {
+    const root = projectRoot(body)
+    const activeRaw = await readJson(join(rootDir(root), 'active.json'))
+    const active = activeRaw !== null && validTurnId(activeRaw.turnId)
+      ? {
+          turnId: activeRaw.turnId,
+          sessionId: typeof activeRaw.sessionId === 'string' ? activeRaw.sessionId : '',
+          status: 'active',
+          startedAt: activeRaw.startedAt ?? 0,
+          finishedAt: null,
+          restoredAt: null,
+          files: [],
+        }
+      : null
+    const last = await readJson(join(rootDir(root), 'last.json'))
+    return {
+      active,
+      last: last !== null && typeof last === 'object' && Array.isArray(last.files) ? last : null,
+    }
+  })
+
+  router.method('ai.turnRestore', async (body) => {
+    const root = projectRoot(body)
+    const turnId = typeof body.turnId === 'string' ? body.turnId : ''
+    if (!validTurnId(turnId)) throw badRequest('turnId is invalid')
+    const path = typeof body.path === 'string' ? body.path : ''
+    return await withLock(root, () => restoreLocked(root, turnId, path))
+  })
+}
