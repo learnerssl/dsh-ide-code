@@ -3,9 +3,10 @@
  * 用系统 git 命令（node:child_process），不需要 node 依赖。
  */
 import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { promisify } from 'node:util'
-import { readdir, realpath, rm } from 'node:fs/promises'
+import { mkdir, readdir, realpath, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
 import { moveToTrash } from './fs.js'
@@ -17,6 +18,56 @@ const MAX_BUFFER = 32 * 1024 * 1024
 function within(root, target) {
   const rel = relative(root, target)
   return rel === '' || rel === '.' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+function samePath(a, b) {
+  const left = resolve(a)
+  const right = resolve(b)
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
+/** IDE 自己管理的 worktree 只落在用户目录下的固定根，删除时也必须在这里。 */
+function managedWorktreeRoot() {
+  return resolve(join(homedir(), '.dsh', 'ide-code', 'worktrees'))
+}
+
+function isManagedWorktreePath(target) {
+  const base = managedWorktreeRoot()
+  const full = resolve(target)
+  return process.platform === 'win32' ? within(base.toLowerCase(), full.toLowerCase()) : within(base, full)
+}
+
+/** 解析 git worktree list --porcelain；只有列表第一项是主工作树。 */
+function parseWorktreeList(text) {
+  const records = []
+  let current = null
+  const flush = () => {
+    if (current !== null && current.path !== '') records.push(current)
+    current = null
+  }
+  for (const line of String(text).split(/\r?\n/)) {
+    if (line === '') { flush(); continue }
+    const space = line.indexOf(' ')
+    const key = space === -1 ? line : line.slice(0, space)
+    const value = space === -1 ? '' : line.slice(space + 1)
+    if (key === 'worktree') {
+      flush()
+      current = { path: value, head: '', branch: '', detached: false, bare: false, locked: false, prunable: false }
+    } else if (current !== null) {
+      if (key === 'HEAD') current.head = value
+      else if (key === 'branch') current.branch = value.startsWith('refs/heads/') ? value.slice('refs/heads/'.length) : value
+      else if (key === 'detached') current.detached = true
+      else if (key === 'bare') current.bare = true
+      else if (key === 'locked') current.locked = true
+      else if (key === 'prunable') current.prunable = true
+    }
+  }
+  flush()
+  return records.map((record, index) => ({
+    ...record,
+    main: index === 0,
+    managed: index > 0 && !record.bare && isManagedWorktreePath(record.path),
+  }))
 }
 
 /** 仓库相对路径：拒绝绝对路径、驱动器名、反斜杠、空段与 `..` 段；文件名里的 `..` 合法。 */
@@ -856,6 +907,47 @@ export function register(router, env) {
     const ref = stashRef(body.ref)
     await git(root, ['stash', 'drop', ref], 60_000)
     return { ok: true }
+  })
+
+  /** 列出仓库的全部工作树；只把 IDE 根目录下的非主工作树标记为可清理。 */
+  router.method('git.worktrees', async (body) => {
+    const { root, isGit } = await repoContext(env, body)
+    if (!isGit) return { root, isGit: false, worktrees: [] }
+    const worktrees = parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
+    return { root, isGit: true, worktrees }
+  })
+
+  /** 从当前 HEAD 新建分支和受管 worktree，返回路径给客户端打开为独立工作区。 */
+  router.method('git.worktreeCreate', async (body) => {
+    const { root, isGit } = await repoContext(env, body)
+    if (!isGit) throw badRequest('当前工作区不是 Git 仓库')
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/u, 'Z')
+    const suffix = `${stamp}-${randomBytes(3).toString('hex')}`
+    const safeName = basename(resolve(root)).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'repo'
+    const base = managedWorktreeRoot()
+    await mkdir(base, { recursive: true })
+    const path = join(base, `${safeName}-${suffix}`)
+    const branch = `dsh/${suffix}`
+    await git(root, ['worktree', 'add', '-b', branch, path, 'HEAD'], 120_000)
+    return { ok: true, path, branch, root: resolve(root) }
+  })
+
+  /** 只删 IDE 创建的干净 worktree，不删主工作树、不强制、不删分支。 */
+  router.method('git.worktreeRemove', async (body) => {
+    const { root, isGit } = await repoContext(env, body)
+    if (!isGit) throw badRequest('当前工作区不是 Git 仓库')
+    const raw = typeof body.path === 'string' ? body.path.trim() : ''
+    if (raw === '') throw badRequest('缺少要删除的 worktree 路径')
+    const target = resolve(raw)
+    if (!isManagedWorktreePath(target)) throw badRequest('只能删除由 IDE 创建的隔离工作区')
+    if (samePath(target, root)) throw badRequest('不能删除当前正在使用的工作区')
+    const records = parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
+    const record = records.find((item) => samePath(item.path, target))
+    if (record === undefined) throw badRequest('隔离工作区不存在')
+    if (!record.managed || record.main || record.bare) throw badRequest('只能删除由 IDE 创建的隔离工作区')
+    if (record.locked) throw badRequest('隔离工作区已锁定，无法删除')
+    await git(root, ['worktree', 'remove', record.path], 120_000)
+    return { ok: true, path: target }
   })
 
   router.method('git.isRepo', async (body) => {

@@ -1140,5 +1140,46 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   }
 }
 
+/* 上下文引用：Problems / 终端选区 → 对话输入框 */
+{
+  const G2 = windowStub.__IDE_CODE__?.G
+  check('problemsContextText 暴露', typeof G2?.problemsContextText === 'function')
+  if (typeof G2?.problemsContextText === 'function') {
+    const problems = {
+      'src/b.ts': { errors: 0, warnings: 1, items: [{ line: 7, column: 2, severity: 0, message: 'warn thing' }] },
+      'src/a file.ts': { errors: 1, warnings: 0, items: [
+        { line: 9, column: 1, severity: 2, message: 'hint thing' },
+        { line: 3, column: 4, severity: 1, message: 'cannot find\nname' },
+      ] },
+    }
+    const all = G2.problemsContextText(problems)
+    check('problemsContextText 引用文件并保留行列', all.includes('@"src/a file.ts" L3:4 [error] cannot find name') && all.includes('@src/b.ts L7:2 [warning] warn thing'), all)
+    check('problemsContextText 错误优先', all.indexOf('src/a file.ts') < all.indexOf('src/b.ts') && all.indexOf('cannot find') < all.indexOf('hint thing'), all)
+    const onlyB = G2.problemsContextText(problems, 'src/b.ts')
+    check('problemsContextText 支持仅当前文件', onlyB.includes('@src/b.ts') && !onlyB.includes('src/a file.ts'), onlyB)
+    check('problemsContextText 空问题返回空串', G2.problemsContextText({}) === '' && G2.problemsContextText(problems, 'src/none.ts') === '')
+    const many = G2.problemsContextText({ 'src/x.ts': { errors: 60, warnings: 0, items: Array.from({ length: 60 }, (_, i) => ({ line: i + 1, column: 1, severity: 1, message: `err-${i}` })) } })
+    check('problemsContextText 限量 50 条并标明省略数', many.includes('err-49') && !many.includes('err-50') && many.includes('10'), many.slice(-160))
+  }
+
+  check('terminalContextText 暴露', typeof G2?.terminalContextText === 'function')
+  if (typeof G2?.terminalContextText === 'function') {
+    check('terminalContextText 空选区或纯空白返回空串', G2.terminalContextText('') === '' && G2.terminalContextText(' \r\n\t') === '')
+    const plain = G2.terminalContextText('line1\r\n  line2\n\n')
+    check('terminalContextText 规范换行并保留缩进', plain.includes('```text\nline1\n  line2\n```'), plain)
+    const nested = G2.terminalContextText('```js\nx\n```')
+    check('terminalContextText 围栏长于内容中的反引号', nested.includes('````text\n```js\nx\n```\n````'), nested)
+    const huge = G2.terminalContextText('x'.repeat(25000))
+    check('terminalContextText 截断超长选区并标明', huge.length < 21000 && huge.includes('20000') && huge.includes('25000'), String(huge.length))
+  }
+
+  const problemsSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
+  const terminalSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  check('Problems 面板发送入口仅在选区非空时可用', problemsSource.includes('onReference') && problemsSource.includes('G.problemsContextText') && problemsSource.includes('disabled: currentGroup === undefined') && problemsSource.includes('disabled: groups.length === 0'))
+  check('终端选区发送入口已接线', terminalSource.includes('getSelection()') && terminalSource.includes('onSelectionChange') && terminalSource.includes('G.terminalContextText') && terminalSource.includes('disabled: hasSelection !== true'))
+  check('工作区弹窗接线隔离工作区创建与清理', appSource.includes('git.worktreeCreate') && appSource.includes('git.worktrees') && appSource.includes('git.worktreeRemove'))
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

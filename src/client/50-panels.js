@@ -826,6 +826,7 @@ G.MenuItem = function MenuItem(props) {
       type: 'button',
       className: 'ide-menu-item',
       'data-danger': props.danger ? '' : undefined,
+      disabled: props.disabled === true,
       onMouseDown: (event) => event.stopPropagation(),
       onClick: props.onClick,
     },
@@ -2410,6 +2411,7 @@ G.ProblemsPanel = function ProblemsPanel(props) {
   const t = G.useT()
   const problems = G.useProblems()
   const onOpenFile = props?.onOpenFile
+  const [menu, setMenu] = useState(null)
 
   const groups = useMemo(() => {
     const list = []
@@ -2439,6 +2441,8 @@ G.ProblemsPanel = function ProblemsPanel(props) {
     return { errors, warnings }
   }, [groups])
 
+  const currentGroup = groups.find((group) => group.path === props?.activePath)
+
   const openAt = (path, item) => {
     try {
       onOpenFile?.(path, Number(item?.line) || 1, Number(item?.column) || 1)
@@ -2447,58 +2451,106 @@ G.ProblemsPanel = function ProblemsPanel(props) {
     }
   }
 
-  return h(
+  const menuElement = menu === null ? null : G.portal(h(
     'div',
-    { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+    { style: { position: 'fixed', inset: 0, zIndex: 2147483000 }, onMouseDown: () => setMenu(null) },
     h(
       'div',
-      { className: 'ide-panel-head' },
-      h('span', { className: 'ide-panel-head-title' }, t('problems.title')),
-      totals.errors > 0 ? h('span', { className: 'ide-problems-count', style: { color: '#e5534b' } }, String(totals.errors)) : null,
-      totals.warnings > 0 ? h('span', { className: 'ide-problems-count', style: { color: '#d29922' } }, String(totals.warnings)) : null,
-      props?.onFixAll !== undefined
-        ? h(G.IconButton, { title: t('problems.fix'), onClick: () => props.onFixAll() }, h(G.Icon, { name: 'sparkles', size: 13 }))
-        : null,
+      { className: 'ide-menu', role: 'menu', style: { position: 'fixed', left: menu.x, top: menu.y, width: 200 }, onMouseDown: (event) => event.stopPropagation() },
+      h(G.MenuItem, {
+        icon: 'file',
+        label: t('problems.sendCurrent'),
+        disabled: currentGroup === undefined,
+        onClick: () => {
+          setMenu(null)
+          if (currentGroup !== undefined) props.onReference(G.problemsContextText(problems, currentGroup.path))
+        },
+      }),
+      h(G.MenuItem, {
+        icon: 'files',
+        label: t('problems.sendAll', { count: groups.reduce((sum, group) => sum + group.items.length, 0) }),
+        disabled: groups.length === 0,
+        onClick: () => {
+          setMenu(null)
+          props.onReference(G.problemsContextText(problems))
+        },
+      }),
     ),
+  ))
+
+  return h(
+    React.Fragment,
+    null,
     h(
       'div',
-      { className: 'ide-panel-body ide-scroll', style: { flex: '1 1 auto', minHeight: 0, overflow: 'auto' } },
-      groups.length === 0
-        ? h(G.Empty, { icon: 'check', title: t('problems.empty'), hint: t('problems.emptyHint') })
-        : groups.map((group) =>
-            h(
-              'div',
-              { key: group.path, className: 'ide-problems-file' },
+      { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
+      h(
+        'div',
+        { className: 'ide-panel-head' },
+        h('span', { className: 'ide-panel-head-title' }, t('problems.title')),
+        totals.errors > 0 ? h('span', { className: 'ide-problems-count', style: { color: '#e5534b' } }, String(totals.errors)) : null,
+        totals.warnings > 0 ? h('span', { className: 'ide-problems-count', style: { color: '#d29922' } }, String(totals.warnings)) : null,
+        props?.onReference !== undefined
+          ? h(G.IconButton, {
+              title: t('problems.send'),
+              disabled: groups.length === 0,
+              onClick: (event) => {
+                const rect = event?.currentTarget?.getBoundingClientRect?.()
+                if (rect === undefined) return
+                const width = window.innerWidth || 0
+                const height = window.innerHeight || 0
+                setMenu({ x: Math.max(8, Math.min(rect.right - 200, width - 208)), y: Math.max(8, Math.min(rect.bottom + 4, height - 100)) })
+              },
+            }, h(G.Icon, { name: 'send', size: 13 }))
+          : null,
+        props?.onFixAll !== undefined
+          ? h(G.IconButton, { title: t('problems.fix'), onClick: () => props.onFixAll() }, h(G.Icon, { name: 'sparkles', size: 13 }))
+          : null,
+      ),
+      h(
+        'div',
+        { className: 'ide-panel-body ide-scroll', style: { flex: '1 1 auto', minHeight: 0, overflow: 'auto' } },
+        groups.length === 0
+          ? h(G.Empty, { icon: 'check', title: t('problems.empty'), hint: t('problems.emptyHint') })
+          : groups.map((group) =>
               h(
                 'div',
-                { className: 'ide-problems-file-head', title: group.path },
-                h(G.Icon, { name: 'file', size: 12 }),
-                h('span', { className: 'ide-problems-file-name' }, G.basename(group.path)),
-                h('span', { className: 'ide-problems-file-dir' }, G.dirname(group.path)),
-              ),
-              group.items.map((item, index) =>
+                { key: group.path, className: 'ide-problems-file' },
                 h(
                   'div',
                   {
-                    key: `${group.path}:${item.line}:${item.column}:${index}`,
-                    className: 'ide-problems-item',
-                    role: 'button',
-                    tabIndex: 0,
-                    title: `${group.path}:${item.line}:${item.column}`,
-                    onClick: () => openAt(group.path, item),
-                    onKeyDown: (event) => {
-                      if (event.key !== 'Enter') return
-                      event.preventDefault()
-                      openAt(group.path, item)
-                    },
+                    className: 'ide-problems-file-head',
+                    title: group.path,
                   },
-                  h(G.Icon, { name: item.severity === 1 ? 'warn' : (item.severity === 0 ? 'warn' : 'info'), size: 12 }),
-                  h('span', { className: 'ide-problems-line' }, String(item.line)),
-                  h('span', { className: 'ide-problems-message' }, String(item.message ?? '')),
+                  h(G.Icon, { name: 'file', size: 12 }),
+                  h('span', { className: 'ide-problems-file-name' }, G.basename(group.path)),
+                  h('span', { className: 'ide-problems-file-dir' }, G.dirname(group.path)),
+                ),
+                group.items.map((item, index) =>
+                  h(
+                    'div',
+                    {
+                      key: `${group.path}:${item.line}:${item.column}:${index}`,
+                      className: 'ide-problems-item',
+                      role: 'button',
+                      tabIndex: 0,
+                      title: `${group.path}:${item.line}:${item.column}`,
+                      onClick: () => openAt(group.path, item),
+                      onKeyDown: (event) => {
+                        if (event.key !== 'Enter') return
+                        event.preventDefault()
+                        openAt(group.path, item)
+                      },
+                    },
+                    h(G.Icon, { name: item.severity === 1 ? 'warn' : (item.severity === 0 ? 'warn' : 'info'), size: 12 }),
+                    h('span', { className: 'ide-problems-line' }, String(item.line)),
+                    h('span', { className: 'ide-problems-message' }, String(item.message ?? '')),
+                  ),
                 ),
               ),
             ),
-          ),
+      ),
     ),
+    menuElement,
   )
 }

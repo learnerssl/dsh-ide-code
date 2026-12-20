@@ -35,6 +35,50 @@ G.mentionOfPath = function mentionOfPath(path) {
   return /\s/u.test(rel) ? `@"${rel}"` : `@${rel}`
 }
 
+/** 把 Problems 快照压成引用给 AI 的纯文本：错误优先、带 @文件与行列、最多 50 条。 */
+G.problemsContextText = function problemsContextText(problems, onlyPath) {
+  if (problems === null || typeof problems !== 'object') return ''
+  const entries = []
+  for (const [path, entry] of Object.entries(problems)) {
+    if (typeof onlyPath === 'string' && onlyPath !== '' && path !== onlyPath) continue
+    const items = Array.isArray(entry?.items) ? entry.items : []
+    for (const item of items) {
+      if (item === null || typeof item !== 'object') continue
+      entries.push({
+        path,
+        line: Number(item.line) || 1,
+        column: Number(item.column) || 1,
+        severity: Number(item.severity),
+        message: String(item.message ?? '').replace(/\s+/gu, ' ').trim(),
+      })
+    }
+  }
+  if (entries.length === 0) return ''
+  const rank = (severity) => (severity === 1 ? 0 : severity === 0 ? 1 : 2)
+  const label = (severity) => (severity === 1 ? 'error' : severity === 0 ? 'warning' : 'info')
+  entries.sort((a, b) => (rank(a.severity) - rank(b.severity)) || a.path.localeCompare(b.path) || (a.line - b.line) || (a.column - b.column))
+  const shown = entries.slice(0, 50)
+  const lines = shown.map((item) => `${G.mentionOfPath(item.path)} L${item.line}:${item.column} [${label(item.severity)}] ${item.message}`)
+  const hidden = entries.length - shown.length
+  if (hidden > 0) lines.push(`… 另有 ${hidden} 条问题未列出`)
+  return `${lines.join('\n')}\n`
+}
+
+/** 终端选区 → 对话上下文：只取选中文本（调用方保证非空），保留缩进，超出 20000 字符截断并标注。 */
+G.terminalContextText = function terminalContextText(selection) {
+  const raw = String(selection ?? '').replace(/\r\n?/gu, '\n').replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/gu, '')
+  if (raw.trim() === '') return ''
+  let body = raw
+  let truncated = ''
+  if (body.length > 20000) {
+    truncated = `… 选区已截断：仅包含前 20000 / ${body.length} 字符\n`
+    body = body.slice(0, 20000)
+  }
+  const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length))
+  const fence = '`'.repeat(Math.max(3, longestRun + 1))
+  return `终端选区：\n${truncated}${fence}text\n${body}\n${fence}\n`
+}
+
 /** 取文件 sha256（hex）。 */
 G.sha256OfFile = async function sha256OfFile(file) {
   const buffer = await file.arrayBuffer()

@@ -808,6 +808,8 @@ G.IdeApp = function IdeApp(props) {
   }, [])
   const [branchMenu, setBranchMenu] = useState(null)
   const [workspaceDialog, setWorkspaceDialog] = useState(null)
+  const [worktreeState, setWorktreeState] = useState({ loading: false, items: [], root: '' })
+  const [worktreeBusy, setWorktreeBusy] = useState(false)
   const [workspaceSessions, setWorkspaceSessions] = useState({ status: 'idle', sessions: [], groups: [], sessionIds: [], archivedSessionIds: [] })
   const [workspaceIndex, setWorkspaceIndex] = useState([])
   const [recentCurrentIds, setRecentCurrentIds] = useState([])
@@ -3495,6 +3497,87 @@ G.IdeApp = function IdeApp(props) {
 
   const closeWorkspaceDialog = useCallback(() => setWorkspaceDialog(null), [])
 
+  const refreshWorktrees = useCallback(async () => {
+    const root = project?.root
+    if (typeof root !== 'string' || root === '' || project?.isGit !== true) {
+      setWorktreeState({ loading: false, items: [], root: '' })
+      return
+    }
+    setWorktreeState({ loading: true, items: [], root })
+    try {
+      const value = await G.api('git.worktrees', { root })
+      const items = Array.isArray(value?.worktrees) ? value.worktrees : []
+      setWorktreeState((current) => (current.root === root ? { loading: false, items, root } : current))
+    } catch {
+      setWorktreeState((current) => (current.root === root ? { loading: false, items: [], root } : current))
+    }
+  }, [project])
+
+  useEffect(() => {
+    if (workspaceDialog !== null) void refreshWorktrees()
+    else setWorktreeState({ loading: false, items: [], root: '' })
+  }, [workspaceDialog !== null, refreshWorktrees])
+
+  /* 隔离工作区：从当前仓库 HEAD 建独立分支与目录，再登记成普通工作区并开会话。 */
+  const createWorktree = useCallback(async () => {
+    if (project === null || project.isGit !== true || typeof project.root !== 'string' || project.root === '') {
+      G.refToast(t('worktree.unavailable'), 'err')
+      return
+    }
+    const ui = workspaceService()
+    const registry = workspacesService()
+    if (ui === undefined || ui === null || registry === undefined || registry === null || typeof registry.create !== 'function') {
+      G.refToast(t('worktree.noService'), 'err')
+      return
+    }
+    setWorktreeBusy(true)
+    let created = null
+    try {
+      created = await G.api('git.worktreeCreate', { root: project.root })
+      let view
+      try {
+        view = await registry.create({ path: created.path })
+      } catch (error) {
+        /* 登记失败时撤销刚建的干净 worktree，避免留下看不见的目录；分支保留。 */
+        try { await G.api('git.worktreeRemove', { root: project.root, path: created.path }) } catch { /* 留给隔离工作区列表清理 */ }
+        throw error
+      }
+      const id = typeof view?.id === 'string' ? view.id : typeof view?.workspace?.id === 'string' ? view.workspace.id : ''
+      if (id !== '' && typeof ui.openWorkspace === 'function') await ui.openWorkspace(id)
+      if (id !== '' && typeof ui.startSession === 'function') {
+        try {
+          ui.startSession(id)
+        } catch {
+          /* 新会话失败不影响工作区创建 */
+        }
+      }
+      await openProjectPath(created.path)
+      closeWorkspaceDialog()
+      G.refToast(t('worktree.created', { path: created.path }), 'ok')
+    } catch (error) {
+      setBanner(G.errorText(error))
+      if (created !== null) void refreshWorktrees()
+    } finally {
+      setWorktreeBusy(false)
+    }
+  }, [project, openProjectPath, closeWorkspaceDialog, refreshWorktrees, t])
+
+  const removeWorktree = useCallback(async (entry) => {
+    if (project === null || project.isGit !== true) return
+    const label = entry.branch !== '' ? entry.branch : G.basename(entry.path)
+    if (typeof window.confirm === 'function' && !window.confirm(t('worktree.removeConfirm', { branch: label, path: entry.path }))) return
+    setWorktreeBusy(true)
+    try {
+      await G.api('git.worktreeRemove', { root: project.root, path: entry.path })
+      await refreshWorktrees()
+      setWorkspaceDialog((current) => (current === null ? current : { ...current, workspaces: Array.isArray(current.workspaces) ? current.workspaces.filter((workspace) => workspace.path !== entry.path) : [] }))
+    } catch (error) {
+      setBanner(G.errorText(error))
+    } finally {
+      setWorktreeBusy(false)
+    }
+  }, [project, refreshWorktrees, t])
+
   /* 点击左侧工作区名 → 切换已有工作区（与经典模式同一份 workspace 列表） */
   const switchWorkspace = useCallback(async (workspace) => {
     if (workspace === null || workspace === undefined) return
@@ -4389,8 +4472,10 @@ G.IdeApp = function IdeApp(props) {
       h(G.SshPanel, { refreshToken: sshRefreshToken, onConnect: connectSsh })),
     h('div', { key: 'problems', style: { display: ui.view === 'problems' ? 'flex' : 'none', flex: '1 1 auto', minHeight: 0, flexDirection: 'column' } },
       h(G.ProblemsPanel, {
+        activePath,
         onOpenFile: (path, line, column) => void openFileAt(path, line, column),
         onFixAll: () => G.bus.emit('editor:command', 'ide.eslintFix'),
+        onReference: insertComposerContext,
       })),
   )
 
@@ -4559,6 +4644,14 @@ G.IdeApp = function IdeApp(props) {
   const handleSelectTab = useCallback((path) => {
     activateTab(path)
   }, [activateTab])
+  const insertComposerContext = useCallback((text) => {
+    const inserted = typeof G.insertIntoComposer === 'function' ? G.insertIntoComposer(text) : false
+    if (inserted !== true) {
+      G.refToast(t('context.insertFailed'), 'err')
+      return
+    }
+    G.refToast(t('context.inserted'), 'ok')
+  }, [t])
   useEffect(() => () => {
     if (flushTimerRef.current !== null) { window.clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
     if (selectionTimerRef.current !== null) { window.clearTimeout(selectionTimerRef.current); selectionTimerRef.current = null }
@@ -4566,6 +4659,7 @@ G.IdeApp = function IdeApp(props) {
   }, [])
 
   const uiTheme = theme
+  const managedWorktrees = worktreeState.items.filter((entry) => entry !== null && typeof entry === 'object' && entry.managed === true)
   const statusBranch = project?.isGit === true && gitStatus?.branch ? gitStatus.branch : null
   const lineCount = activeTab === null || activeTab.kind === 'graph' || activeTab.kind === 'history' ? 0 : String(activeTab.content ?? '').split('\n').length
   const languageHint = languagePresentation(languageStatus)
@@ -4778,6 +4872,7 @@ G.IdeApp = function IdeApp(props) {
                 height: terminalHeight,
                 theme: uiTheme,
                 palette: solidPalette,
+                onContext: insertComposerContext,
                 onToggleHeight: () => patchUi({ terminalOpen: false }),
               }),
             )
@@ -5070,10 +5165,47 @@ G.IdeApp = function IdeApp(props) {
                           ),
                         ),
                 ),
+            project !== null && project.isGit === true
+              ? h(
+                  'div',
+                  { style: { borderTop: '1px solid var(--ide-border)', padding: '8px 12px 4px', maxHeight: 180, overflow: 'auto', flex: '0 0 auto' } },
+                  h(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4, fontSize: 11, fontWeight: 600, color: 'var(--ide-text-dim)' } },
+                    h(G.Icon, { name: 'branch', size: 12 }),
+                    h('span', { style: { flex: '1 1 auto' } }, t('worktree.title')),
+                    worktreeState.loading === true ? h(G.Spinner) : null,
+                  ),
+                  managedWorktrees.length === 0
+                    ? h('div', { className: 'ide-hint', style: { padding: '2px 0' } }, t('worktree.empty'))
+                    : managedWorktrees.map((entry) =>
+                        h(
+                          'div',
+                          { key: entry.path, style: { display: 'flex', alignItems: 'center', gap: 6, padding: '3px 0', minWidth: 0 } },
+                          h(
+                            'span',
+                            { title: entry.path, style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 } },
+                            entry.branch !== '' ? entry.branch : G.basename(entry.path),
+                            ' · ',
+                            G.basename(entry.path),
+                          ),
+                          project.root === entry.path ? h('span', { className: 'ide-branch-tag' }, t('worktree.current')) : null,
+                          h(
+                            G.IconButton,
+                            { title: t('worktree.remove'), disabled: worktreeBusy || project.root === entry.path, onClick: () => void removeWorktree(entry) },
+                            h(G.Icon, { name: 'trash', size: 12 }),
+                          ),
+                        ),
+                      ),
+                )
+              : null,
             h(
               'div',
               { className: 'ide-branch-dialog-new' },
-              h(G.Button, { icon: 'plus', primary: true, disabled: workspaceBusy, onClick: () => void createWorkspace() }, workspaceBusy ? t('common.loading') : t('workspace.create')),
+              h(G.Button, { icon: 'plus', primary: true, disabled: workspaceBusy || worktreeBusy, onClick: () => void createWorkspace() }, workspaceBusy ? t('common.loading') : t('workspace.create')),
+              project !== null && project.isGit === true
+                ? h(G.Button, { icon: 'branch', disabled: workspaceBusy || worktreeBusy, onClick: () => void createWorktree() }, worktreeBusy ? t('common.loading') : t('worktree.create'))
+                : null,
             ),
           ),
         ),

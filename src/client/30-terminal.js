@@ -423,6 +423,25 @@ function ideTermStripEscapes(text) {
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
 }
 
+/** 当前终端选区：xterm 读 model；降级纯文本模式只认 pre 内部的系统选区。 */
+function ideTermReadSelection(term, pre) {
+  if (term !== null) {
+    try {
+      return typeof term.getSelection === 'function' ? String(term.getSelection() ?? '') : ''
+    } catch {
+      return ''
+    }
+  }
+  try {
+    const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null
+    if (pre === null || pre === undefined || selection === null || selection === undefined || selection.rangeCount === 0) return ''
+    const range = selection.getRangeAt(0)
+    return pre.contains(range.commonAncestorContainer) ? String(selection.toString()) : ''
+  } catch {
+    return ''
+  }
+}
+
 /** 文本的 UTF-8 字节数（用于 since 偏移计数；纯 ASCII 直接取长度，避免频繁分配）。 */
 function ideTermByteLength(text) {
   if (!/[^\x00-\x7f]/.test(text)) return text.length
@@ -572,6 +591,7 @@ function IdeTerminalView(props) {
     let fitFrame = 0
     let observer = null
     let offSearchResults = null
+    let offSelection = null
     /* 指针焦点监听挂在宿主机上，重建（assets/root/session.id 变化）时必须解绑，
        否则旧闭包持有已 dispose 的 term，每点一次就多跑一串旧逻辑。 */
     let focusHost = null
@@ -962,6 +982,16 @@ function IdeTerminalView(props) {
           postResize(cols, rows)
         })
         try {
+          if (typeof terminal.onSelectionChange === 'function') {
+            offSelection = terminal.onSelectionChange(() => {
+              if (disposed) return
+              props.onSelectionChange?.(terminalId, ideTermReadSelection(term, preRef.current).trim() !== '')
+            })
+          }
+        } catch {
+          /* 选区只是发送上下文入口，监听失败不影响终端 */
+        }
+        try {
           if (typeof terminal.onTitleChange === 'function') {
             terminal.onTitleChange((title) => {
               if (typeof title === 'string' && title.trim() !== '') props.onTitle(terminalId, title.trim())
@@ -1014,6 +1044,10 @@ function IdeTerminalView(props) {
           if (offSearchResults !== null) {
             try { offSearchResults.dispose() } catch { /* ignore */ }
             offSearchResults = null
+          }
+          if (offSelection !== null) {
+            try { offSelection.dispose() } catch { /* ignore */ }
+            offSelection = null
           }
         }
         if (observer !== null) {
@@ -1071,6 +1105,9 @@ function IdeTerminalView(props) {
         } else if (inputRef.current !== null) {
           inputRef.current.focus()
         }
+      },
+      getSelection() {
+        return ideTermReadSelection(term, preRef.current)
       },
     }
     channelRef.current = channel
@@ -1146,6 +1183,15 @@ function IdeTerminalView(props) {
       if (offSearchResults !== null) {
         try { offSearchResults.dispose() } catch { /* ignore */ }
         offSearchResults = null
+      }
+      if (offSelection !== null) {
+        try { offSelection.dispose() } catch { /* ignore */ }
+        offSelection = null
+      }
+      try {
+        props.onSelectionChange?.(terminalId, false)
+      } catch {
+        /* 卸载时父组件可能已经不存在 */
       }
     }
     // assets/root/session.id 变化时重建连接与终端；回调由父组件保证稳定
@@ -1259,6 +1305,8 @@ function IdeTerminalView(props) {
           {
             ref: preRef,
             className: 'ide-scroll',
+            onMouseUp: () => props.onSelectionChange?.(session.id, ideTermReadSelection(null, preRef.current).trim() !== ''),
+            onKeyUp: () => props.onSelectionChange?.(session.id, ideTermReadSelection(null, preRef.current).trim() !== ''),
             style: {
               flex: '1 1 auto',
               minHeight: 0,
@@ -1486,6 +1534,8 @@ G.TerminalPane = function TerminalPane(props) {
   const [activeId, setActiveId] = useState(null)
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
+  const [hasSelection, setHasSelection] = useState(false)
+  const selectionTabsRef = useRef(new Set())
   const rootRef = useRef(root)
   const sizeRef = useRef(null)
   const tabStripRef = useRef(null)
@@ -1496,7 +1546,9 @@ G.TerminalPane = function TerminalPane(props) {
   const creatingRef = useRef(false)
   const bootRef = useRef(0)
   const aliveRef = useRef(true)
+  const hasSelectionActiveRef = useRef(activeId)
   rootRef.current = root
+  hasSelectionActiveRef.current = activeId
 
   useEffect(() => {
     sessionsRef.current = sessions
@@ -1686,6 +1738,8 @@ G.TerminalPane = function TerminalPane(props) {
   /* 活动终端变化后补发排队输入。 */
   useEffect(() => {
     activeRef.current = activeId
+    hasSelectionActiveRef.current = activeId
+    setHasSelection(activeId !== null && selectionTabsRef.current.has(activeId))
     drainPending()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, sessions.length])
@@ -1700,6 +1754,7 @@ G.TerminalPane = function TerminalPane(props) {
 
   const closeSession = useCallback((id) => {
     const targetRoot = rootRef.current
+    selectionTabsRef.current.delete(id)
     const remaining = sessionsRef.current.filter((item) => item.id !== id)
     setSessions(remaining)
     setActiveId((current) => {
@@ -1729,6 +1784,29 @@ G.TerminalPane = function TerminalPane(props) {
       return changed ? next : current
     })
   }, [])
+
+  const handleSelectionChange = useCallback((id, selected) => {
+    if (selected === true) selectionTabsRef.current.add(id)
+    else selectionTabsRef.current.delete(id)
+    if (hasSelectionActiveRef.current === id || hasSelectionActiveRef.current === null) setHasSelection(selected === true)
+  }, [])
+
+  const sendSelectionToChat = useCallback(() => {
+    const id = activeRef.current
+    if (id === null) return
+    const channel = channelsRef.current.get(id)
+    const text = channel !== null && channel !== undefined && typeof channel.getSelection === 'function' ? channel.getSelection() : ''
+    const context = G.terminalContextText(text)
+    if (context === '') {
+      if (typeof G.refToast === 'function') G.refToast(t('terminal.noSelection'), 'err')
+      return
+    }
+    if (typeof props.onContext === 'function') {
+      props.onContext(context)
+      return
+    }
+    if (typeof G.insertIntoComposer === 'function') G.insertIntoComposer(context)
+  }, [props, t])
 
   const height = typeof props.height === 'number' && props.height > 0 ? props.height : 230
   const tabStrip = []
@@ -1774,6 +1852,7 @@ G.TerminalPane = function TerminalPane(props) {
           unregister: unregisterChannel,
           onExit: handleExit,
           onTitle: handleTitle,
+          onSelectionChange: handleSelectionChange,
         }),
       )
     }
@@ -1814,6 +1893,11 @@ G.TerminalPane = function TerminalPane(props) {
       h(G.Icon, { name: 'terminal', size: 13 }),
       h('span', { style: { fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', color: 'var(--ide-text-dim)', whiteSpace: 'nowrap', marginRight: 2 } }, t('terminal.title')),
       h('div', { ref: tabStripRef, style: { display: 'flex', alignItems: 'stretch', gap: 2, flex: '1 1 auto', minWidth: 0, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none' } }, tabStrip),
+      h(
+        G.IconButton,
+        { title: t('terminal.sendSelection'), disabled: hasSelection !== true, onClick: sendSelectionToChat },
+        h(G.Icon, { name: 'send', size: 13 }),
+      ),
       h(
         G.IconButton,
         { title: t('terminal.new'), disabled: canCreate !== true, onClick: () => void createSession() },
