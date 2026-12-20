@@ -6222,13 +6222,6 @@ G.IdeApp = function IdeApp(props) {
 
   function renderSessionsDialog() {
     const close = () => setSessionsOpen(false)
-    const localTitles = new Map()
-    const localTimes = new Map()
-    for (const row of recentSessionsRaw) {
-      if (row === null || typeof row !== 'object' || typeof row.id !== 'string') continue
-      localTitles.set(row.id, row.title)
-      localTimes.set(row.id, row.when)
-    }
     /* 只展示「当前工作区」的会话：以 Host 的工作区会话索引为准（与经典侧边栏同一份数据），
        客户端会话状态只用来补标题；Host 不可用时才回退到本地状态。 */
     const hostGroups = Array.isArray(workspaceSessions.groups) ? workspaceSessions.groups : []

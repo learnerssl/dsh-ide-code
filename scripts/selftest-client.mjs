@@ -245,13 +245,18 @@ try {
   let detail = ''
   try {
     const { LANG_BY_EXT: hostTable } = await import('../host/fs.js')
-    const { IDE_DIALECT_BY_EXTENSION } = await import('../shared/languages.js')
-    const clientBody = readFileSync(join(root, 'src', 'client', '00-core.js'), 'utf8').match(/  const map = \{\n([\s\S]*?)\n  \}\n  return map\[lower/)[1]
-    const clientTable = new Function('IDE_DIALECT_BY_EXTENSION', `return ({${clientBody}})`)(IDE_DIALECT_BY_EXTENSION)
+    const { IDE_EXTENSION_LANGUAGE } = await import('../shared/languages.js')
     const hostKeys = Object.keys(hostTable).sort()
-    const clientKeys = Object.keys(clientTable).sort()
-    ok = hostKeys.length === clientKeys.length && hostKeys.every((key, index) => key === clientKeys[index] && hostTable[key] === clientTable[key])
-    if (!ok) detail = `客户端与 host 语言表不一致：只在客户端 ${[...new Set(clientKeys)].filter((key) => !(key in hostTable)).join(',') || '无'}；只在 host ${hostKeys.filter((key) => !(key in clientTable)).join(',') || '无'}`
+    const clientKeys = Object.keys(IDE_EXTENSION_LANGUAGE).sort()
+    ok = hostKeys.length === clientKeys.length && hostKeys.every((key, index) => key === clientKeys[index] && hostTable[key] === IDE_EXTENSION_LANGUAGE[key])
+    if (!ok) detail = `客户端与 host 语言表不一致：只在客户端 ${clientKeys.filter((key) => !(key in hostTable)).join(',') || '无'}；只在 host ${hostKeys.filter((key) => !(key in IDE_EXTENSION_LANGUAGE)).join(',') || '无'}`
+    const mismatches = Object.entries(IDE_EXTENSION_LANGUAGE)
+      .filter(([ext, language]) => G.languageOfPath(`demo.${ext}`) !== language)
+      .map(([ext]) => ext)
+    if (mismatches.length > 0) {
+      ok = false
+      detail = `languageOfPath 未按共享表解析：${mismatches.join(',')}`
+    }
   } catch (error) {
     detail = error instanceof Error ? error.message : String(error)
   }
