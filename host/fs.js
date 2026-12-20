@@ -17,6 +17,7 @@ import { ApiError, badRequest, mimeOf } from './context.js'
 import { dropAllSessions, registerLsp } from './lsp.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 import { canonicalProjectPath } from './path-identity.js'
+import { withPathLock, withPathLocks, withWriteLock } from './write-lock.js'
 
 const TEXT_LIMIT = 4 * 1024 * 1024
 const runCommand = promisify(execFile)
@@ -671,53 +672,9 @@ async function listProjectCandidates(root, project, maxScanned, keepPreview = fa
   return { files, truncated, viaGit: false, scanned }
 }
 
-/**
- * 同一文件的并发写必须串行：revision 校验到 rename 之间有 await 窗口，
- * 两条请求同时通过校验会互相覆盖（后完成 rename 的那条用旧内容胜出）。
- * 队列键用 realpath 规范化真实路径：`foo.txt` / `./foo.txt` / 大小写别名 / 指向同一文件的软链
- * 在大小写不敏感文件系统上落到同一键，不同文件仍各有独立队列。
- * 模块级共享给回合撤销复用，避免撤销与编辑器保存互相覆盖。
- */
-const writeQueues = new Map()
-const queueWrite = (key, task) => {
-  const previous = writeQueues.get(key) ?? Promise.resolve()
-  const run = previous.then(task, task)
-  const tail = run.then(() => undefined, () => undefined)
-  writeQueues.set(key, tail)
-  void tail.then(() => {
-    if (writeQueues.get(key) === tail) writeQueues.delete(key)
-  })
-  return run
-}
-/* 多键按字典序获取，避免两个方向相反的 rename 互相等待；重复键只锁一次。 */
-const queueWriteMany = (keys, task) => {
-  const ordered = [...new Set(keys)].sort()
-  const acquire = (index) => (index === ordered.length ? task() : queueWrite(ordered[index], () => acquire(index + 1)))
-  return acquire(0)
-}
-/* 锁键按平台大小写规则归并：Darwin/Windows 默认大小写不敏感，POSIX 保留原样。 */
-function normalizeLockKey(key) {
-  if (process.platform === 'win32') return key.replace(/\\/g, '/').replace(/\/+$/u, '').toLowerCase()
-  if (process.platform === 'darwin') return key.replace(/\/+$/u, '').toLowerCase()
-  return key
-}
-/* 已存在路径用 realpath；尚不存在的目标用 realpath(父目录)+叶子，与后续创建的路径对齐。 */
-async function canonicalLockKeyOf(absolute) {
-  const resolved = await realpath(absolute).catch(async () => {
-    const parent = await realpath(dirname(absolute)).catch(() => undefined)
-    return parent === undefined ? absolute : join(parent, basename(absolute))
-  })
-  return normalizeLockKey(resolved)
-}
-const canonicalWriteKey = async (root, rawPath) => {
-  const absolute = await resolveProjectPath(root, rawPath)
-  return canonicalLockKeyOf(absolute)
-}
-export async function withWriteLock(root, rawPath, task) {
-  /* 撤销/恢复会操作已删除或不存在的目标：解析不到真实路径时退回词法路径作队列键。 */
-  const key = await canonicalWriteKey(root, rawPath).catch(() => canonicalLockKeyOf(resolve(root, rawPath)))
-  return queueWrite(key, task)
-}
+/* 写锁实现位于不带查询串的 write-lock.js：动态 ?ide 加载的入口与静态加载的 turns.js 共用同一队列。
+   fs.js 继续转出 withWriteLock，兼容既有调用方与测试。 */
+export { withWriteLock }
 
 export function register(router, env) {
   /* Python 语言服务（LSP/pyright）：/lsp/definition API；Cmd+点击与悬停由客户端调用 */
@@ -1050,16 +1007,19 @@ export function register(router, env) {
     dropQuickFiles(root)
     assertNoWindowsReservedSegment(body.path)
     const absolute = await resolveProjectPath(root, body.path, { create: true })
-    if (body.kind === 'dir') {
-      await mkdir(absolute)
-      return { path: relativePath(root, absolute), kind: 'dir' }
-    }
-    const handle = await open(absolute, 'wx').catch((error) => {
-      if (error !== null && typeof error === 'object' && error.code === 'EEXIST') throw new ApiError('exists', '同名文件已存在', 409)
-      throw error
+    /* 新建与保存/重命名/上传共用目标路径锁：否则 open wx 可抢在 rename 的 lstat 判空与 rename 之间写入。 */
+    return withPathLock(absolute, async () => {
+      if (body.kind === 'dir') {
+        await mkdir(absolute)
+        return { path: relativePath(root, absolute), kind: 'dir' }
+      }
+      const handle = await open(absolute, 'wx').catch((error) => {
+        if (error !== null && typeof error === 'object' && error.code === 'EEXIST') throw new ApiError('exists', '同名文件已存在', 409)
+        throw error
+      })
+      await handle.close()
+      return { path: relativePath(root, absolute), kind: 'file' }
     })
-    await handle.close()
-    return { path: relativePath(root, absolute), kind: 'file' }
   })
 
   router.method('fs.rename', async (body) => {
@@ -1069,9 +1029,8 @@ export function register(router, env) {
     assertNoWindowsReservedSegment(body.nextPath)
     const source = await resolveProjectPath(root, body.path)
     const target = await resolveProjectPath(root, body.nextPath, { create: true })
-    /* 源与目标一起按规范键加锁：与 write/replace 串行，避免旧路径在 rename 后被并发保存复活 */
-    const lockKeys = await Promise.all([canonicalLockKeyOf(source), canonicalLockKeyOf(target)])
-    return queueWriteMany(lockKeys, async () => {
+    /* 源与目标一起按规范键加锁：与 write/replace/create/upload/copy 等串行，避免旧路径被并发保存复活或目标被抢占。 */
+    return withPathLocks([source, target], async () => {
       /* lstat：悬空软链也占着目标名，access 会误判未占用并把它悄悄覆盖成普通文件 */
       const occupied = await lstat(target).then(() => true, (error) => {
         if (error !== null && typeof error === 'object' && error.code === 'ENOENT') return false
@@ -1090,8 +1049,7 @@ export function register(router, env) {
     dropQuickFiles(root)
     const absolute = await resolveProjectPath(root, body.path)
     if (absolute === root) throw new ApiError('refuse', '不能删除项目根目录', 400)
-    const key = await canonicalLockKeyOf(absolute)
-    return queueWrite(key, async () => {
+    return withPathLock(absolute, async () => {
       await rm(absolute, { recursive: true, force: false })
       return { ok: true }
     })
@@ -1124,23 +1082,30 @@ export function register(router, env) {
         throw new ApiError('refuse', '不能把文件夹复制到自身内部', 400)
       }
       const base = basename(source)
-      let name = base
-      let target = join(targetDir, name)
+      const dot = base.lastIndexOf('.')
+      const stem = dot > 0 ? base.slice(0, dot) : base
+      const ext = dot > 0 ? base.slice(dot) : ''
       let suffix = 1
-      /* lstat：同名悬空软链也视为已占用，否则 cp 会撞 EEXIST 中断整批复制 */
-      while (await lstat(target).then(() => true, () => false)) {
-        const dot = base.lastIndexOf('.')
-        const stem = dot > 0 ? base.slice(0, dot) : base
-        const ext = dot > 0 ? base.slice(dot) : ''
-        name = `${stem} 副本${suffix > 1 ? ` ${suffix}` : ''}${ext}`
-        target = join(targetDir, name)
-        suffix += 1
-        if (suffix > 200) throw new ApiError('copy-name-failed', '无法生成目标文件名', 500)
-      }
       try {
-        await cp(source, target, { recursive: true, errorOnExist: true, force: false })
-        copied.push({ from: raw, to: relativePath(root, target) })
+        for (;;) {
+          const target = join(targetDir, suffix === 1 ? base : `${stem} 副本${suffix > 2 ? ` ${suffix - 1}` : ''}${ext}`)
+          /* 选名到 cp 结束整段持锁（源、目标目录与候选目标一起），并发复制/粘贴/新建/上传不会抢到同一个名字；
+             lstat：同名悬空软链也视为已占用，否则 cp 会撞 EEXIST 中断整批复制 */
+          const outcome = await withPathLocks([source, targetDir, target], async () => {
+            if (await lstat(target).then(() => true, () => false)) return { occupied: true }
+            await cp(source, target, { recursive: true, errorOnExist: true, force: false })
+            return { occupied: false, target }
+          })
+          if (outcome.occupied) {
+            if (suffix >= 200) throw new ApiError('copy-name-failed', '无法生成目标文件名', 500)
+            suffix += 1
+            continue
+          }
+          copied.push({ from: raw, to: relativePath(root, outcome.target) })
+          break
+        }
       } catch (error) {
+        if (error instanceof ApiError) throw error
         failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
       }
     }
@@ -1178,19 +1143,26 @@ export function register(router, env) {
         continue
       }
       const base = basename(source) || 'item'
-      let name = base
-      let target = join(targetDir, name)
       let suffix = 1
-      while (await stat(target).then(() => true, () => false)) {
-        name = suffix === 1 ? `${base} 副本` : `${base} 副本 ${suffix}`
-        target = join(targetDir, name)
-        suffix += 1
-        if (suffix > 200) throw new ApiError('copy-name-failed', '无法生成目标文件名', 500)
-      }
       try {
-        await cp(source, target, { recursive: true, errorOnExist: true, force: false })
-        copied.push({ from: raw, to: relativePath(root, target) })
+        for (;;) {
+          const target = join(targetDir, suffix === 1 ? base : `${base} 副本${suffix > 2 ? ` ${suffix - 1}` : ''}`)
+          /* 与 fs.copy 相同的锁内选名 + lstat：悬空软链占名也不能让 cp 报 EEXIST，并发粘贴不能互相覆盖 */
+          const outcome = await withPathLocks([source, targetDir, target], async () => {
+            if (await lstat(target).then(() => true, () => false)) return { occupied: true }
+            await cp(source, target, { recursive: true, errorOnExist: true, force: false })
+            return { occupied: false, target }
+          })
+          if (outcome.occupied) {
+            if (suffix >= 200) throw new ApiError('copy-name-failed', '无法生成目标文件名', 500)
+            suffix += 1
+            continue
+          }
+          copied.push({ from: raw, to: relativePath(root, outcome.target) })
+          break
+        }
       } catch (error) {
+        if (error instanceof ApiError) throw error
         failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
       }
     }
@@ -1503,7 +1475,7 @@ export function register(router, env) {
         return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
       }
       /* 读-改-写整个落在同一规范路径写锁内：等待期间文件可能被并发 write/replace 改过，必须锁内重读 */
-      return queueWrite(await canonicalLockKeyOf(absolute), async () => {
+      return withPathLock(absolute, async () => {
         const info = await stat(absolute).catch(() => undefined)
         if (info === undefined || !info.isFile() || info.size > fileSizeLimit) {
           return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
@@ -1583,7 +1555,7 @@ export function register(router, env) {
       if (actual === undefined) continue
       /* 批量分支与单点分支共用同一把按 realpath 建的写锁：读取、替换、写回必须整体原子，
          否则并发 write/replace 会在 await 间隙互相覆盖或绕过 revision 校验 */
-      const outcome = await queueWrite(await canonicalLockKeyOf(actual), async () => {
+      const outcome = await withPathLock(actual, async () => {
         const info = await stat(actual).catch(() => undefined)
         if (info === undefined || !info.isFile() || info.size > fileSizeLimit) return { kind: 'skip' }
         let buffer
@@ -1758,7 +1730,8 @@ export function register(router, env) {
       /* wx 本身就是原子占位：EEXIST 说明并发抢到同名，回循环改名，不把裸 EEXIST 抛成 500 */
       for (;;) {
         try {
-          await writeFile(target, data, { flag: 'wx' })
+          /* 每个候选目标单独入锁：rename 的 lstat 判空到 rename 之间不会被这里的 wx 抢写。 */
+          await withPathLock(target, () => writeFile(target, data, { flag: 'wx' }))
           break
         } catch (error) {
           if (error !== null && typeof error === 'object' && error.code === 'EEXIST') {
@@ -1784,9 +1757,11 @@ export function register(router, env) {
     dropQuickFiles(root)
     const absolute = await resolveProjectPath(root, body.path)
     if (absolute === root) throw new ApiError('refuse', '不能删除项目根目录', 400)
-    const info = await lstat(absolute)
-    await moveToTrash(absolute)
-    return { path: relativePath(root, absolute), kind: info.isDirectory() ? 'dir' : 'file' }
+    return withPathLock(absolute, async () => {
+      const info = await lstat(absolute)
+      await moveToTrash(absolute)
+      return { path: relativePath(root, absolute), kind: info.isDirectory() ? 'dir' : 'file' }
+    })
   })
 
   /** 在系统文件管理器里显示（macOS Finder / Windows 资源管理器 / Linux 文件管理器）。 */

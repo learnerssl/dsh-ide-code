@@ -47,6 +47,13 @@ function isExcludedDir(name) {
   return false
 }
 
+/** 按路径段排除候选目录；文件名本身（如合法文件 vendor/dist）不参与目录排除。 */
+function isExcludedCandidate(rel) {
+  const segments = String(rel).split('/')
+  segments.pop()
+  return segments.some((segment) => isExcludedDir(segment))
+}
+
 function lineColumnAt(text, index) {
   let line = 1
   let lastNewline = -1
@@ -268,7 +275,7 @@ async function phpClassPaths(root, fqcn) {
         timeout: 12000,
       })
       for (const rel of stdout.split('\0')) {
-        if (rel === '' || isExcludedDir(rel.split('/').pop() ?? '')) continue
+        if (rel === '' || isExcludedCandidate(rel)) continue
         if (SKIP_EXT.has(extensionOf(rel))) continue
         files.push(rel)
         if (files.length >= MAX_SCANNED) break

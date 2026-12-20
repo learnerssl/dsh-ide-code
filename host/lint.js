@@ -300,27 +300,39 @@ function fallbackEslintConfig() {
   }
 }
 
+/**
+ * 项目本地 flat config 只有 eslint v9+ 才真正读取 eslint.config.*。
+ * 本地 v8 / 缺失 / 加载失败都返回 null，交给内置 ESLint 8 回退。
+ */
+function projectFlatEslint(root, flatConfig, extraOptions) {
+  if (flatConfig === undefined) return null
+  try {
+    const projectRequire = createRequire(join(root, 'package.json'))
+    const version = projectRequire('eslint/package.json')?.version
+    const major = Number.parseInt(String(version), 10)
+    const projectModule = projectRequire('eslint')
+    const ProjectESLint = projectModule?.ESLint
+    if (typeof ProjectESLint !== 'function') return null
+    /* 真实 v8 暴露 configType === 'eslintrc'；版本号兜底覆盖没有该字段的 v8。 */
+    if (ProjectESLint.configType === 'eslintrc') return null
+    if (Number.isFinite(major) && major > 0 && major < 9) return null
+    return new ProjectESLint({ cwd: root, errorOnUnmatchedPattern: false, ...extraOptions })
+  } catch {
+    return null
+  }
+}
+
 /** 优先用项目自己的 eslint（支持 eslint.config.js / 自定义规则），否则用插件内置 ESLint。 */
 async function getEslint(root, signature = configSignature(root)) {
   const cached = eslintCache.get(root)
   if (cached !== undefined && cached.signature === signature) return cached.instance
-  let instance = null
   const flatConfig = FLAT_CONFIG_FILES.find((name) => existsSync(join(root, name)))
-  if (flatConfig !== undefined) {
-    try {
-      const projectRequire = createRequire(join(root, 'package.json'))
-      const projectModule = projectRequire('eslint')
-      const ProjectESLint = projectModule?.ESLint
-      if (typeof ProjectESLint === 'function') {
-        instance = new ProjectESLint({ cwd: root, errorOnUnmatchedPattern: false })
-      }
-    } catch {
-      instance = null
-    }
-  }
+  let instance = projectFlatEslint(root, flatConfig, {})
   if (instance === null) {
     try {
-      const legacy = hasLegacyRegexConfig(root) || flatConfig !== undefined
+      /* 内置 ESLint 8 不认 flat config；项目只有 eslint.config.* 时必须用 fallback 规则，
+         否则等同于“无配置”，no-undef 与 fix 全部失效。 */
+      const legacy = hasLegacyRegexConfig(root)
       instance = new ESLint({
         cwd: root,
         useEslintrc: true,
@@ -734,23 +746,11 @@ async function getEslintFixer(root) {
   const signature = configSignature(root)
   const cached = eslintFixCache.get(root)
   if (cached !== undefined && cached.signature === signature) return cached.instance
-  let instance = null
   const flatConfig = FLAT_CONFIG_FILES.find((name) => existsSync(join(root, name)))
-  if (flatConfig !== undefined) {
-    try {
-      const projectRequire = createRequire(join(root, 'package.json'))
-      const projectModule = projectRequire('eslint')
-      const ProjectESLint = projectModule?.ESLint
-      if (typeof ProjectESLint === 'function') {
-        instance = new ProjectESLint({ cwd: root, errorOnUnmatchedPattern: false, fix: true })
-      }
-    } catch {
-      instance = null
-    }
-  }
+  let instance = projectFlatEslint(root, flatConfig, { fix: true })
   if (instance === null) {
     try {
-      const legacy = hasLegacyRegexConfig(root) || flatConfig !== undefined
+      const legacy = hasLegacyRegexConfig(root)
       instance = new ESLint({
         cwd: root,
         useEslintrc: true,

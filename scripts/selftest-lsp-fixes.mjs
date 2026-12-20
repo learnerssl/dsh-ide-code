@@ -126,6 +126,13 @@ await test('quoteCmdToken 保持引号转义行为', () => {
   assert.equal(quoteCmdToken('plain'), 'plain')
   assert.equal(quoteCmdToken('C:\\Program Files\\tool.exe'), '"C:\\Program Files\\tool.exe"')
   assert.equal(quoteCmdToken('say "hi"'), '"say ""hi"""')
+  /* 空参数必须保留为一对引号；%VAR% 必须打断展开；引号前/结尾的反斜杠成对。 */
+  assert.equal(quoteCmdToken(''), '""')
+  assert.equal(quoteCmdToken('%PATH%'), '"%%cd:~,%PATH%%cd:~,%"')
+  assert.equal(quoteCmdToken('C:\\Program Files\\dir\\'), '"C:\\Program Files\\dir\\\\"')
+  assert.equal(quoteCmdToken('--x=1'), '"--x=1"')
+  assert.equal(quoteCmdToken('a;b'), '"a;b"')
+  assert.throws(() => quoteCmdToken('a\nb'), /换行/, '换行参数应被拒绝')
 })
 
 console.log('embedded script 语言别名')

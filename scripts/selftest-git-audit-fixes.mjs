@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+/**
+ * host/git.js 审计修复回归：push 远端优先级、stage/unstage 整批路径校验、
+ * HOME/.dsh 软链下的受管 worktree、checkout 拒绝 @{-1} 简写。
+ * 用法：node scripts/selftest-git-audit-fixes.mjs
+ */
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+import { ProjectRegistry } from '../host/context.js'
+import * as git from '../host/git.js'
+
+let passed = 0
+let failed = 0
+function check(name, condition, detail) {
+  if (condition) {
+    passed += 1
+    console.log(`  ok   ${name}`)
+  } else {
+    failed += 1
+    console.error(`  FAIL ${name}${detail === undefined ? '' : ` — ${detail}`}`)
+  }
+}
+
+function makeRouter() {
+  return { methods: new Map(), method(name, fn) { this.methods.set(name, fn) } }
+}
+
+async function call(router, name, body = {}) {
+  const fn = router.methods.get(name)
+  if (fn === undefined) throw new Error(`method not registered: ${name}`)
+  return await fn(body, {})
+}
+
+async function caught(promise) {
+  try {
+    await promise
+    return null
+  } catch (error) {
+    return error
+  }
+}
+
+async function tryCall(promise) {
+  try {
+    return { value: await promise, error: null }
+  } catch (error) {
+    return { value: null, error }
+  }
+}
+
+function runGit(cwd, args, options = {}) {
+  return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', ...options }).trim()
+}
+
+function initRepo(dir) {
+  mkdirSync(dir, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  runGit(dir, ['config', 'user.email', 'selftest@example.com'])
+  runGit(dir, ['config', 'user.name', 'ide selftest'])
+  writeFileSync(join(dir, 'README.md'), 'hello\n')
+  runGit(dir, ['add', 'README.md'])
+  runGit(dir, ['commit', '-q', '-m', 'init'])
+  return runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])
+}
+
+const temp = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-git-audit-')))
+const oldHome = process.env.HOME
+const oldUserProfile = process.env.USERPROFILE
+
+try {
+  const projects = new ProjectRegistry()
+  const router = makeRouter()
+  git.register(router, { projects })
+
+  /* ── 1. 无上游时 push 远端优先级：pushRemote > remote.pushDefault > branch.remote > origin ── */
+  console.log('git.push push-remote priority')
+  const pushCases = [
+    ['pushRemote', 'other', [['branch.main.pushRemote', 'other'], ['remote.pushDefault', 'backup'], ['branch.main.remote', 'origin']]],
+    ['pushDefault', 'other', [['branch.main.pushRemote', ''], ['remote.pushDefault', 'other'], ['branch.main.remote', 'origin']]],
+    ['branch.remote', 'other', [['branch.main.remote', 'other']]],
+    ['origin-default', 'origin', []],
+  ]
+  for (const [label, expected, configs] of pushCases) {
+    const root = join(temp, `push-${label}`)
+    const branch = initRepo(root)
+    const remotes = ['backup', 'origin', 'other']
+    for (const remote of remotes) {
+      const bare = join(temp, `push-${label}-${remote}.git`)
+      execFileSync('git', ['init', '--bare', '-q', bare])
+      runGit(root, ['remote', 'add', remote, bare])
+    }
+    for (const [key, value] of configs) {
+      runGit(root, ['config', key.replace('branch.main.', `branch.${branch}.`), value])
+    }
+    await projects.open(root)
+    const pushed = await tryCall(call(router, 'git.push', { root }))
+    const hasRef = (remote) => {
+      const bare = join(temp, `push-${label}-${remote}.git`)
+      try {
+        execFileSync('git', ['-C', bare, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { stdio: 'ignore' })
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pushedTo = remotes.filter(hasRef)
+    const upstream = runGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+    check(`push ${label} -> ${expected}`, pushed.error === null && pushedTo.length === 1 && pushedTo[0] === expected && upstream === `${expected}/${branch}`, JSON.stringify({ pushed: pushed.error?.message, pushedTo, upstream }))
+  }
+
+  /* ── 2. stage/unstage 先完整校验，混合或单个非法路径整批拒绝 ── */
+  console.log('git.stage / git.unstage invalid path')
+  const stageRoot = join(temp, 'stage-repo')
+  initRepo(stageRoot)
+  await projects.open(stageRoot)
+  writeFileSync(join(stageRoot, 'a.txt'), 'a\n')
+  writeFileSync(join(stageRoot, 'b.txt'), 'b\n')
+  runGit(stageRoot, ['add', 'a.txt', 'b.txt'])
+  runGit(stageRoot, ['commit', '-q', '-m', 'files'])
+  writeFileSync(join(stageRoot, 'a.txt'), 'a changed\n')
+  writeFileSync(join(stageRoot, 'b.txt'), 'b changed\n')
+
+  const stagedNames = () => runGit(stageRoot, ['diff', '--cached', '--name-only'])
+  const mixedStage = await caught(call(router, 'git.stage', { root: stageRoot, paths: ['a.txt', '../escape.txt'] }))
+  check('stage mixed valid+invalid rejects whole batch without staging', mixedStage?.code === 'bad-request' && mixedStage.message === 'path is invalid' && stagedNames() === '', JSON.stringify({ code: mixedStage?.code, message: mixedStage?.message, staged: stagedNames() }))
+  const singleStage = await caught(call(router, 'git.stage', { root: stageRoot, paths: ['../escape.txt'] }))
+  check('stage single invalid path rejected', singleStage?.code === 'bad-request' && singleStage.message === 'path is invalid' && stagedNames() === '', JSON.stringify({ code: singleStage?.code, message: singleStage?.message }))
+  const emptyStage = await caught(call(router, 'git.stage', { root: stageRoot, paths: [] }))
+  const missingStage = await caught(call(router, 'git.stage', { root: stageRoot }))
+  check('stage empty/non-array still reports paths is required', emptyStage?.message === 'paths is required' && missingStage?.message === 'paths is required', JSON.stringify({ empty: emptyStage?.message, missing: missingStage?.message }))
+
+  runGit(stageRoot, ['add', 'a.txt', 'b.txt'])
+  check('stage valid paths still works', stagedNames().split('\n').sort().join(',') === 'a.txt,b.txt', stagedNames())
+  const mixedUnstage = await caught(call(router, 'git.unstage', { root: stageRoot, paths: ['a.txt', '../escape.txt'] }))
+  check('unstage mixed valid+invalid rejects whole batch without unstaging', mixedUnstage?.code === 'bad-request' && mixedUnstage.message === 'path is invalid' && stagedNames().split('\n').sort().join(',') === 'a.txt,b.txt', JSON.stringify({ code: mixedUnstage?.code, message: mixedUnstage?.message, staged: stagedNames() }))
+  const singleUnstage = await caught(call(router, 'git.unstage', { root: stageRoot, paths: ['../escape.txt'] }))
+  check('unstage single invalid path rejected', singleUnstage?.code === 'bad-request' && singleUnstage.message === 'path is invalid' && stagedNames().split('\n').sort().join(',') === 'a.txt,b.txt', JSON.stringify({ code: singleUnstage?.code, message: singleUnstage?.message }))
+  const emptyUnstage = await caught(call(router, 'git.unstage', { root: stageRoot, paths: [] }))
+  check('unstage empty array still reports paths is required', emptyUnstage?.message === 'paths is required', emptyUnstage?.message)
+  await call(router, 'git.unstage', { root: stageRoot, paths: ['a.txt'] })
+  check('unstage valid path still works', stagedNames() === 'b.txt', stagedNames())
+
+  /* ── 3. HOME/.dsh 为软链/junction 时受管 worktree 仍可识别、合回、删除 ── */
+  console.log('worktree with symlinked HOME/.dsh')
+  const fakeHome = join(temp, 'home')
+  const realDsh = join(temp, 'real-dsh')
+  mkdirSync(fakeHome)
+  mkdirSync(realDsh)
+  symlinkSync(realDsh, join(fakeHome, '.dsh'), process.platform === 'win32' ? 'junction' : 'dir')
+  process.env.HOME = fakeHome
+  process.env.USERPROFILE = fakeHome
+  const wtRepo = join(temp, 'worktree-repo')
+  initRepo(wtRepo)
+  await projects.open(wtRepo)
+  const created = await call(router, 'git.worktreeCreate', { root: wtRepo })
+  const createdPath = resolve(created.path)
+  const listedAfterCreate = await call(router, 'git.worktrees', { root: wtRepo })
+  const managedRecord = listedAfterCreate.worktrees.find((item) => item.managed === true && item.branch === created.branch)
+  check('worktree created under symlinked .dsh is listed as managed', created.ok === true && existsSync(createdPath) && managedRecord !== undefined, JSON.stringify(listedAfterCreate.worktrees))
+
+  writeFileSync(join(createdPath, 'linked.txt'), 'via symlink home\n')
+  runGit(createdPath, ['add', 'linked.txt'])
+  runGit(createdPath, ['commit', '-q', '-m', 'linked change'])
+  const merged = await tryCall(call(router, 'git.worktreeMerge', { root: wtRepo, path: createdPath }))
+  check('worktree merge works under symlinked .dsh', merged.error === null && merged.value?.merged === true && existsSync(join(wtRepo, 'linked.txt')), merged.error?.message ?? JSON.stringify(merged.value))
+  const removed = await tryCall(call(router, 'git.worktreeRemove', { root: wtRepo, path: createdPath }))
+  check('worktree remove works under symlinked .dsh', removed.error === null && removed.value?.ok === true && !existsSync(createdPath), removed.error?.message ?? JSON.stringify(removed.value))
+
+  /* ── 4. checkout 拒绝 @{-1} 简写，正常分支切换不受影响 ── */
+  console.log('git.checkout shorthand rejection')
+  const coRoot = join(temp, 'checkout-repo')
+  const coBranch = initRepo(coRoot)
+  await projects.open(coRoot)
+  runGit(coRoot, ['checkout', '-q', '-b', 'side'])
+  runGit(coRoot, ['checkout', '-q', coBranch])
+  /* 当前在 coBranch，@{-1} 指向 side；再切到 side 让 @{-1} 指向 coBranch */
+  runGit(coRoot, ['checkout', '-q', 'side'])
+  const shorthand = await caught(call(router, 'git.checkout', { root: coRoot, branch: '@{-1}' }))
+  const headAfter = runGit(coRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  check('checkout rejects @{-1} shorthand and stays on current branch', shorthand !== null && ['branch-invalid', 'branch-missing'].includes(shorthand.code) && headAfter === 'side', JSON.stringify({ code: shorthand?.code, message: shorthand?.message, headAfter }))
+  const normal = await tryCall(call(router, 'git.checkout', { root: coRoot, branch: coBranch }))
+  check('checkout normal branch still works', normal.error === null && normal.value?.ok === true && normal.value?.branch === coBranch && runGit(coRoot, ['rev-parse', '--abbrev-ref', 'HEAD']) === coBranch, normal.error?.message ?? JSON.stringify(normal.value))
+} finally {
+  if (oldHome === undefined) delete process.env.HOME
+  else process.env.HOME = oldHome
+  if (oldUserProfile === undefined) delete process.env.USERPROFILE
+  else process.env.USERPROFILE = oldUserProfile
+  rmSync(temp, { recursive: true, force: true })
+}
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed === 0 ? 0 : 1)

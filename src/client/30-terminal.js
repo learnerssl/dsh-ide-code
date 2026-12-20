@@ -1596,6 +1596,8 @@ G.TerminalPane = function TerminalPane(props) {
   const [activeId, setActiveId] = useState(null)
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
+  /* terminal.list 恢复期间阻止任何入口新建终端，避免列表返回时覆盖新建会话或留下孤儿 PTY */
+  const [restoring, setRestoring] = useState(true)
   const [hasSelection, setHasSelection] = useState(false)
   const [lastTask, setLastTask] = useState(null)
   const taskTargetRef = useRef(null)
@@ -1609,6 +1611,7 @@ G.TerminalPane = function TerminalPane(props) {
   const activeRef = useRef(activeId)
   /* 正在创建终端的占位按 root + 代次隔离，避免旧项目的迟到请求挡住新项目补建 */
   const creatingRef = useRef(null)
+  const restoringRef = useRef(true)
   const bootRef = useRef(0)
   const aliveRef = useRef(true)
   const hasSelectionActiveRef = useRef(activeId)
@@ -1684,7 +1687,7 @@ G.TerminalPane = function TerminalPane(props) {
   const createSession = useCallback(async (generation = bootRef.current) => {
     const targetRoot = rootRef.current
     const activeCreation = creatingRef.current
-    if (targetRoot === null || (activeCreation !== null && activeCreation.root === targetRoot && activeCreation.generation === generation)) return null
+    if (targetRoot === null || restoringRef.current || (activeCreation !== null && activeCreation.root === targetRoot && activeCreation.generation === generation)) return null
     const token = { root: targetRoot, generation }
     creatingRef.current = token
     setCreating(true)
@@ -1731,6 +1734,8 @@ G.TerminalPane = function TerminalPane(props) {
     const stale = () => !aliveRef.current || bootRef.current !== generation || rootRef.current !== root
     creatingRef.current = null
     setCreating(false)
+    restoringRef.current = root !== null
+    setRestoring(root !== null)
     setError('')
     taskTargetRef.current = null
     pendingInputRef.current = []
@@ -1748,6 +1753,8 @@ G.TerminalPane = function TerminalPane(props) {
         if (stale()) return
         const list = Array.isArray(value?.terminals) ? value.terminals : []
         if (list.length === 0) {
+          restoringRef.current = false
+          setRestoring(false)
           await createSession(generation)
           return
         }
@@ -1763,8 +1770,12 @@ G.TerminalPane = function TerminalPane(props) {
         }
         setSessions(restored)
         if (restored.length > 0) setActiveId(restored[0].id)
+        restoringRef.current = false
+        setRestoring(false)
       } catch (listError) {
         if (stale()) return
+        restoringRef.current = false
+        setRestoring(false)
         setError(G.errorText(listError))
       }
     })()
@@ -1812,7 +1823,7 @@ G.TerminalPane = function TerminalPane(props) {
       drainPending()
       const activeCreation = creatingRef.current
       const busy = activeCreation !== null && activeCreation.root === rootRef.current && activeCreation.generation === bootRef.current
-      if (rootRef.current !== null && sessionsRef.current.length === 0 && !busy) void createSession()
+      if (rootRef.current !== null && sessionsRef.current.length === 0 && !busy && !restoringRef.current) void createSession()
     })
     // drainPending 只依赖 ref，无需列为依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1852,6 +1863,11 @@ G.TerminalPane = function TerminalPane(props) {
   const closeSession = useCallback((id) => {
     const targetRoot = rootRef.current
     selectionTabsRef.current.delete(id)
+    const target = taskTargetRef.current
+    if (target !== null && target.channelId === id) {
+      taskTargetRef.current = null
+      setLastTask(null)
+    }
     const remaining = sessionsRef.current.filter((item) => item.id !== id)
     setSessions(remaining)
     setActiveId((current) => {
@@ -1918,9 +1934,13 @@ G.TerminalPane = function TerminalPane(props) {
       return
     }
     const targetId = taskTargetRef.current === null ? null : taskTargetRef.current.channelId
-    const target = typeof targetId === 'string' ? channelsRef.current.get(targetId) : undefined
-    const active = activeRef.current === null ? undefined : channelsRef.current.get(activeRef.current)
-    const entry = target === undefined ? active : target
+    const currentRoot = rootRef.current
+    const generation = bootRef.current
+    const liveEntry = (candidate) => candidate !== undefined && candidate !== null && candidate.root === currentRoot && candidate.generation === generation ? candidate : undefined
+    /* 任务已绑定终端时只认那个 channel；取不到就报空，绝不回退到活动终端冒充任务输出 */
+    const entry = targetId === null
+      ? liveEntry(activeRef.current === null ? undefined : channelsRef.current.get(activeRef.current))
+      : liveEntry(typeof targetId === 'string' ? channelsRef.current.get(targetId) : undefined)
     const channel = entry === undefined ? null : entry.channel
     const output = channel !== null && channel !== undefined && typeof channel.getOutput === 'function' ? channel.getOutput() : ''
     const targetState = taskTargetRef.current
@@ -1969,7 +1989,7 @@ G.TerminalPane = function TerminalPane(props) {
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, height: '100%' } },
-        h(G.Button, { icon: 'plus', disabled: creating, onClick: () => void createSession() }, t('terminal.new')),
+        h(G.Button, { icon: 'plus', disabled: creating || restoring, onClick: () => void createSession() }, t('terminal.new')),
       )
     }
     const views = []
@@ -1995,7 +2015,7 @@ G.TerminalPane = function TerminalPane(props) {
     return views
   })()
 
-  const canCreate = root !== null && assets.status !== 'loading' && sessions.length < 8 && creating !== true
+  const canCreate = root !== null && assets.status !== 'loading' && sessions.length < 8 && creating !== true && restoring !== true
 
   return h(
     'div',

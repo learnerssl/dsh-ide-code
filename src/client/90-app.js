@@ -630,6 +630,15 @@ G.createNavigationHistory = function createNavigationHistory(limit) {
    通用 G.Modal 自带初始输入框聚焦，这里若发现焦点已在 dialog 内就不抢走。 */
 G.useModalFocus = function useModalFocus(active, containerRef, options) {
   const restoreFocusRef = useRef(null)
+  const triggerFocusRef = useRef(null)
+  const activeRef = useRef(false)
+  /* 子组件（如 G.Modal）的 useLayoutEffect 会先于本 hook 的 passive effect 聚焦输入框，
+     等 effect 执行时 activeElement 已被改成弹窗控件；必须在渲染阶段提前记录触发控件。 */
+  if (active === true && activeRef.current !== true) {
+    const doc = containerRef?.current?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+    triggerFocusRef.current = doc?.activeElement ?? null
+  }
+  activeRef.current = active === true
   useEffect(() => {
     if (active !== true) return undefined
     const selector = options?.selector ?? ''
@@ -640,7 +649,8 @@ G.useModalFocus = function useModalFocus(active, containerRef, options) {
         ? root
         : (typeof root.querySelector === 'function' ? root.querySelector(selector) : null)
     const doc = dialog?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
-    restoreFocusRef.current = doc?.activeElement ?? null
+    restoreFocusRef.current = triggerFocusRef.current ?? doc?.activeElement ?? null
+    triggerFocusRef.current = null
     let timer = null
     const onKey = (event) => { G.trapModalTab(dialog, event) }
     if (dialog !== null && typeof dialog.addEventListener === 'function') dialog.addEventListener('keydown', onKey)
@@ -879,8 +889,13 @@ G.IdeApp = function IdeApp(props) {
   const workspaceDialogRef = useRef(null)
   const sessionsDialogRef = useRef(null)
   const aiTurnsDialogRef = useRef(null)
+  const branchDialogRef = useRef(null)
+  const lspGuideRef = useRef(null)
   const [aiTurnsOpen, setAiTurnsOpen] = useState(false)
   const [lspGuide, setLspGuide] = useState(null)
+  /* 更上层弹窗的 Esc 监听常驻在 App 挂载时注册，用 ref 读最新打开状态，避免重新注册落到 G.Modal 之后 */
+  const shellOverlayStateRef = useRef({ shortcutsOpen: false, aiTurnsOpen: false, lspGuide: null })
+  shellOverlayStateRef.current = { shortcutsOpen, aiTurnsOpen, lspGuide }
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => (typeof G.onboarding?.dismissed === 'function' ? G.onboarding.dismissed() : false))
   /* 保存流水线两个开关（整理 / 自检）：状态栏可点，偏好存 localStorage */
   const [pipelinePrefs, setPipelinePrefs] = useState(() => (typeof G.savePipeline?.read === 'function' ? G.savePipeline.read() : { format: true, lint: true }))
@@ -1487,24 +1502,17 @@ G.IdeApp = function IdeApp(props) {
       const nextTab = { ...doc, identity: ++tabIdentityRef.current, savedContent: doc.content, dirty: false, savedRevision: doc.revision }
       const targetPath = ideNormalizeProjectPath(doc.path ?? path)
       if (preview === true) {
-        /* 预览标签全局只有一个：找到干净的那个原地替换，不新增标签 */
-        const previewTab = tabs.find((tab) => tab.preview === true && tab.dirty !== true && tab.kind !== 'diff' && tab.kind !== 'history')
-        if (previewTab !== undefined) {
+        /* 读盘期间标签可能已被编辑、固定或关闭：预览替换与 buffer 清理都以 setTabs 的当前态为准。
+           目标已存在则不动；干净且无未同步缓冲的预览才原地替换；已变脏/固定/关闭的路径绝不 drop 或复活。 */
+        setTabs((current) => {
+          if (current.some((tab) => ideNormalizeProjectPath(tab.path) === targetPath)) return current
+          const previewTab = current.find((tab) => tab.preview === true && tab.dirty !== true && tab.kind !== 'diff' && tab.kind !== 'history' && hasEditorBuffer(tab.path) !== true)
+          if (previewTab === undefined) return [...current, { ...nextTab, preview: true }]
           dropEditorBuffer(previewTab.path)
-          const replacedPath = ideNormalizeProjectPath(doc.path ?? path)
-          setTabs((current) => current.map((tab) => (
-            tab.path === previewTab.path ? { ...nextTab, preview: true } : tab
-          )))
-          recordNav(navFrom, { path: replacedPath, line: 1, column: 1 })
-          activePathRef.current = replacedPath
-          setActivePath(replacedPath)
-          return true
-        }
-        setTabs((current) => (
-          current.some((tab) => ideNormalizeProjectPath(tab.path) === ideNormalizeProjectPath(doc.path ?? path))
-            ? current
-            : [...current, { ...nextTab, preview: true }]
-        ))
+          return current.map((tab) => (
+            tab === previewTab || tab.path === previewTab.path ? { ...nextTab, preview: true } : tab
+          ))
+        })
       } else {
         /* 用函数式更新去重：并发/恢复场景下闭包里的 tabs 可能还没刷新，直接追加会产生重复标签 */
         setTabs((current) => (
@@ -4187,10 +4195,11 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [openProjectPath, closeWorkspaceDialog, showBanner])
 
-  /* ── Esc 关闭所有弹窗/提示框（优先级：模态 > 工作区 > 分支 > 会话切换 > 快捷键） ── */
+  /* ── Esc 关闭基础弹窗（优先级：模态 > 工作区 > 分支 > 会话切换）；更上层弹窗见下方独立监听 ── */
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.key !== 'Escape') return
+      if (shortcutsOpen === true || aiTurnsOpen === true || lspGuide !== null) return
       const close = () => {
         event.preventDefault()
         event.stopPropagation()
@@ -4216,15 +4225,10 @@ G.IdeApp = function IdeApp(props) {
         setSessionsOpen(false)
         return
       }
-      if (shortcutsOpen === true) {
-        close()
-        setShortcutsOpen(false)
-        return
-      }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [modal, workspaceDialog, branchMenu, sessionsOpen, shortcutsOpen, closeWorkspaceDialog, closeBranchMenu])
+  }, [modal, workspaceDialog, branchMenu, sessionsOpen, shortcutsOpen, aiTurnsOpen, lspGuide, closeWorkspaceDialog, closeBranchMenu])
 
   /* 经典界面里切换工作区时：当前主视图会话的 cwd 变化 → 跟随打开对应项目 */
   const lastSessionCwdRef = useRef(null)
@@ -4925,6 +4929,7 @@ G.IdeApp = function IdeApp(props) {
   /* 原生快捷键服务派发到当前 App 的动作表（IDE 模式内有效）。 */
   useEffect(() => {
     const dispatch = (action) => {
+      if (G.ideShortcutsBlocked(action) === true) return
       const handler = ideShortcutHandlers[action]
       if (typeof handler !== 'function') return
       handler()
@@ -4946,20 +4951,26 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [ideShortcutHandlers])
 
-  /* 快捷键说明弹窗：Esc 关闭 */
+  /* 更上层弹窗（快捷键说明 / AI 轮次 / LSP 指南）：Esc 只关最上面一层。
+     监听器常驻在 App 挂载时注册，捕获阶段早于后来挂载的 G.Modal 内层监听，
+     stopImmediatePropagation 阻止同一次 Esc 连带关闭下层弹窗。 */
   useEffect(() => {
-    if (shortcutsOpen !== true && aiTurnsOpen !== true && lspGuide === null) return undefined
     const onKey = (event) => {
       if (event.key !== 'Escape') return
+      const open = shellOverlayStateRef.current
+      let closeLayer = null
+      if (open.lspGuide !== null) closeLayer = () => setLspGuide(null)
+      else if (open.aiTurnsOpen === true) closeLayer = () => setAiTurnsOpen(false)
+      else if (open.shortcutsOpen === true) closeLayer = () => setShortcutsOpen(false)
+      if (closeLayer === null) return
       event.preventDefault()
       event.stopPropagation()
-      setShortcutsOpen(false)
-      setAiTurnsOpen(false)
-      setLspGuide(null)
+      if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
+      closeLayer()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [shortcutsOpen, aiTurnsOpen, lspGuide])
+  }, [])
 
   /* 快捷键弹窗焦点：打开时移入弹窗并循环 Tab，关闭时还给原来的控件。 */
   useEffect(() => {
@@ -4989,6 +5000,8 @@ G.IdeApp = function IdeApp(props) {
   G.useModalFocus(workspaceDialog !== null, workspaceDialogRef)
   G.useModalFocus(sessionsOpen === true, sessionsDialogRef)
   G.useModalFocus(aiTurnsOpen === true, aiTurnsDialogRef)
+  G.useModalFocus(branchMenu !== null, branchDialogRef)
+  G.useModalFocus(lspGuide !== null, lspGuideRef, { selector: '.ide-lsp-guide' })
 
   useEffect(() => {
     if (tabMenu === null) return undefined
@@ -5923,7 +5936,14 @@ G.IdeApp = function IdeApp(props) {
           },
           h(
             'div',
-            { className: 'ide-branch-dialog', onMouseDown: (event) => event.stopPropagation() },
+            {
+              className: 'ide-branch-dialog',
+              ref: branchDialogRef,
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': t('git.branchesTitle'),
+              onMouseDown: (event) => event.stopPropagation(),
+            },
             h(
               'div',
               { className: 'ide-branch-dialog-head' },
@@ -6086,7 +6106,7 @@ G.IdeApp = function IdeApp(props) {
     G.portal(sessionsOpen ? renderSessionsDialog() : null),
     G.portal(shortcutsOpen ? renderShortcutsDialog() : null),
     G.portal(aiTurnsOpen ? renderAiTurnsDialog() : null),
-    G.portal(lspGuide === null ? null : h(G.LspGuideDialog, { info: lspGuide, onClose: () => setLspGuide(null) })),
+    G.portal(lspGuide === null ? null : h('div', { ref: lspGuideRef, style: { display: 'contents' } }, h(G.LspGuideDialog, { info: lspGuide, onClose: () => setLspGuide(null) }))),
   )
 
   function renderShortcutsDialog() {

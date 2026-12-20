@@ -619,8 +619,11 @@ if (windowStub.__IDE_CODE__?.G?.gitGraphLayout !== undefined) {
     graphG.gitGraphParentLane(cross.rows[0], 'c1', cross.rows, cross.hashRow) === 1 &&
     graphG.gitGraphParentLane(cross.rows[0], 'c2', cross.rows, cross.hashRow) === 0,
     `c1=${graphG.gitGraphParentLane(cross.rows[0], 'c1', cross.rows, cross.hashRow)} c2=${graphG.gitGraphParentLane(cross.rows[0], 'c2', cross.rows, cross.hashRow)}`)
+  /* 新泳道压缩保留 c0 在 0 列：上一行 c1 的父提交属于下一行 lanesAfter，不再被旧压缩推到 1 列 */
+  check('gitGraphParentLane uses next-row parent lane without compression drift',
+    graphG.gitGraphParentLane(cross.rows[2], 'c0', cross.rows, cross.hashRow) === 0)
   check('gitGraphParentLane falls back to hashRow when parent absent from next row',
-    graphG.gitGraphParentLane(cross.rows[2], 'c0', cross.rows, cross.hashRow) === 1)
+    graphG.gitGraphParentLane({ lanesAfter: [] }, 'c0', cross.rows, cross.hashRow) === cross.rows[cross.hashRow.get('c0')].lane)
 
   const single = graphG.gitGraphLayout([{ hash: 'a', parents: [] }])
   check('gitGraphLayout single commit', single.laneCount === 1 && single.rows[0].lane === 0)

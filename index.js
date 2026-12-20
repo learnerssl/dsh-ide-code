@@ -4,8 +4,9 @@
  * 能力：项目 / 文件 / Git / SSH / 终端 / AI 聊天 / 静态资产，统一走 host/context.js 的
  * router（鉴权、项目白名单、WebSocket、SSE）。
  *
- * Host 模块按「代（generation）」动态 import：每次请求前比较 host/*.js 的 mtime，
- * 变化时重新 import 并整体替换旧 scope —— 因此修改 host 代码后无需重启 Harness。
+ * Host 入口按「代（generation）」动态 import：每次请求前只比较 MODULE_FILES 中 10 个入口文件的 mtime，
+ * 变化时用 ?ide=<generation> 重新 import 这些入口并整体替换旧 scope；入口的静态依赖不参与重载，
+ * 因此修改入口文件后无需重启，修改静态依赖（如 host/context.js、host/write-lock.js）后仍需重启 Harness。
  */
 import { statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -26,7 +27,7 @@ function existingModuleFiles() {
   })
 }
 
-/** host 目录内容签名：文件 mtimeMs 变化即触发重载。 */
+/** MODULE_FILES 入口文件签名：入口 mtimeMs 变化才触发重载（静态依赖不在此签名内）。 */
 function hostSignature() {
   try {
     return existingModuleFiles()

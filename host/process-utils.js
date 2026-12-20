@@ -87,9 +87,30 @@ export function resolveExecutable(command, root = '', options = {}) {
 
 export function quoteCmdToken(value) {
   const text = String(value)
-  if (!/[\s"&|<>^()]/.test(text)) return text
-  /* cmd.exe 不把反斜杠当转义符，引号内双引号用 `""` 表示。 */
-  return `"${text.replace(/"/g, '""')}"`
+  /* cmd.exe 会把 CR/LF 当命令分隔符，任何参数都不应带换行。 */
+  if (/[\r\n]/.test(text)) throw new TypeError('cmd.exe 参数不能包含换行')
+  /* 与 cross-spawn 的 metaChars 集合对齐：未加引号时这些字符会被 cmd 当成分隔符/元字符。 */
+  if (text !== '' && !/[\s%()[\]!^"`<>&|;,=*?]/.test(text)) return text
+  /* 微软 C 运行时规则：双引号前的反斜杠要成对，结尾反斜杠也要成对；
+     cmd.exe 不用反斜杠转义引号，双引号自身用 `""` 表示。 */
+  let quoted = '"'
+  let backslashes = 0
+  for (const ch of text) {
+    if (ch === '\\') {
+      backslashes += 1
+      continue
+    }
+    if (ch === '"') {
+      quoted += `${'\\'.repeat(backslashes * 2)}""`
+    } else {
+      quoted += `${'\\'.repeat(backslashes)}${ch}`
+    }
+    backslashes = 0
+  }
+  quoted += `${'\\'.repeat(backslashes * 2)}"`
+  /* `%VAR%` 在双引号内也会展开；`%%cd:~,%` 在 cmd 解析后变成空串的百分号写法，
+     用来打断变量展开（与 cross-spawn 的 batchArgument 同一策略）。 */
+  return quoted.replace(/%/g, '%%cd:~,%')
 }
 
 export function spawnExternal(exe, args, options = {}) {

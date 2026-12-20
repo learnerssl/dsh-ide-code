@@ -620,7 +620,7 @@ G.ChatPanel = function ChatPanel(props) {
   /* ── 会话库读写 ───────────────────────────────────────────────────── */
   const persist = useCallback((nextConversations, nextActiveId) => {
     const ok = ideChatSaveStore(rootRef.current, nextConversations, nextActiveId)
-    if (!ok) setNotice('本地对话历史保存失败：浏览器存储空间不足。')
+    setNotice(ok ? '' : '本地对话历史保存失败：浏览器存储空间不足。')
     return ok
   }, [])
 
@@ -628,6 +628,7 @@ G.ChatPanel = function ChatPanel(props) {
   useEffect(() => {
     if (loadedRootRef.current === root) return
     const current = streamRef.current
+    let saved = true
     /* 先把 60ms 攒批里的增量落进状态并保存到旧项目，再中止流、切到新项目 */
     if (current !== null) {
       flushDelta()
@@ -645,7 +646,7 @@ G.ChatPanel = function ChatPanel(props) {
       })
       conversationsRef.current = finalized
       setConversations(finalized)
-      persist(finalized, activeIdRef.current)
+      saved = persist(finalized, activeIdRef.current)
     }
     streamRef.current = null
     if (current !== null) {
@@ -675,7 +676,7 @@ G.ChatPanel = function ChatPanel(props) {
     setConversations(store.conversations)
     setActiveId(store.activeId)
     setHistoryOpen(false)
-    setNotice('')
+    if (saved) setNotice('')
     stickRef.current = true
     /* flushDelta 依赖的 mutateConversation/persist 都是稳定回调；此处不能把定义在下方的 flushDelta 放进依赖数组，否则渲染期 TDZ。 */
   }, [root, persist, t])
@@ -879,7 +880,6 @@ G.ChatPanel = function ChatPanel(props) {
     commitConversations(nextConversations, updated.id, true)
     /* 快捷提问用 overrideText 发送，不能把用户尚未发送的输入草稿一起清掉 */
     if (typeof overrideText !== 'string') setInput('')
-    setNotice('')
     setThinking(true)
     setStreaming(true)
     stickRef.current = true
@@ -941,7 +941,6 @@ G.ChatPanel = function ChatPanel(props) {
     const next = [conversation, ...current].slice(0, IDE_CHAT_CONVERSATION_LIMIT)
     commitConversations(next, conversation.id, true)
     setHistoryOpen(false)
-    setNotice('')
     window.setTimeout(() => {
       if (inputRef.current !== null) inputRef.current.focus()
     }, 0)
@@ -955,7 +954,6 @@ G.ChatPanel = function ChatPanel(props) {
     if (!exists) return
     activeIdRef.current = conversationId
     setActiveId(conversationId)
-    setNotice('')
     stickRef.current = true
     persist(conversationsRef.current, conversationId)
   }, [stopStream, persist])
@@ -974,7 +972,6 @@ G.ChatPanel = function ChatPanel(props) {
     const current = streamRef.current
     if (current !== null && current.conversationId === conversationId) stopStream()
     mutateConversation(conversationId, (conversation) => ({ ...conversation, messages: [], title: '', updatedAt: Date.now() }), true)
-    setNotice('')
     setHistoryOpen(false)
   }, [stopStream, mutateConversation])
 

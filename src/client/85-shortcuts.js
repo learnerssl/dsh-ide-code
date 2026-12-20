@@ -138,6 +138,28 @@ let ideShortcutHandlers = null
 G.shortcutServiceActive = null
 let ideShortcutBridgeInstalled = false
 
+/**
+ * IDE 快捷键是否应被弹窗拦截：IDE 内三类弹窗遮罩，或官方弹窗层写入的
+ * html[data-ide-external-modal]（59-dialog-layer.js）。仅快捷键帮助本身例外。
+ * DOM 桥、原生改派、registry.dispatch 补丁与 App dispatch 必须共用这一判断。
+ */
+G.ideShortcutsBlocked = function ideShortcutsBlocked(action) {
+  if (action === 'shortcuts') return false
+  try {
+    if (typeof document === 'undefined' || document === null) return false
+    const html = document.documentElement
+    if (html !== null && html !== undefined) {
+      if (typeof html.hasAttribute === 'function' && html.hasAttribute('data-ide-external-modal')) return true
+      if (html.dataset && html.dataset.ideExternalModal !== undefined && html.dataset.ideExternalModal !== null) return true
+    }
+    if (typeof document.querySelector === 'function'
+      && document.querySelector('html[data-ide-external-modal]') !== null) return true
+    return document.querySelector('.ide-modal-backdrop, .ide-session-backdrop, .ide-branch-dialog-backdrop') !== null
+  } catch {
+    return false
+  }
+}
+
 /** 在插件启动时安装一次全局捕获监听（早于任何 React 组件，稳定可复用）。 */
 G.installShortcutBridge = function installShortcutBridge() {
   if (typeof window === 'undefined' || window === null || typeof window.addEventListener !== 'function') return
@@ -186,12 +208,7 @@ G.installShortcutBridge = function installShortcutBridge() {
     if (action === 'commit' && G.isGitCommitInputFocused() !== true) return
     const handler = handlers[action]
     if (typeof handler !== 'function') return
-    try {
-      const modalOpen = document.querySelector('.ide-modal-backdrop, .ide-session-backdrop, .ide-branch-dialog-backdrop') !== null
-      if (modalOpen && action !== 'shortcuts') return
-    } catch {
-      /* ignore */
-    }
+    if (G.ideShortcutsBlocked(action) === true) return
     event.preventDefault()
     event.stopPropagation()
     try {
@@ -446,7 +463,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
       'edrv.toggleComment': 'commentLine',
       /* 桌面端 ⌘⇧P 被 main 进程截给「命令面板」，IDE 里直接接到我们自己的命令面板。 */
       'edrv.showCommands': 'commands',
-      'edrv.searchInFiles': 'panelExplorer',
+      'edrv.searchInFiles': 'panelSearch',
       'terminal.new': 'toggleTerminal',
       // 编辑器动作：edrv.* 抢占的 VS Code 键位，改派给 Monaco
       'edrv.addSelectionRef': 'editor:cursorUndo',
@@ -485,7 +502,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
         if (ideActive) {
           const actions = service.__ideCommandActions
           const mapped = actions === null || actions === undefined ? undefined : actions[id]
-          if (typeof mapped === 'string') {
+          if (typeof mapped === 'string' && G.ideShortcutsBlocked(mapped) !== true) {
             return {
               status: 'handled',
               run: () => {
@@ -596,7 +613,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
               if (shiftedPrimary && gesture?.code === 'KeyK') {
                 const active = document.activeElement
                 const inEditor = active !== null && active !== undefined && typeof active.closest === 'function' && active.closest('.monaco-editor') !== null
-                if (inEditor) {
+                if (inEditor && G.ideShortcutsBlocked('deleteLine') !== true) {
                   if (typeof consume === 'function') consume()
                   if (gesture?.repeat !== true) {
                     try { window.__ideIdeShortcutDispatch('deleteLine') } catch { /* ignore */ }
@@ -608,7 +625,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
                   return { status: 'handled', commandId: 'ide.ide.deleteLine' }
                 }
               }
-              if (plainPrimary && gesture?.code === 'KeyK') {
+              if (plainPrimary && gesture?.code === 'KeyK' && G.ideShortcutsBlocked('clearTerminal') !== true) {
                 try {
                   if ((window.__ideDispatchRemapLogs ?? 0) < 20) {
                     window.__ideDispatchRemapLogs = (window.__ideDispatchRemapLogs ?? 0) + 1

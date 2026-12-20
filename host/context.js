@@ -442,7 +442,7 @@ export function createRouter(ctx) {
               res.writeHead(200, {
                 'content-type': found.type,
                 'content-length': String(info.size),
-                'cache-control': found.cache ?? 'public, max-age=31536000, immutable',
+                'cache-control': found.cache ?? 'no-cache',
                 'x-content-type-options': 'nosniff',
               })
               if (req.method === 'HEAD') {

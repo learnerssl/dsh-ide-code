@@ -1725,12 +1725,21 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     return language
   }
 
-  /** 取（或创建）tab 对应的 model。已存在的同名 model 直接复用，避免重复注册 URI。 */
+  /** 取（或创建）tab 对应的 model。复用已存在的同名 model 前先对齐磁盘内容与语言，避免预加载的旧 model 被当成最新。 */
   function ideCreateModel(monaco, root, tab, content) {
     const uri = ideModelUri(monaco, root, tab.path)
     const language = ideResolveLanguage(monaco, tab.language)
     const existing = typeof monaco.editor.getModel === 'function' ? monaco.editor.getModel(uri) : null
-    if (existing !== null && existing !== undefined) return existing
+    if (existing !== null && existing !== undefined) {
+      try {
+        if (typeof existing.getValue === 'function' && existing.getValue() !== content) existing.setValue(content)
+        const currentLanguage = typeof existing.getLanguageId === 'function' ? existing.getLanguageId() : language
+        if (currentLanguage !== language && typeof monaco.editor.setModelLanguage === 'function') monaco.editor.setModelLanguage(existing, language)
+      } catch {
+        /* 对齐失败不抛出：下方 openTabModel 以 model.getValue() 登记 lastPropContent，不让旧内容被当成新磁盘内容 */
+      }
+      return existing
+    }
     const model = monaco.editor.createModel(content, language, uri)
     try {
       // 按语言给默认缩进（Go/Java 等 4 空格、Makefile 用 Tab），已有文件由 detectIndentation 自动跟随
@@ -1741,6 +1750,24 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     } catch {
       /* ignore */
     }
+    return model
+  }
+
+  /**
+   * 打开标签时取 model 并把「最近一次同步的内容」登记为 model 的真实内容。
+   * 复用预加载 model 时 ideCreateModel 已把内容/语言对齐；这里读回实际值，
+   * 保证 lastPropContent 不会比 model 新（否则保存时会把旧 model 当成磁盘内容写回）。
+   */
+  function ideOpenTabModel(monaco, root, tab, content, models, lastPropContents) {
+    const model = ideCreateModel(monaco, root, tab, content)
+    models.set(tab.path, model)
+    let actual = content
+    try {
+      if (typeof model.getValue === 'function') actual = model.getValue()
+    } catch {
+      /* 读不到实际内容时沿用打开内容 */
+    }
+    lastPropContents.set(tab.path, typeof actual === 'string' ? actual : content)
     return model
   }
 
@@ -2459,6 +2486,36 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     return { content: output, count: ranges.length }
   }
 
+  /**
+   * 把重命名结果写入已打开的 model，并像用户输入一样让 App 标脏/登记缓冲。
+   * 只有活动 model 的 pushEditOperations 会触发编辑器 onDidChangeModelContent；
+   * 非活动已打开 model 若不通知，关闭标签时会静默丢掉这次改名。
+   */
+  function ideApplyRenameEditsToModel(item, hooks) {
+    const model = item?.openModel
+    if (model === null || model === undefined) return
+    const options = hooks ?? {}
+    model.pushEditOperations([], [{ range: model.getFullModelRange(), text: item.applied.content }], () => null)
+    if (model === (options.activeModel ?? null)) return
+    if (typeof options.onLazyChange === 'function') {
+      options.onLazyChange(item.path, () => {
+        let value = item.applied.content
+        try {
+          if (!(typeof model.isDisposed === 'function' && model.isDisposed() === true) && typeof model.getValue === 'function') value = model.getValue()
+        } catch {
+          /* 读不到实际内容时退回已应用内容 */
+        }
+        if (options.lastPropContent instanceof Map) options.lastPropContent.set(item.path, value)
+        return value
+      })
+      return
+    }
+    if (typeof options.onChange === 'function') {
+      if (options.lastPropContent instanceof Map) options.lastPropContent.set(item.path, item.applied.content)
+      options.onChange(item.path, item.applied.content)
+    }
+  }
+
   /** 写未打开文件；任一失败或 checkOpen 抛出时，按写入后的 revision 回滚已落盘内容。 */
   async function ideWriteRenameFiles(planned, checkOpen, write) {
     const written = []
@@ -2849,11 +2906,17 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         }))
         let total = 0
         let touched = 0
+        const activeModel = editorRef.current?.getModel?.() ?? null
         for (const item of planned) {
           total += item.applied.count
           touched += 1
           if (item.openModel !== null && item.openModel !== undefined) {
-            item.openModel.pushEditOperations([], [{ range: item.openModel.getFullModelRange(), text: item.applied.content }], () => null)
+            ideApplyRenameEditsToModel(item, {
+              activeModel,
+              lastPropContent: lastPropContentRef.current,
+              onLazyChange: propsRef.current.onLazyChange,
+              onChange: propsRef.current.onChange,
+            })
           }
         }
         return { total, touched }
@@ -4053,14 +4116,12 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         if (model !== null && typeof model.isDisposed === 'function' && model.isDisposed()) model = null
         if (model === null) {
           try {
-            model = ideCreateModel(monaco, root, tab, content)
+            model = ideOpenTabModel(monaco, root, tab, content, modelsRef.current, lastPropContentRef.current)
           } catch (error) {
             setStatus('error')
             setMonacoError(G.errorText(error))
             return
           }
-          modelsRef.current.set(tab.path, model)
-          lastPropContentRef.current.set(tab.path, content)
           continue
         }
         const knownContent = lastPropContentRef.current.get(tab.path)
@@ -4698,7 +4759,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             const href = anchor.getAttribute('href') ?? ''
             if (href === '' || href.startsWith('#')) return
             const path = G.markdown.resolvePreviewLink(activeTab?.path ?? '', href)
-            if (path === null || /^https?:\/\//i.test(path) || path.startsWith('mailto:')) return
+            if (path === null || /^https?:\/\//i.test(path) || /^mailto:/i.test(path)) return
             event.preventDefault()
             G.bus.emit('editor:open-at', { path, line: 1, column: 1 })
           },
@@ -4906,6 +4967,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     formatRequestIsCurrent: ideFormatRequestIsCurrent,
     modelStillActive: ideModelStillActive,
     refreshPreloadModel: ideRefreshPreloadModel,
+    openTabModel: ideOpenTabModel,
+    applyRenameEditsToModel: ideApplyRenameEditsToModel,
     preloadTsDependencies: idePreloadTsDependencies,
     registerFormattingInfrastructure: ideRegisterFormattingInfrastructure,
     lineHistoryRange: ideLineHistoryRange,

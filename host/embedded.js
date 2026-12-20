@@ -358,8 +358,10 @@ function attributeValueContext(service, document, position) {
   if (captured === null || captured === undefined) return null
   const attribute = typeof captured.attribute === 'string' ? captured.attribute.toLowerCase() : ''
   if (!VALUE_ATTRIBUTES.has(attribute)) return null
-  const value = typeof captured.value === 'string' ? captured.value.trim() : ''
-  return { attribute, prefix: value }
+  const raw = typeof captured.value === 'string' ? captured.value : ''
+  /* 多 token 属性值（`class="wapper w"`）只按最后一个空白分隔词补全；尾部空白视为空串。 */
+  const prefix = /(\S*)$/.exec(raw)?.[1] ?? ''
+  return { attribute, prefix }
 }
 
 /**

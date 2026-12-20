@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { ApiError, badRequest } from './context.js'
-import { withWriteLock } from './fs.js'
+import { withWriteLock } from './write-lock.js'
 
 const run = promisify(execFile)
 const MAX_BUFFER = 32 * 1024 * 1024
@@ -54,7 +54,8 @@ function within(root, target) {
 }
 
 function safeJoin(root, rel) {
-  if (typeof rel !== 'string' || rel === '' || rel.includes('\0') || rel.includes('\\')) throw badRequest('path is invalid')
+  /* 反斜杠只在 Windows 是分隔符；POSIX 允许文件名里出现字面反斜杠，不能一概拒绝。 */
+  if (typeof rel !== 'string' || rel === '' || rel.includes('\0') || (process.platform === 'win32' && rel.includes('\\'))) throw badRequest('path is invalid')
   if (rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) throw badRequest('path is invalid')
   if (rel.split('/').some((part) => part === '' || part === '.' || part === '..')) throw badRequest('path is invalid')
   const absolute = resolve(root, ...rel.split('/'))
@@ -160,7 +161,12 @@ async function walkWorkspace(root, includeFiles) {
     }
     for (const entry of entries) {
       const rel = relDir === '' ? entry.name : `${relDir}/${entry.name}`
-      if (entry.isSymbolicLink()) continue
+      /* 非 Git 工作区也要让软链本身成为可见的叶条目，否则新建/替换/删除软链在快照里完全消失；
+         只记录链接路径，不递归进入软链目录。Git 分支传 includeFiles=false，行为保持不变。 */
+      if (entry.isSymbolicLink()) {
+        if (includeFiles) files.push(rel)
+        continue
+      }
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) queue.push(rel)
       } else if (includeFiles && entry.isFile()) {
@@ -235,7 +241,10 @@ async function snapshotWorkspaceLocked(root) {
       let abs
       try {
         abs = safeJoin(root, rel)
-      } catch {
+      } catch (error) {
+        /* 路径非法（例如 Windows 下含反斜杠/盘符的列目录结果）不能静默当成不存在：记录 unsupported，
+           让 diff/restore 保守拒绝该路径，而不是把本来存在的文件当作可覆盖的新增/删除。 */
+        entries[rel] = unsupportedSnapshotEntry('invalid-path', error)
         continue
       }
       let info
@@ -607,6 +616,41 @@ async function currentSnapshotEntry(abs) {
   return { hash: sha256(buffer), mode: info.mode & 0o777 }
 }
 
+/* Windows 的 rename 不能覆盖已有软链：先把当前目标改名为同目录唯一备份，再安装 temp。
+   安装失败时必须把备份改名回原路径（失败要显式报错并保留备份）；全部成功后才删除备份。
+   POSIX 不调用此函数，继续走原子替换的普通 rename。 */
+async function installRestoreTempOnWindows(abs, temp, cleanupTemp) {
+  const backup = join(dirname(abs), `.ide-ai-restore-backup-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
+  try {
+    await rename(abs, backup)
+  } catch (error) {
+    await cleanupTemp()
+    throw error
+  }
+  try {
+    await rename(temp, abs)
+  } catch (installError) {
+    let rollbackError = null
+    try {
+      await rename(backup, abs)
+    } catch (error) {
+      rollbackError = error
+    }
+    await cleanupTemp()
+    if (rollbackError !== null) {
+      const detail = (value) => (value instanceof Error ? value.message : String(value))
+      throw new ApiError('turn-restore-failed', `恢复失败且原文件回滚失败（备份保留在 ${backup}）：${detail(installError)}；回滚错误：${detail(rollbackError)}`, 500)
+    }
+    throw installError
+  }
+  try {
+    await rm(backup)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new ApiError('turn-restore-failed', `恢复成功但清理原文件备份失败（备份保留在 ${backup}）：${detail}`, 500)
+  }
+}
+
 async function restoreLocked(root, turnId, rawPath) {
   const manifest = await readManifest(root, turnId)
   if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
@@ -682,11 +726,14 @@ async function restoreLocked(root, turnId, rawPath) {
           const linkType = process.platform === 'win32' && base.linkType === 'dir' ? 'junction' : undefined
           let tempLink = false
           try {
-            /* 先建临时软链并 rename 原子替换，失败时原目标仍在，重试可继续。 */
+            /* 先建临时软链并 rename 原子替换；Windows 撤销旧软链前先备份，安装失败可回滚，重试可继续。 */
             await symlink(base.link, temp, linkType)
             tempLink = true
-            if (process.platform === 'win32' && current?.link !== undefined) await unlink(abs)
-            await rename(temp, abs)
+            if (process.platform === 'win32' && current?.link !== undefined) {
+              await installRestoreTempOnWindows(abs, temp, async () => { await unlink(temp).catch(() => {}) })
+            } else {
+              await rename(temp, abs)
+            }
             tempLink = false
           } catch (error) {
             if (tempLink) await unlink(temp).catch(() => {})
@@ -703,9 +750,12 @@ async function restoreLocked(root, turnId, rawPath) {
           /* 先写临时文件再 rename 原子替换；POSIX 的 rename 会替换软链本身，不需要预先删除目标。 */
           await writeFile(temp, buffer)
           tempReady = true
-          /* rename 在 Windows 上不能覆盖符号链接；临时文件就绪后才移除链接本身（不跟随目标）。 */
-          if (process.platform === 'win32' && current?.link !== undefined) await unlink(abs)
-          await rename(temp, abs)
+          /* rename 在 Windows 上不能覆盖符号链接；用同目录备份替换，安装失败回滚原软链（不跟随目标）。 */
+          if (process.platform === 'win32' && current?.link !== undefined) {
+            await installRestoreTempOnWindows(abs, temp, async () => { await unlink(temp).catch(() => {}) })
+          } else {
+            await rename(temp, abs)
+          }
           tempReady = false
         } catch (error) {
           if (tempReady) await unlink(temp).catch(() => {})

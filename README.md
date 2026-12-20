@@ -290,11 +290,12 @@ npm install --omit=dev
 # 构建 client.js（浏览器端零件按文件名顺序拼接）
 npm run build:client
 
-# 全量自测（九套）
+# 全量自测（Host + 客户端 + 各回归套件）
 npm test
 
-# 修改 host/*.js 后无需重启（请求级热重载）；修改 client 后重新构建并刷新页面
-# 例外：host/context.js 在 index.js 里是静态 import，改它要重启 DSH
+# 只有 index.js MODULE_FILES 列出的 host 入口（assets/dev/project/fs/git/turns/ssh/terminal/chat/open-with）参与请求级热重载
+# 其余 host 模块及其静态依赖（如 host/context.js、host/lsp.js、host/process-utils.js、host/format.js、host/write-lock.js）
+# 不随入口重新加载，修改后需重启 DSH；修改 client 后重新构建并刷新页面
 
 # 改图标：先改 icon.svg，再用同一份几何重画 PNG（Pillow，4 倍超采样）
 python3 scripts/render-icon.py               # 需要带 Pillow 的 python（见文件头说明）

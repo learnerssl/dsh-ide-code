@@ -94,23 +94,29 @@ G.resolveConflictText = function resolveConflictText(text, choice) {
   let mode = 'text'
   for (const line of source.split('\n')) {
     if (/^<{7}( |$)/u.test(line)) {
+      /* 新冲突块只能出现在普通文本里：嵌套/上一个块未收尾时直接判坏，避免重置状态后拼出半截内容 */
+      if (mode !== 'text') return null
       mode = 'ours'
       ours = []
       theirs = []
       continue
     }
-    if (mode !== 'text' && /^\|{7}( |$)/u.test(line)) {
+    if (/^\|{7}( |$)/u.test(line)) {
+      if (mode !== 'ours') return null
       mode = 'base'
       continue
     }
     /* 分隔线与 `<<<<<<<`/`=======` 配对：diff3 里 `|||||||` 之后也有 `=======`，
        所以从 ours 或 base 任一状态都要切到 theirs（只认 ours 会把对方的整段丢掉） */
-    if ((mode === 'ours' || mode === 'base') && /^={7}\s*$/u.test(line)) {
+    if (/^={7}\s*$/u.test(line)) {
+      if (mode !== 'ours' && mode !== 'base') return null
       mode = 'theirs'
       continue
     }
     /* diff3 的基线段只用来展示，合并时一律丢弃 */
-    if (mode !== 'text' && /^>{7}( |$)/u.test(line)) {
+    if (/^>{7}( |$)/u.test(line)) {
+      /* 必须已经经过 `=======` 进入 theirs，否则 ours 中直接出现结束标记会当成空 theirs 写回 */
+      if (mode !== 'theirs') return null
       if (choice === 'theirs') out.push(...theirs)
       else if (choice === 'ours') out.push(...ours)
       else out.push(...ours, ...theirs)

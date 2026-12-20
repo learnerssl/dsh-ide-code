@@ -214,7 +214,16 @@ function activeSessionId() {
 					if (editor && typeof editor.hasTextFocus === "function" && editor.hasTextFocus()) return editor;
 				} catch (_) {}
 			}
-			return editors.length === 1 ? editors[0] : null;
+			/* 不做单编辑器兜底：diff 编辑器、查找框/重命名输入框复制时不能接管主编辑器旧选区 */
+			return null;
+		}
+
+		/** Monaco uri.fsPath 已是解码后的路径；只有缺 fsPath 时才回退 uri.path，二者都不能再 decodeURIComponent。 */
+		function modelUriPath(model) {
+			const uri = model && model.uri;
+			if (!uri) return "";
+			const value = uri.fsPath ?? uri.path;
+			return value == null ? "" : String(value);
 		}
 
 		/** File path + selected line range + selected text from one Monaco editor.
@@ -227,9 +236,9 @@ function activeSessionId() {
     if (!model || !selection) return null;
     const text = model.getValueInRange(selection);
     if (!text) return null;
-    const rawPath = model.uri && model.uri.path ? String(model.uri.path) : "";
+    const rawPath = modelUriPath(model);
     const win = isWindows();
-    let absolute = decodeURIComponent(rawPath.replace(/^\//, ""));
+    let absolute = rawPath.replace(/^\//, "");
     if (win) absolute = absolute.replace(/\\/g, "/");
     if (absolute === "") return null;
     /* ide 的 model URI 是项目绝对路径；引用 chip 需要项目相对路径。
@@ -245,8 +254,12 @@ function activeSessionId() {
       const root = typeof G.projectRoot === "string" ? normalizeRoot(G.projectRoot) : "";
       const absoluteNorm = win && /^[A-Za-z]:\//.test(absolute) ? absolute[0].toLowerCase() + absolute.slice(1) : absolute;
       const rootNoSlash = root.replace(/^\//, "");
-      if (root !== "" && absoluteNorm.startsWith(root + "/")) path = absoluteNorm.slice(root.length + 1);
-      else if (rootNoSlash !== "" && absoluteNorm.startsWith(rootNoSlash + "/")) path = absoluteNorm.slice(rootNoSlash.length + 1);
+      /* Windows 盘符/目录大小写在主路径与项目根之间可能不同；仅比较时折叠大小写，返回路径保留原大小写 */
+      const probe = win ? absoluteNorm.toLowerCase() : absoluteNorm;
+      const rootProbe = win ? root.toLowerCase() : root;
+      const rootNoSlashProbe = win ? rootNoSlash.toLowerCase() : rootNoSlash;
+      if (root !== "" && probe.startsWith(rootProbe + "/")) path = absoluteNorm.slice(rootProbe.length + 1);
+      else if (rootNoSlash !== "" && probe.startsWith(rootNoSlashProbe + "/")) path = absoluteNorm.slice(rootNoSlashProbe.length + 1);
     } catch (_) {}
     if (path === "") return null;
     const startLine = Math.min(selection.startLineNumber, selection.endLineNumber);
@@ -313,6 +326,14 @@ function install(ctx) {
   if (!(target instanceof Element) || target.closest(".monaco-editor") === null) return;
   const editor = focusedEditor();
   if (editor === null) return;
+  /* 事件目标必须属于当前持有文本焦点的编辑器 DOM；查找/重命名输入框或独立 diff 编辑器不能被旧选区劫持 */
+  let dom = null;
+  try {
+    dom = typeof editor.getDomNode === "function" ? editor.getDomNode() : null;
+  } catch (_) {
+    return;
+  }
+  if (dom === null || dom === void 0 || (dom !== target && !(typeof dom.contains === "function" && dom.contains(target)))) return;
   const info = editorSelectionOf(editor);
   if (info === null) return;
   /* 引用判定：跨行选区一律算引用（哪怕首行/末行只选中半行）；
@@ -680,8 +701,8 @@ const onPaste = (event) => {
 				if (!model) continue;
 				try {
 					if (typeof model.isDisposed === "function" && model.isDisposed()) continue;
-					const raw = model.uri && model.uri.path ? String(model.uri.path) : "";
-					if (raw === "" || normalize(decodeURIComponent(raw)) !== wanted) continue;
+					const raw = normalize(modelUriPath(model));
+					if (raw === "" || raw !== wanted) continue;
 					return model;
 				} catch (_) {}
 			}

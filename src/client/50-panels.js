@@ -1006,10 +1006,13 @@ G.SearchPanel = function SearchPanel(props) {
   const [replaceError, setReplaceError] = useState('')
   const inputRef = useRef(null)
   const requestRef = useRef(0)
+  /* 与当前 render 条件一一对应的结果键：输入/选项/include/exclude 一改，旧结果立即失效 */
+  const [resultKey, setResultKey] = useState(null)
   const rootRef = useRef(root)
   rootRef.current = root
   const queryRef = useRef(query)
   queryRef.current = query
+  const searchKey = JSON.stringify([root, query.trim(), caseSensitive, regex, wholeWord, includeText, excludeText])
 
   const focusInput = useCallback(() => {
     const node = inputRef.current
@@ -1027,6 +1030,7 @@ G.SearchPanel = function SearchPanel(props) {
     if (text === '' || typeof root !== 'string' || root === '') {
       requestRef.current += 1
       setResult(null)
+      setResultKey(null)
       setStatus('idle')
       setError('')
       return
@@ -1034,6 +1038,10 @@ G.SearchPanel = function SearchPanel(props) {
     const seq = requestRef.current + 1
     requestRef.current = seq
     const searchRoot = root
+    const key = JSON.stringify([searchRoot, text, caseSensitive, regex, wholeWord, includeText, excludeText])
+    /* 新搜索开始即作废旧结果：loading 期间不能展示或替换上一轮结果 */
+    setResult(null)
+    setResultKey(null)
     setStatus('loading')
     setError('')
     try {
@@ -1052,10 +1060,12 @@ G.SearchPanel = function SearchPanel(props) {
       })
       if (seq !== requestRef.current || rootRef.current !== searchRoot) return
       setResult(found)
+      setResultKey(key)
       setStatus('ready')
     } catch (err) {
       if (seq !== requestRef.current || rootRef.current !== searchRoot) return
       setResult(null)
+      setResultKey(null)
       setError(G.errorText(err))
       setStatus('error')
     }
@@ -1070,10 +1080,17 @@ G.SearchPanel = function SearchPanel(props) {
     if (text === '') {
       requestRef.current += 1
       setResult(null)
+      setResultKey(null)
       setStatus('idle')
       setError('')
       return undefined
     }
+    /* 查询条件一旦变化，旧结果立刻作废；320ms 防抖窗口内也不允许按旧结果替换 */
+    requestRef.current += 1
+    setResult(null)
+    setResultKey(null)
+    setStatus('loading')
+    setError('')
     const timer = window.setTimeout(() => { void runSearch(text) }, 320)
     return () => window.clearTimeout(timer)
   }, [query, runSearch, root])
@@ -1086,7 +1103,10 @@ G.SearchPanel = function SearchPanel(props) {
   /* 换工作区：旧结果、错误和待确认的替换全部作废，不能把旧项目的查询带到新项目 */
   useEffect(() => {
     requestRef.current += 1
+    /* 清掉输入里的旧 query，避免切换 root 后防抖 effect 自动在新 root 上重搜旧词 */
+    setQuery('')
     setResult(null)
+    setResultKey(null)
     setStatus('idle')
     setError('')
     setReplaceError('')
@@ -1113,7 +1133,7 @@ G.SearchPanel = function SearchPanel(props) {
 
   /* 过滤掉用户手动「忽略」的匹配，并重新汇总数量 */
   const view = useMemo(() => {
-    if (result === null) return null
+    if (result === null || resultKey !== searchKey) return null
     const files = []
     let total = 0
     for (const file of result.files) {
@@ -1123,9 +1143,12 @@ G.SearchPanel = function SearchPanel(props) {
       total += matches.length
     }
     return { ...result, files, total }
-  }, [result, ignored, matchKey])
+  }, [result, resultKey, searchKey, ignored, matchKey])
 
   const renderedView = G.limitSearchRender(view, 100, 300)
+  /* 只有 ready 且结果确实对应当前条件时才允许替换 */
+  const resultCurrent = status === 'ready' && result !== null && resultKey === searchKey
+  const canReplace = !replacing && resultCurrent && view !== null && view.total > 0
 
   const summary = (() => {
     if (status === 'loading') return t('search.searching')
@@ -1188,7 +1211,7 @@ G.SearchPanel = function SearchPanel(props) {
   }, [replacing, props.onBeforeReplace, props.onFilesChanged, t])
 
   const requestReplaceAll = () => {
-    if (view === null || view.total === 0 || replacing) return
+    if (!canReplace || view === null) return
     setReplaceError('')
     /* 确认框必须绑定发起时的完整请求：工作区/查询/替换词在确认前变化都不能改用它 */
     setConfirming({
@@ -1219,11 +1242,15 @@ G.SearchPanel = function SearchPanel(props) {
       || payload.options.include !== includeText
       || payload.options.exclude !== excludeText
       || payload.dismissed.length !== ignored.size
+      || !payload.dismissed.every((key) => ignored.has(key))
     if (changed) return
+    /* 确认框停留期间结果被新搜索/条件变化作废，或结果数量已变：不能沿用旧确认数 */
+    if (!canReplace || view === null || view.total !== pending.count || view.files.length !== pending.files) return
     void applyReplace(payload)
   }
   const replaceFile = (file) => {
-    if (replacing) return
+    if (!canReplace || view === null) return
+    if (!view.files.some((item) => item.path === file.path)) return
     void applyReplace({
       root,
       query: query.trim(),
@@ -1234,7 +1261,9 @@ G.SearchPanel = function SearchPanel(props) {
     })
   }
   const replaceOne = (path, match) => {
-    if (replacing) return
+    if (!canReplace || view === null) return
+    const file = view.files.find((item) => item.path === path)
+    if (file === undefined || !file.matches.some((item) => item.line === match.line && item.column === match.column)) return
     void applyReplace({
       root,
       query: query.trim(),
@@ -1312,6 +1341,7 @@ G.SearchPanel = function SearchPanel(props) {
                     className: 'ide-search-file-replace',
                     title: t('search.replaceThisFile'),
                     role: 'button',
+                    'aria-disabled': canReplace ? undefined : true,
                     onClick: (event) => {
                       event.stopPropagation()
                       event.preventDefault()
@@ -1366,6 +1396,7 @@ G.SearchPanel = function SearchPanel(props) {
                             className: 'ide-search-row-action',
                             title: t('search.replaceOne'),
                             role: 'button',
+                            'aria-disabled': canReplace ? undefined : true,
                             onClick: (event) => {
                               event.stopPropagation()
                               event.preventDefault()
@@ -1500,7 +1531,7 @@ G.SearchPanel = function SearchPanel(props) {
                   type: 'button',
                   className: 'ide-search-action',
                   'data-primary': '',
-                  disabled: replacing || view === null || view.total === 0,
+                  disabled: !canReplace,
                   onClick: requestReplaceAll,
                 },
                 replacing ? t('search.replacing') : t('search.replaceAll'),
@@ -1635,7 +1666,18 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
       if (!isCurrent()) return
       props.onRestored?.()
     } catch (err) {
-      if (isCurrent()) setError(G.errorText(err))
+      if (!isCurrent()) return
+      /* 部分恢复失败时 Host 可能已回滚/更新了 manifest：先记下原错误，再刷新列表与通知父级，
+         刷新自身失败也不能吞掉原始恢复错误 */
+      const original = G.errorText(err)
+      try {
+        await refresh()
+        if (!isCurrent()) return
+        props.onRestored?.()
+      } catch {
+        /* 保留 original 覆盖刷新错误 */
+      }
+      if (isCurrent()) setError(original)
     } finally {
       if (isCurrent()) setPending(false)
     }
@@ -1726,6 +1768,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
+  const pendingRef = useRef(false)
+  pendingRef.current = pending
   const [message, setMessage] = useState('')
   const [discardArmed, setDiscardArmed] = useState(false)
   const [headMenu, setHeadMenu] = useState(null)
@@ -1792,6 +1836,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
 
   /* 外部刷新由父级仓库摘要统一发起，详情直接复用结果，避免同一令牌再发一次 git.status。 */
   useEffect(() => {
+    /* 自身操作进行中时，迟到的父级摘要不能覆盖详情刚刷新的状态 */
+    if (pendingRef.current) return
     if (props.summaryStatus !== undefined && props.summaryStatus !== null) setStatus(props.summaryStatus)
   }, [props.summaryStatus])
 
@@ -1968,8 +2014,13 @@ G.GitRepoDetail = function GitRepoDetail(props) {
         throw new Error(t('git.conflictNone'))
       }
       const merged = G.resolveConflictText(read.content, choice)
-      if (merged === null) throw new Error(t('git.conflictNone'))
-      await G.api('fs.write', { root, path: filePath, content: merged, expectedRevision: read.revision })
+      if (merged === null) {
+        /* 写盘成功但 stage 失败后的重试：文件已无冲突标记，直接暂存当前确认的冲突路径；
+           标记残缺（被截断）仍拒绝暂存 */
+        if (/^<{7}( |$)/mu.test(String(read.content ?? ''))) throw new Error(t('git.conflictNone'))
+      } else {
+        await G.api('fs.write', { root, path: filePath, content: merged, expectedRevision: read.revision })
+      }
       await G.api('git.stage', { root, repo: repoParam, paths: [target.path] })
       /* 落盘与暂存都成功才关弹层：中途失败时让用户看清是哪个文件、能重试 */
       setConflict(null)
@@ -2443,6 +2494,8 @@ G.GitPanel = function GitPanel(props) {
   const loadedRootRef = useRef(null)
   const activePathRef = useRef(null)
   activePathRef.current = activePath
+  /* 轮询请求代次：新轮询开始或详情回传新状态都会递增，过期轮询结果整体丢弃 */
+  const summarySeqRef = useRef(0)
   const onStatusRef = useRef(props.onStatus)
   onStatusRef.current = props.onStatus
 
@@ -2490,6 +2543,9 @@ G.GitPanel = function GitPanel(props) {
   useEffect(() => {
     if (!active || !workspaceRoot || repos === null || repos.length === 0) return undefined
     let cancelled = false
+    const seq = summarySeqRef.current + 1
+    summarySeqRef.current = seq
+    const stale = () => cancelled || seq !== summarySeqRef.current
     setRepoError('')
     void Promise.all(repos.map(async (repo) => {
       try {
@@ -2497,11 +2553,12 @@ G.GitPanel = function GitPanel(props) {
         return [repo.path, status]
       } catch (error) {
         /* 失败不能记成 null 后显示 0 处改动：保留上一次的摘要，并提示原因 */
-        setRepoError(G.errorText(error))
+        if (!stale()) setRepoError(G.errorText(error))
         return null
       }
     })).then((entries) => {
-      if (cancelled) return
+      /* 详情已回传更新状态（或已有更新一轮轮询）：旧轮询整体作废，不覆盖摘要也不回传上层 */
+      if (stale()) return
       const ok = entries.filter((entry) => entry !== null)
       setSummaries((current) => ({ ...current, ...Object.fromEntries(ok) }))
       /* 当前仓库详情直接复用这份摘要；同时把状态回传给上层标题栏/角标，令牌刷新不再让详情重发一次。 */
@@ -2526,6 +2583,8 @@ G.GitPanel = function GitPanel(props) {
   }, [workspaceRoot, active])
 
   const handleStatus = (value) => {
+    /* 详情刚刷新出的状态优先于在途轮询：递增代次让旧 git.status 结果失效 */
+    summarySeqRef.current += 1
     const repoPath = typeof value?.repo === 'string' ? value.repo : null
     if (repoPath !== null) setSummaries((current) => ({ ...current, [repoPath]: value }))
     let forwarded = value

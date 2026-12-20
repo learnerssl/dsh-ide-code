@@ -52,7 +52,10 @@ export function normalizeScriptLang(lang) {
  */
 function skipQuotedOrComment(content, index, lang) {
   const ch = content[index]
-  if (ch === '/' && content[index + 1] === '/') {
+  /* 普通 HTML `<style>` 是 CSS，`url(http://x)` 里的 `//` 不是注释；
+     只有 JS 与确实支持行注释的 SCSS/LESS 才把 `//` 跳到行尾。 */
+  const lineComment = lang === 'script' || lang === 'scss' || lang === 'less'
+  if (lineComment && ch === '/' && content[index + 1] === '/') {
     const end = content.indexOf('\n', index + 2)
     return end === -1 ? content.length : end
   }
@@ -78,6 +81,12 @@ function skipQuotedOrComment(content, index, lang) {
     return content.length
   }
   return -1
+}
+
+/** 内嵌块用于跳过字符串/注释的方言标记：script 一律按 JS，style 仅 SCSS/LESS 认 `//`。 */
+function commentLangOf(tagName, lang) {
+  if (tagName === 'script') return 'script'
+  return lang === 'scss' || lang === 'less' ? lang : 'style'
 }
 
 /**
@@ -273,7 +282,7 @@ export function embeddedBlocks(content, from = 0, to = content.length) {
     const openTag = content.slice(match.index, openEnd)
     const lang = langOfOpenTag(openTag)
     const innerStart = openEnd
-    const close = findCloseTag(content, innerStart, tagName, tagName === 'script' ? 'script' : 'style', to)
+    const close = findCloseTag(content, innerStart, tagName, commentLangOf(tagName, lang), to)
     const innerEnd = close === null ? to : close.closeStart
     blocks.push({
       tag: tagName,
@@ -342,7 +351,8 @@ function embeddedBlocksOutsidePhp(content, phpRanges) {
       continue
     }
     const openTag = content.slice(match.index, openEnd)
-    const close = findCloseTag(content, openEnd, tagName, tagName, content.length)
+    const lang = langOfOpenTag(openTag)
+    const close = findCloseTag(content, openEnd, tagName, commentLangOf(tagName, lang), content.length)
     if (close === null) {
       /* 没有闭合标签的块不算块：整篇扫的时候，截到文件尾会把后面的内容全划成 JS/CSS，
          诊断与格式化都会因此跑偏。真·未闭合的 `<script>` 由 HTML 诊断自己报。 */
@@ -356,7 +366,7 @@ function embeddedBlocksOutsidePhp(content, phpRanges) {
       innerStart: openEnd,
       innerEnd: close.closeStart,
       openTag,
-      lang: langOfOpenTag(openTag),
+      lang,
     })
     cursor = close.closeEnd
   }

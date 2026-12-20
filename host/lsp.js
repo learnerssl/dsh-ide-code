@@ -568,55 +568,67 @@ async function getSession(root, language) {
   if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
   /* 配置签名要读磁盘才能算，但占位必须同步登记：dropSessions 可能紧跟第一次请求调用。 */
   const pendingKey = `${server}\u0000${root}\u0000${language}`
-  const inflight = starting.get(pendingKey)
-  if (inflight !== undefined) return await inflight.promise
-  const entry = { root, language, server, cancelled: false, session: null, promise: null }
-  const promise = (async () => {
-    const config = await loadUserServers()
-    if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
-    const launch = await resolveLaunch(language, root, config, true)
-    if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
-    const key = sessionKey(root, language, launch)
-    /* 用户改了配置：旧配置的会话不再复用，立即收尾，避免继续占着进程与内存。 */
-    cancelStaleSessions(root, language, server, key)
-    const existing = sessions.get(key)
-    if (existing !== undefined && existing.rpc.closed !== true) {
-      entry.session = existing
-      await existing.ready
-      if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
-      return existing
+  for (let attempt = 0; ; attempt += 1) {
+    const inflight = starting.get(pendingKey)
+    if (inflight !== undefined) {
+      const session = await inflight.promise
+      /* 冷启动途中用户可能改了配置：旧 inflight 完成后按当前配置重新校验，
+         不一致就重新走启动流程（本请求成为新配置的 starter），不能直接复用旧会话。 */
+      const config = await loadUserServers()
+      const launch = await resolveLaunch(language, root, config, true)
+      if (sessionKey(root, language, launch) === session.key) return session
+      if (attempt >= 3) throw new ApiError('lsp-config-changed', '语言服务配置在启动期间持续变化，未能建立会话', 503)
+      continue
     }
-    if (existing !== undefined) sessions.delete(key)
-    if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
-    const next = await startSession(root, language, launch, key, () => entry.cancelled)
-    entry.session = next
-    /* drop 可能发生在启动途中：结果到了也不能再挂回 sessions，先收尾再报错。 */
-    if (entry.cancelled) {
-      await terminateSession(next)
-      throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
-    }
-    sessions.set(key, next)
-    try {
-      await next.ready
-    } catch (error) {
-      if (sessions.get(key) === next) sessions.delete(key)
-      await terminateSession(next)
-      throw error
-    }
-    if (entry.cancelled) {
-      if (sessions.get(key) === next) sessions.delete(key)
-      await terminateSession(next)
-      throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
-    }
-    return next
-  })()
-  entry.promise = promise
-  /* 同步占位，必须在第一次 await 之前登记，否则同 root 的并发请求会各起一个进程。 */
-  starting.set(pendingKey, entry)
-  try {
+    const entry = { root, language, server, cancelled: false, session: null, promise: null }
+    const promise = (async () => {
+      try {
+        const config = await loadUserServers()
+        if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+        const launch = await resolveLaunch(language, root, config, true)
+        if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+        const key = sessionKey(root, language, launch)
+        /* 用户改了配置：旧配置的会话不再复用，立即收尾，避免继续占着进程与内存。 */
+        cancelStaleSessions(root, language, server, key)
+        const existing = sessions.get(key)
+        if (existing !== undefined && existing.rpc.closed !== true) {
+          entry.session = existing
+          await existing.ready
+          if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+          return existing
+        }
+        if (existing !== undefined) sessions.delete(key)
+        if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+        const next = await startSession(root, language, launch, key, () => entry.cancelled)
+        entry.session = next
+        /* drop 可能发生在启动途中：结果到了也不能再挂回 sessions，先收尾再报错。 */
+        if (entry.cancelled) {
+          await terminateSession(next)
+          throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+        }
+        sessions.set(key, next)
+        try {
+          await next.ready
+        } catch (error) {
+          if (sessions.get(key) === next) sessions.delete(key)
+          await terminateSession(next)
+          throw error
+        }
+        if (entry.cancelled) {
+          if (sessions.get(key) === next) sessions.delete(key)
+          await terminateSession(next)
+          throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
+        }
+        return next
+      } finally {
+        /* 必须在 promise settle 前清掉占位，否则等待者醒来后会再次命中已完成的旧 inflight。 */
+        if (starting.get(pendingKey) === entry) starting.delete(pendingKey)
+      }
+    })()
+    entry.promise = promise
+    /* 同步占位，必须在第一次 await 之前登记，否则同 root 的并发请求会各起一个进程。 */
+    starting.set(pendingKey, entry)
     return await promise
-  } finally {
-    if (starting.get(pendingKey) === entry) starting.delete(pendingKey)
   }
 }
 
@@ -1256,13 +1268,14 @@ function flattenSymbols(list, depth, out) {
     if (name === '') continue
     const range = item.range !== null && typeof item.range === 'object' ? item.range : (item.location?.range ?? null)
     const selection = item.selectionRange !== null && typeof item.selectionRange === 'object' ? item.selectionRange : null
+    const character = (selection?.start ?? range?.start)?.character
     out.push({
       name,
       kind: kindIndexOf(item.kind),
       detail: String(item.detail ?? ''),
       depth,
       line: range !== null && Number.isFinite(Number(range.start?.line)) ? Number(range.start.line) + 1 : 1,
-      column: selection !== null && Number.isFinite(Number(selection.start?.character)) ? Number(selection.start.character) + 1 : 1,
+      column: Number.isFinite(Number(character)) ? Number(character) + 1 : 1,
       endLine: range !== null && Number.isFinite(Number(range.end?.line)) ? Number(range.end.line) + 1 : 1,
     })
     if (Array.isArray(item.children) && item.children.length > 0) flattenSymbols(item.children, depth + 1, out)

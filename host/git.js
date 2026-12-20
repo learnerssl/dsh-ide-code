@@ -26,19 +26,32 @@ function samePath(a, b) {
   return process.platform === 'win32' || process.platform === 'darwin' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
-/** IDE 自己管理的 worktree 只落在用户目录下的固定根，删除时也必须在这里。 */
-function managedWorktreeRoot() {
-  return resolve(join(homedir(), '.dsh', 'ide-code', 'worktrees'))
+/** 解析软链/junction 后的真实路径；路径尚未创建时退回 resolve，供目录比较用。 */
+async function canonicalPath(target) {
+  const full = resolve(target)
+  try {
+    return await realpath(full)
+  } catch {
+    return full
+  }
 }
 
-function isManagedWorktreePath(target) {
-  const base = managedWorktreeRoot()
-  const full = resolve(target)
+/** IDE 自己管理的 worktree 只落在用户目录下的固定根，删除时也必须在这里。 */
+async function managedWorktreeRoot() {
+  return canonicalPath(join(homedir(), '.dsh', 'ide-code', 'worktrees'))
+}
+
+function withinManaged(base, full) {
   return process.platform === 'win32' ? within(base.toLowerCase(), full.toLowerCase()) : within(base, full)
 }
 
+async function isManagedWorktreePath(target, base) {
+  const root = base ?? await managedWorktreeRoot()
+  return withinManaged(root, await canonicalPath(target))
+}
+
 /** 解析 git worktree list --porcelain；只有列表第一项是主工作树。 */
-function parseWorktreeList(text) {
+async function parseWorktreeList(text) {
   const records = []
   let current = null
   const flush = () => {
@@ -63,10 +76,15 @@ function parseWorktreeList(text) {
     }
   }
   flush()
-  return records.map((record, index) => ({
-    ...record,
-    main: index === 0,
-    managed: index > 0 && !record.bare && isManagedWorktreePath(record.path),
+  const base = await managedWorktreeRoot()
+  return Promise.all(records.map(async (record, index) => {
+    const path = await canonicalPath(record.path)
+    return {
+      ...record,
+      path,
+      main: index === 0,
+      managed: index > 0 && !record.bare && withinManaged(base, path),
+    }
   }))
 }
 
@@ -86,6 +104,15 @@ function literal(path) {
 function toGitPath(ctx, apiPath) {
   if (!isGitPath(apiPath)) return undefined
   return ctx.prefix === '' ? apiPath : `${ctx.prefix}/${apiPath}`
+}
+
+/** 批量路径先完整校验：非数组/空数组报 paths is required，任一项非法整批拒绝。 */
+function toGitPaths(ctx, body) {
+  if (!Array.isArray(body?.paths)) throw badRequest('paths is required')
+  const paths = body.paths.map((item) => toGitPath(ctx, item))
+  if (paths.some((item) => item === undefined)) throw badRequest('path is invalid')
+  if (paths.length === 0) throw badRequest('paths is required')
+  return paths
 }
 
 /** git 仓库根相对路径 → API 路径：工作区外的路径返回 undefined，调用方必须丢弃。 */
@@ -475,16 +502,14 @@ export function register(router, env) {
 
   router.method('git.stage', async (body) => {
     const ctx = await repoContext(env, body)
-    const paths = Array.isArray(body.paths) ? body.paths.map((item) => toGitPath(ctx, item)).filter((item) => item !== undefined) : []
-    if (paths.length === 0) throw badRequest('paths is required')
+    const paths = toGitPaths(ctx, body)
     await git(ctx.root, ['add', '--', ...paths.map(literal)])
     return { ok: true }
   })
 
   router.method('git.unstage', async (body) => {
     const ctx = await repoContext(env, body)
-    const paths = Array.isArray(body.paths) ? body.paths.map((item) => toGitPath(ctx, item)).filter((item) => item !== undefined) : []
-    if (paths.length === 0) throw badRequest('paths is required')
+    const paths = toGitPaths(ctx, body)
     const hasHead = await git(ctx.root, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false)
     if (!hasHead) {
       /* 空仓库还没有 HEAD：restore --staged / reset HEAD 都不可用，改为从索引移除 */
@@ -536,10 +561,23 @@ export function register(router, env) {
     return { upstream, remote }
   }
 
+  /** 无上游分支时按 Git 的 push 远端优先级解析：branch.<name>.pushRemote → remote.pushDefault → branch.<name>.remote → origin。 */
+  async function pushRemoteOf(root, branch) {
+    for (const key of [`branch.${branch}.pushRemote`, 'remote.pushDefault', `branch.${branch}.remote`]) {
+      const value = (await git(root, ['config', '--get', key]).catch(() => '')).trim()
+      if (value !== '') return value
+    }
+    return 'origin'
+  }
+
   router.method('git.push', async (body) => {
     const { root } = await repoContext(env, body)
-    const { upstream, remote } = await upstreamOf(root)
-    const args = upstream !== '' ? ['push'] : ['push', '-u', remote, await currentBranch(root)]
+    const { upstream } = await upstreamOf(root)
+    let args = ['push']
+    if (upstream === '') {
+      const branch = await currentBranch(root)
+      args = ['push', '-u', await pushRemoteOf(root, branch), branch]
+    }
     const stdout = await git(root, args, 120_000)
     return { ok: true, output: stdout.trim().slice(0, 4000) }
   })
@@ -951,6 +989,8 @@ export function register(router, env) {
     await git(root, ['check-ref-format', '--branch', body.branch]).catch(() => {
       throw new ApiError('branch-invalid', `分支名不合法：${body.branch}`, 400)
     })
+    /* check-ref-format 会展开 @{-1} 简写后放行；再确认它是真实存在的本地分支名。 */
+    await existingLocalBranch(root, body.branch)
     try {
       await git(root, ['switch', body.branch], 60_000)
     } catch (error) {
@@ -1057,7 +1097,7 @@ export function register(router, env) {
   router.method('git.worktrees', async (body) => {
     const { root, isGit } = await repoContext(env, body)
     if (!isGit) return { root, isGit: false, worktrees: [] }
-    const worktrees = parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
+    const worktrees = await parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
     return { root, isGit: true, worktrees }
   })
 
@@ -1068,9 +1108,9 @@ export function register(router, env) {
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/u, 'Z')
     const suffix = `${stamp}-${randomBytes(3).toString('hex')}`
     const safeName = basename(resolve(root)).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'repo'
-    const base = managedWorktreeRoot()
+    const base = await managedWorktreeRoot()
     await mkdir(base, { recursive: true })
-    const path = join(base, `${safeName}-${suffix}`)
+    const path = join(await canonicalPath(base), `${safeName}-${suffix}`)
     const branch = `dsh/${suffix}`
     await git(root, ['worktree', 'add', '-b', branch, path, 'HEAD'], 120_000)
     return { ok: true, path, branch, root: resolve(root) }
@@ -1082,12 +1122,12 @@ export function register(router, env) {
     if (!isGit) throw badRequest('当前工作区不是 Git 仓库')
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw badRequest('缺少要删除的 worktree 路径')
-    const target = resolve(raw)
-    if (!isManagedWorktreePath(target)) throw badRequest('只能删除由 IDE 创建的隔离工作区')
-    const currentTop = resolve((await git(root, ['rev-parse', '--show-toplevel']).catch(() => '')).trim() || root)
+    const target = await canonicalPath(raw)
+    if (!(await isManagedWorktreePath(target))) throw badRequest('只能删除由 IDE 创建的隔离工作区')
+    const currentTop = await canonicalPath((await git(root, ['rev-parse', '--show-toplevel']).catch(() => '')).trim() || root)
     /* 当前项目可能位于该 worktree 的子目录：删除目标若包含当前 worktree 顶层，就必须拒绝。 */
     if (within(target, currentTop) || samePath(target, currentTop)) throw badRequest('不能删除当前正在使用的工作区')
-    const records = parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
+    const records = await parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
     const record = records.find((item) => samePath(item.path, target))
     if (record === undefined) throw badRequest('隔离工作区不存在')
     if (!record.managed || record.main || record.bare) throw badRequest('只能删除由 IDE 创建的隔离工作区')
@@ -1111,12 +1151,12 @@ export function register(router, env) {
     if (!isGit) throw badRequest('当前工作区不是 Git 仓库')
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw badRequest('缺少要合回的 worktree 路径')
-    const target = resolve(raw)
-    if (!isManagedWorktreePath(target)) throw badRequest('只能合回由 IDE 创建的隔离工作区')
+    const target = await canonicalPath(raw)
+    if (!(await isManagedWorktreePath(target))) throw badRequest('只能合回由 IDE 创建的隔离工作区')
     if (samePath(target, root)) throw badRequest('不能把工作区合回自己')
-    const records = parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
+    const records = await parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
     const main = records.find((record) => record.main === true)
-    const currentTop = resolve((await git(root, ['rev-parse', '--show-toplevel']).catch(() => '')).trim() || root)
+    const currentTop = await canonicalPath((await git(root, ['rev-parse', '--show-toplevel']).catch(() => '')).trim() || root)
     if (main === undefined || !samePath(main.path, currentTop)) throw badRequest('请先切回主工作区，再合回隔离工作区')
     const record = records.find((item) => samePath(item.path, target))
     if (record === undefined) throw new ApiError('worktree-not-found', '隔离工作区不存在', 404)

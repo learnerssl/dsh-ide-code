@@ -27,7 +27,8 @@ G.registerTemplateLanguages = function registerTemplateLanguages(monaco) {
       if (configuration !== null && configuration !== undefined) monaco.languages.setLanguageConfiguration(id, configuration)
       existing.add(id)
     } catch (error) {
-      /* 某个语言注册失败不影响其它语言 */
+      /* 某个语言注册失败不影响其它语言，但要留下可排查的告警（Monaco 会吞 provider 异常） */
+      try { console.warn(`[dsh-ide-code] template language "${id}" registration failed:`, error) } catch { /* ignore */ }
     }
   }
 
@@ -282,7 +283,7 @@ G.registerTemplateLanguages = function registerTemplateLanguages(monaco) {
       ]
     }
     base.root.unshift(...rules)
-    return base
+    return { defaultToken: '', tokenizer: base }
   }
   for (const [id, ext, aliases, tags] of [
     ['vue', ['.vue'], ['Vue'], ['script', 'style']],

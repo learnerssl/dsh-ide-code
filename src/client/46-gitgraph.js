@@ -29,10 +29,13 @@ G.gitGraphLayout = function gitGraphLayout(commits) {
     lanes[lane] = firstParent !== undefined && lanes.indexOf(firstParent) === -1 ? firstParent : null
     const extraParents = commit.parents.slice(1).filter((parent) => lanes.indexOf(parent) === -1)
     if (extraParents.length > 0) {
-      for (let index = lanes.length - 1; index >= 0; index -= 1) {
-        if (lanes[index] === null) lanes.splice(index, 1)
+      for (const parent of extraParents) {
+        /* 不压缩中间空位：新父优先填首个空泳道（含刚释放的本列），无空位才追加，
+           否则其他活跃分支列号漂移并产生假连线 */
+        const free = lanes.indexOf(null)
+        if (free === -1) lanes.push(parent)
+        else lanes[free] = parent
       }
-      for (const parent of extraParents) lanes.push(parent)
     }
     while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop()
   }
