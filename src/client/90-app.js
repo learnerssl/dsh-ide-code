@@ -806,7 +806,6 @@ G.IdeApp = function IdeApp(props) {
     state.seq += 1
     symbolSearchRef.current = null
   }, [])
-  const [trashUndo, setTrashUndo] = useState([])
   const [branchMenu, setBranchMenu] = useState(null)
   const [workspaceDialog, setWorkspaceDialog] = useState(null)
   const [workspaceSessions, setWorkspaceSessions] = useState({ status: 'idle', sessions: [], groups: [], sessionIds: [], archivedSessionIds: [] })
@@ -2712,14 +2711,11 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [project, branchMenu, branchInput, closeBranchMenu, refreshGit])
 
-  /* ── 删除（无确认弹窗，软删除到临时目录，⌘Z 可撤销） ──────────────── */
+  /* ── 删除（无确认弹窗，移入系统回收站，从系统回收站恢复） ────────────── */
   const deleteEntry = useCallback(async (path) => {
     if (project === null || typeof path !== 'string' || path === '') return
     try {
       const result = await G.api('fs.trash', { root: project.root, path })
-      if (result !== null && result !== undefined && typeof result.id === 'string') {
-        setTrashUndo((current) => [...current.slice(-19), { id: result.id, path: result.path ?? path, root: project.root }])
-      }
       setBanner('')
       // 文件/目录已删除：关闭对应编辑标签（目录则关闭其下所有文件）
       const removedPath = typeof result?.path === 'string' ? result.path : path
@@ -2739,46 +2735,6 @@ G.IdeApp = function IdeApp(props) {
       setBanner(G.errorText(error))
     }
   }, [project, refreshGit])
-
-  const undoDelete = useCallback(async () => {
-    const last = trashUndo.length > 0 ? trashUndo[trashUndo.length - 1] : null
-    if (last === null) return
-    try {
-      await G.api('fs.untrash', { root: last.root, id: last.id, path: last.path })
-      setTrashUndo((current) => current.slice(0, -1))
-      setBanner('')
-      setRefreshToken((token) => token + 1)
-      setGitRefreshToken((token) => token + 1)
-      void refreshGit()
-    } catch (error) {
-      setBanner(G.errorText(error))
-    }
-  }, [trashUndo, refreshGit])
-
-  /* ⌘Z 撤销删除：编辑器内交给 Monaco、终端内交给 shell，其余位置撤销删除 */
-  useEffect(() => {
-    const onKeyDown = (event) => {
-      if (event.key !== 'z' && event.key !== 'Z') return
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
-      if (trashUndo.length === 0) return
-      try {
-        if (typeof G.isEditorFocused === 'function' && G.isEditorFocused()) return
-        const active = document.activeElement
-        if (active !== null && active !== undefined && typeof active.closest === 'function') {
-          if (active.closest('.xterm') !== null) return
-          // 输入框/文本域里 ⌘Z 仍是文本撤销
-          if (active.closest('input, textarea, [contenteditable="true"], [contenteditable=""]') !== null) return
-        }
-      } catch {
-        /* ignore */
-      }
-      event.preventDefault()
-      event.stopPropagation()
-      void undoDelete()
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [trashUndo, undoDelete])
 
   /* ── Git diff / 两文件对比（Monaco DiffEditor） ────────────────────── */
   const openDiffForChange = useCallback(async (change, options) => {

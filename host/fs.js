@@ -9,9 +9,10 @@ import { access, chmod, cp, lstat, mkdir, open, readFile, readdir, realpath, ren
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { constants } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import trash from 'trash'
 import { ApiError, badRequest, mimeOf } from './context.js'
 import { dropAllSessions, registerLsp } from './lsp.js'
 import { IDE_DIALECT_BY_EXTENSION } from '../shared/languages.js'
@@ -54,28 +55,10 @@ function isUtf8(bytes) {
   }
 }
 
-/**
- * 跨卷移动：rename 在目标与来源不同卷时抛 EXDEV（Linux 的 /tmp 挂在 tmpfs、Windows 上项目在
- * D: 而 TEMP 在 C: 都属此列），退化为复制后删除。删除与撤销删除都要走这条，否则 Windows 上
- * 「删了想撤销」只会在同一个盘里能用。
- */
-async function moveAcrossDevices(from, to) {
-  try {
-    await rename(from, to)
-  } catch (error) {
-    if (error === null || typeof error !== 'object' || error.code !== 'EXDEV') throw error
-    await cp(from, to, { recursive: true, verbatimSymlinks: true })
-    await rm(from, { recursive: true, force: true })
-  }
-}
-
-/** 把路径移进临时回收站，返回可撤销的 id。 */
+/** 把路径移入系统回收站（macOS 废纸篓 / Windows 回收站 / Linux Trash）。 */
 export async function moveToTrash(absolute) {
-  const id = randomUUID()
-  const trashDir = join(tmpdir(), 'ide-code-trash')
-  await mkdir(trashDir, { recursive: true })
-  await moveAcrossDevices(absolute, join(trashDir, id))
-  return id
+  /* glob: false：按字面路径处理，文件名里的 [ ] * ? 不按通配符展开 */
+  await trash(absolute, { glob: false })
 }
 
 /** 扩展名 → Monaco language id（与 VS Code 常用映射一致）。 */
@@ -1656,29 +1639,15 @@ export function register(router, env) {
     return { written }
   })
 
-  /** 软删除：移动到系统临时目录，返回可撤销的 id（资源管理器删除后用 ⌘Z 恢复）。 */
+  /** 删除：移入系统回收站（资源管理器删除与 Git 还原未跟踪文件共用）。 */
   router.method('fs.trash', async (body) => {
     const root = await projectOf(env, body)
     dropQuickFiles(root)
     const absolute = await resolveProjectPath(root, body.path)
     if (absolute === root) throw new ApiError('refuse', '不能删除项目根目录', 400)
     const info = await lstat(absolute)
-    const id = await moveToTrash(absolute)
-    return { id, path: relativePath(root, absolute), kind: info.isDirectory() ? 'dir' : 'file' }
-  })
-
-  /** 撤销软删除：把临时目录里的条目移回原路径。 */
-  router.method('fs.untrash', async (body) => {
-    const root = await projectOf(env, body)
-    dropQuickFiles(root)
-    const idRaw = typeof body.id === 'string' ? body.id : ''
-    if (!/^[0-9a-f-]{8,64}$/i.test(idRaw)) throw badRequest('id is invalid')
-    const source = join(tmpdir(), 'ide-code-trash', idRaw)
-    const target = await resolveProjectPath(root, body.path, { create: true })
-    const exists = await access(target).then(() => true, () => false)
-    if (exists) throw new ApiError('target-exists', '原位置已存在同名文件，无法撤销', 409)
-    await moveAcrossDevices(source, target)
-    return { ok: true, path: relativePath(root, target) }
+    await moveToTrash(absolute)
+    return { path: relativePath(root, absolute), kind: info.isDirectory() ? 'dir' : 'file' }
   })
 
   /** 在系统文件管理器里显示（macOS Finder / Windows 资源管理器 / Linux 文件管理器）。 */

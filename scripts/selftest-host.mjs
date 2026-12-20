@@ -288,12 +288,14 @@ try {
   check('软链保存后仍是软链', lstatSync(join(root, 'link.txt')).isSymbolicLink())
   check('软链保存写进真实文件', readFileSync(join(root, 'real.txt'), 'utf8') === 'two\n')
 
-  writeFileSync(join(root, 'trash-me.txt'), 'bye\n')
-  const trashed = await call(router, 'fs.trash', { root, path: 'trash-me.txt' })
-  check('trash 后原位置消失', existsSync(join(root, 'trash-me.txt')) === false)
-  await call(router, 'fs.untrash', { root, path: 'trash-me.txt', id: trashed.id })
-  check('untrash 恢复文件', readFileSync(join(root, 'trash-me.txt'), 'utf8') === 'bye\n')
-  for (const name of ['gbk.txt', 'run.sh', 'real.txt', 'link.txt', 'trash-me.txt']) rmSync(join(root, name), { force: true })
+  let trashRootRejected = false
+  try {
+    await call(router, 'fs.trash', { root, path: '' })
+  } catch {
+    trashRootRejected = true
+  }
+  check('trash 拒绝项目根目录', trashRootRejected)
+  for (const name of ['gbk.txt', 'run.sh', 'real.txt', 'link.txt']) rmSync(join(root, name), { force: true })
 
   /* 仅大小写改名：同一真实文件的 target 别名不应被 target-exists 挡住；真正不同且已存在的目标仍拒绝 */
   writeFileSync(join(root, 'case-rename.txt'), 'case\n')

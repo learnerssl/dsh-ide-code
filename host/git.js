@@ -452,8 +452,8 @@ export function register(router, env) {
         tracked.push(path)
         continue
       }
-      /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进回收站而不是直接删除，
-         误点「还原」以后还能从系统临时目录捞回来 */
+      /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进系统回收站而不是直接删除，
+         误点「还原」以后还能从系统回收站找回 */
       const target = resolve(root, path)
       if (target === root || !within(root, target)) throw badRequest('path is invalid')
       /* 纯词法检查拦不住「项目内指向项目外的目录软链」：移入回收站前校验解析软链后的真实目标，
