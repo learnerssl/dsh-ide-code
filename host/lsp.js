@@ -75,8 +75,15 @@ function userConfigFor(config, language, server) {
   return value ?? null
 }
 
-function argsOf(spec, override) {
+function jdtlsDefaultArgs() {
+  const dataDir = join(homedir(), '.dsh', 'ide-code', 'jdtls-workspace')
+  try { mkdirSync(dataDir, { recursive: true }) } catch {}
+  return ['-data', dataDir]
+}
+
+function argsOf(spec, override, server = '') {
   if (override !== null && Array.isArray(override.args)) return override.args.map((item) => String(item))
+  if (server === 'jdtls') return jdtlsDefaultArgs()
   const fallback = Array.isArray(spec.args) ? spec.args : []
   return fallback.map((item) => String(item))
 }
@@ -104,7 +111,7 @@ async function resolveLaunch(language, root, config, allowInstall) {
   if (override !== null && typeof override.command === 'string' && override.command.trim() !== '') {
     const exe = resolveExecutable(override.command, root)
     if (exe === '') throw missingServer(language, server, lspConfigPath())
-    return { server, exe, args: argsOf(spec, override), kind: 'configured', initializationOptions: override.initializationOptions }
+    return { server, exe, args: argsOf(spec, override, server), kind: 'configured', initializationOptions: override.initializationOptions }
   }
   if (Array.isArray(spec.bundled)) {
     const entry = serverEntry(server)
@@ -113,12 +120,12 @@ async function resolveLaunch(language, root, config, allowInstall) {
       await ensureServer(server, entry)
     }
     if (!(await fileExists(entry))) throw missingServer(language, server, lspConfigPath())
-    return { server, exe: process.execPath, args: [entry, ...argsOf(spec, override)], kind: 'bundled', initializationOptions: override?.initializationOptions }
+    return { server, exe: process.execPath, args: [entry, ...argsOf(spec, override, server)], kind: 'bundled', initializationOptions: override?.initializationOptions }
   }
   const command = override !== null && typeof override.command === 'string' && override.command.trim() !== '' ? override.command : spec.command
   const exe = resolveExecutable(command, root)
   if (exe === '') throw missingServer(language, server, lspConfigPath())
-  return { server, exe, args: argsOf(spec, override), kind: 'system', initializationOptions: override?.initializationOptions }
+  return { server, exe, args: argsOf(spec, override, server), kind: 'system', initializationOptions: override?.initializationOptions }
 }
 
 async function fileExists(file) {
@@ -206,10 +213,9 @@ class JsonRpcClient {
   }
 
   flushDiagnosticWaiters() {
-    for (const waiters of this.diagnosticWaiters.values()) {
-      for (const wake of waiters) wake()
-    }
+    const waiters = [...this.diagnosticWaiters.values()].flat()
     this.diagnosticWaiters.clear()
+    for (const wake of waiters) wake()
   }
 
   onData(chunk) {
@@ -310,16 +316,23 @@ class JsonRpcClient {
   waitForDiagnostics(uri, timeoutMs) {
     return new Promise((resolvePromise) => {
       let settled = false
+      const wake = () => finish(true)
       const finish = (value) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        const waiters = this.diagnosticWaiters.get(uri)
+        if (waiters !== undefined) {
+          const index = waiters.indexOf(wake)
+          if (index >= 0) waiters.splice(index, 1)
+          if (waiters.length === 0) this.diagnosticWaiters.delete(uri)
+        }
         resolvePromise(value)
       }
       const timer = setTimeout(() => finish(false), timeoutMs)
       const list = this.diagnosticWaiters.get(uri)
-      if (list === undefined) this.diagnosticWaiters.set(uri, [() => finish(true)])
-      else list.push(() => finish(true))
+      if (list === undefined) this.diagnosticWaiters.set(uri, [wake])
+      else list.push(wake)
     })
   }
 
@@ -572,12 +585,14 @@ function dropSessionsWhere(matches) {
 export function dropSessions(root) {
   if (typeof root !== 'string' || root === '') return 0
   workspaceSymbolsCache.delete(root)
+  externalDefinitionFiles.delete(root)
   return dropSessionsWhere((sessionRoot) => sessionRoot === root)
 }
 
 /** Host 卸载/重启时收尾所有语言服务：插件被卸载后不能再留一堆 158MB 的常驻进程。 */
 export function dropAllSessions() {
   workspaceSymbolsCache.clear()
+  externalDefinitionFiles.clear()
   return dropSessionsWhere(() => true)
 }
 

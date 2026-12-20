@@ -46,6 +46,7 @@ const React = {
 /* ── 假 DOM / 浏览器 API ──────────────────────────────────────────────── */
 const styleTags = []
 const documentStub = {
+  documentElement: { dataset: {} },
   body: { hasAttribute: () => false, appendChild: () => {} },
   head: { append: (node) => styleTags.push(node) },
   querySelector: () => null,
@@ -58,6 +59,7 @@ const localStorageStub = {
   setItem(key, value) { this.store.set(key, String(value)) },
   removeItem(key) { this.store.delete(key) },
 }
+const navigatorStub = { platform: 'MacIntel', userAgent: '' }
 const locationStub = { protocol: 'http:', host: '127.0.0.1:53091' }
 const windowStub = {
   __ModuleLoader__: { load(definition) { windowStub.__definition = definition } },
@@ -82,9 +84,9 @@ class MutationObserverStub {
 
 /* ── 执行 bundle，拿到 factory ────────────────────────────────────────── */
 new Function(
-  'window', 'document', 'localStorage', 'location', 'fetch', 'TextDecoder', 'AbortController', 'MutationObserver', 'console',
+  'window', 'document', 'localStorage', 'location', 'navigator', 'fetch', 'TextDecoder', 'AbortController', 'MutationObserver', 'console',
   code,
-)(windowStub, documentStub, localStorageStub, locationStub, fetchStub, TextDecoderStub, AbortControllerStub, MutationObserverStub, console)
+)(windowStub, documentStub, localStorageStub, locationStub, navigatorStub, fetchStub, TextDecoderStub, AbortControllerStub, MutationObserverStub, console)
 
 check('bundle registers a module definition', windowStub.__definition !== undefined)
 const definition = windowStub.__definition ?? {}
@@ -460,6 +462,25 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
         else windowStub.__ideIdeShortcutDispatch = savedDispatch
       }
     }
+  }
+}
+
+/* 平台探测：桌面注入的 dataset.platform 与 navigator.platform 都要覆盖 */
+{
+  const G0 = windowStub.__IDE_CODE__?.G
+  const savedPlatform = navigatorStub.platform
+  const savedDataset = documentStub.documentElement.dataset.platform
+  try {
+    documentStub.documentElement.dataset.platform = 'darwin'
+    navigatorStub.platform = 'MacIntel'
+    check('isWindowsPlatform: darwin → false', G0.isWindowsPlatform() === false, navigatorStub.platform)
+    documentStub.documentElement.dataset.platform = 'win32'
+    navigatorStub.platform = 'Win32'
+    check('isWindowsPlatform: win32 → true', G0.isWindowsPlatform() === true, navigatorStub.platform)
+  } finally {
+    navigatorStub.platform = savedPlatform
+    if (savedDataset === undefined) delete documentStub.documentElement.dataset.platform
+    else documentStub.documentElement.dataset.platform = savedDataset
   }
 }
 
@@ -1250,6 +1271,25 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
       G3.isWindowsPlatform = wins
     }
   }
+  if (typeof G3?.sameWorkspacePath === 'function') {
+    const appSourceForPath = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+    const start = appSourceForPath.indexOf('G.ideOpenRelativePath = function ideOpenRelativePath(')
+    const end = appSourceForPath.indexOf('\n}\n', start)
+    const helperSource = start >= 0 && end > start ? appSourceForPath.slice(start, end + 3) : ''
+    check('open-with helper 暴露为纯函数', helperSource !== '')
+    if (helperSource !== '') {
+      const winsPath = G3.isWindowsPlatform
+      try {
+        G3.isWindowsPlatform = () => true
+        new Function('G', helperSource)(G3)
+        check('打开方式 Windows 盘符大小写不一致仍取相对路径',
+          G3.ideOpenRelativePath('c:/work/repo', 'C:/work/repo/src/a.ts') === 'src/a.ts',
+          G3.ideOpenRelativePath('c:/work/repo', 'C:/work/repo/src/a.ts'))
+      } finally {
+        G3.isWindowsPlatform = winsPath
+      }
+    }
+  }
   if (typeof G3?.terminalTaskOutputContext === 'function') {
     const exitZero = G3.terminalTaskOutputContext({ id: 'npm test', label: '测试' }, '2 passed', { started: true, exited: true, exitCode: 0 })
     check('terminalTaskOutputContext 标明退出码 0 且不宣称成功', exitZero.includes('退出码：0') && exitZero.includes('不代表任务成功') && !exitZero.includes('任务成功：'), exitZero)
@@ -1279,6 +1319,13 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('快捷键注释与帮助不再共用同一动作', appSource.includes('commentLine: () => {') && appSource.includes("G.bus.emit('editor:command', 'editor.action.commentLine')") && coreSource.includes("'shortcuts.commentLine'") && coreSource.includes("'shortcuts.help'"))
   check('未保存选区文本随引用进入 AI 输入', aiEditorSource.includes('text: model.getValueInRange(range)') && appSource.includes('G.selectionContextText(reference, range.text)') && appSource.includes('G.selectionContextText(`${G.mentionOfPath(activePath)}${suffix} `, range.text)'))
   check('跨工作区会话有可见提示与切换入口', appSource.includes('sessionWorkspaceMismatch') && appSource.includes('workspaceMismatch: sessionWorkspaceMismatch') && appSource.includes('onSwitchSessionToProject'))
+  check('引用插入统一入口拦截跨工作区会话',
+    appSource.includes("if (sessionWorkspaceMismatch) {\n      setBanner(t('ref.workspaceMismatch'))") &&
+    appSource.includes('onReference: insertComposerContext') && appSource.includes('onContext: insertComposerContext'))
+  check('Git AI 直插入口被统一包装拦截',
+    appSource.includes('G.insertIntoComposer = guarded') &&
+    appSource.includes('sessionWorkspaceMismatchRef.current === true') &&
+    appSource.includes('return false'))
   const dockSource = readFileSync(new URL('../src/client/60-dock.js', import.meta.url), 'utf8')
   check('Dock 渲染跨工作区提示并可一键切换', dockSource.includes('ide-dock-mismatch') && dockSource.includes('dock.workspaceMismatch') && dockSource.includes('onSwitchSessionToProject'))
   check('任务读取失败不再伪装为空列表', appSource.includes('tasks.loadFailed') && appSource.includes('tasks.partialFailed') && appSource.includes("key: '__retry__'") && appSource.includes("error?.code === 'not-found'"))

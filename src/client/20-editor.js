@@ -643,6 +643,31 @@ function ideNestSymbols(flat) {
   }
   return strip(root)
 }
+/** LSP 定义查询：服务缺失/进程退出才回退项目搜索；其它错误原样抛出，避免换语义。 */
+async function ideResolveDefinition(body) {
+  const info = body !== null && body !== undefined && typeof body === 'object' ? body : {}
+  try {
+    return await G.api('lsp.definition', {
+      root: info.root,
+      path: info.path,
+      line: info.line,
+      column: info.column,
+      language: info.language,
+      content: info.content,
+    })
+  } catch (error) {
+    const code = error !== null && error !== undefined && typeof error === 'object' ? (error.code ?? error.error?.code ?? error.error) : error
+    if (code !== 'lsp-missing' && code !== 'lsp-exited') throw error
+    return G.api('code.definition', {
+      root: info.root,
+      path: info.path,
+      line: info.line,
+      column: info.column,
+      word: info.word,
+      content: info.content,
+    })
+  }
+}
 function ideRegisterDefinitionInfrastructure(monaco) {
   try {
     if (monaco === null || monaco === undefined) return
@@ -709,13 +734,14 @@ function ideRegisterDefinitionInfrastructure(monaco) {
             try {
               let result = null
               if (IDE_LSP_LANGUAGES.has(language)) {
-                result = await G.api('lsp.definition', {
+                result = await ideResolveDefinition({
                   root: info.root,
                   path: info.path,
                   line: position.lineNumber,
                   column: position.column,
                   language,
                   content: model.getValue(),
+                  word,
                 })
               } else if (language === 'javascript' || language === 'typescript') {
                 /* LanguageService 解析定义（TS 编译器），比正则项目搜索准确；
@@ -2928,13 +2954,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                   const queryDefinitions = (position, word, model, path, root) => {
                     const language = typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''
                     if (IDE_LSP_LANGUAGES.has(language)) {
-                      return G.api('lsp.definition', {
+                      return ideResolveDefinition({
                         root,
                         path,
                         line: position.lineNumber,
                         column: position.column,
                         language,
                         content: model.getValue(),
+                        word,
                       }).then((value) => ({
                         matches: value !== null && value !== undefined && Array.isArray(value.matches) ? value.matches : [],
                         current: value !== null && value !== undefined && value.current !== undefined ? value.current : undefined,
@@ -3201,13 +3228,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                     }
                     if (clickLanguage === 'python') {
                       try {
-                        const resolved = await G.api('lsp.definition', {
+                        const resolved = await ideResolveDefinition({
                           root,
                           path,
                           line: position.lineNumber,
                           column: position.column,
                           language: 'python',
                           content: model.getValue(),
+                          word,
                         })
                         const matches = resolved !== null && resolved !== undefined && Array.isArray(resolved.matches) ? resolved.matches : []
                         const internal = matches.find((item) => item !== null && item !== undefined && item.external !== true && typeof item.path === 'string' && item.path !== '')
@@ -4583,6 +4611,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     completionSuggestion: ideCompletionSuggestion,
     dedupeSuggestions: ideDedupeSuggestions,
     registerDefinitionInfrastructure: ideRegisterDefinitionInfrastructure,
+    resolveDefinition: ideResolveDefinition,
     symbolKind: ideSymbolKind,
     lspLanguages: IDE_LSP_LANGUAGES,
     formatTarget: ideFormatTarget,

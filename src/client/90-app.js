@@ -427,6 +427,18 @@ function ideNormalizeProjectPath(value) {
   return (win ? raw.replace(/\\/g, '/') : raw).replace(/^\.\//, '').replace(/^\/+/, '')
 }
 
+G.ideOpenRelativePath = function ideOpenRelativePath(root, absolute) {
+  const base = String(root ?? '').replace(/\\/g, '/').replace(/\/+$/u, '')
+  const file = String(absolute ?? '').replace(/\\/g, '/').replace(/\/+$/u, '')
+  if (file.startsWith(`${base}/`)) return file.slice(base.length + 1)
+  if (typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+      && file.length > base.length && file[base.length] === '/'
+      && G.sameWorkspacePath(base, file.slice(0, base.length))) {
+    return file.slice(base.length + 1)
+  }
+  return file.split('/').pop()
+}
+
 /* 按工作区保存可恢复的普通文件标签：不存 diff/历史/Graph 等虚拟标签，不存文件内容（未保存内容绝不跨会话）。
    localStorage key 用工作区根路径原文（Windows 盘符/反斜杠也只是字符串），失效或解析失败一律当无记录。 */
 const IDE_WORKSPACE_SESSION_PREFIX = 'ide-code:tabs:v1:'
@@ -661,11 +673,13 @@ G.IdeApp = function IdeApp(props) {
     const cwd = typeof sessionCwd === 'string' ? sessionCwd : ''
     return root !== '' && cwd !== '' && G.sameWorkspacePath(root, cwd) !== true
   }, [project?.root, sessionCwd])
+  const sessionWorkspaceMismatchRef = useRef(sessionWorkspaceMismatch)
+  sessionWorkspaceMismatchRef.current = sessionWorkspaceMismatch
   /* 只列出「当前工作区」的会话：经典模式里会话归属工作区，切换工作区后历史应隔离 */
   const recentSessions = useMemo(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
     if (root === '') return recentSessionsRaw
-    return recentSessionsRaw.filter((row) => row !== null && typeof row === 'object' && (row.cwd === root || row.cwd === ''))
+    return recentSessionsRaw.filter((row) => row !== null && typeof row === 'object' && (G.sameWorkspacePath(row.cwd, root) || row.cwd === ''))
   }, [recentSessionsRaw, project?.root])
   const [bootError, setBootError] = useState('')
   const [hostStale, setHostStale] = useState(false)
@@ -1717,7 +1731,7 @@ G.IdeApp = function IdeApp(props) {
       const files = list.filter((entry) => entry.kind !== 'dir')
       for (let index = 0; index < files.length; index += 1) {
         const absolute = normalize(files[index].path)
-        const rel = absolute.startsWith(`${root}/`) ? absolute.slice(root.length + 1) : absolute.split('/').pop()
+        const rel = G.ideOpenRelativePath(root, absolute)
         if (typeof rel !== 'string' || rel === '' || rel.includes('..')) continue
         void G.api('dev.log', { message: `open-with open rel=${rel}` }).catch(() => {})
         const opened = index === 0
@@ -4608,7 +4622,27 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [tabMenu])
 
+  useEffect(() => {
+    const raw = G.insertIntoComposer
+    if (typeof raw !== 'function') return undefined
+    const guarded = (text) => {
+      if (sessionWorkspaceMismatchRef.current === true) {
+        setBanner(t('ref.workspaceMismatch'))
+        return false
+      }
+      return raw(text)
+    }
+    G.insertIntoComposer = guarded
+    return () => {
+      if (G.insertIntoComposer === guarded) G.insertIntoComposer = raw
+    }
+  }, [t])
+
   const insertComposerContext = useCallback((text) => {
+    if (sessionWorkspaceMismatch) {
+      setBanner(t('ref.workspaceMismatch'))
+      return
+    }
     const inserted = typeof G.insertIntoComposer === 'function' ? G.insertIntoComposer(text) : false
     if (inserted !== true) {
       G.refToast(t('context.insertFailed'), 'err')
@@ -4616,7 +4650,7 @@ G.IdeApp = function IdeApp(props) {
     }
     if (typeof G.focusComposer === 'function') G.focusComposer()
     G.refToast(t('context.inserted'), 'ok')
-  }, [t])
+  }, [t, sessionWorkspaceMismatch])
 
   /* 停靠会话快捷提问：只把「当前文件引用 + 选区 + 提问模板」注入输入框，不自动发送。 */
   const insertQuickPrompt = useCallback((prompt) => {

@@ -1685,6 +1685,33 @@ test('completion PHP 内嵌 miss 回退 LSP 时只复制一次全文', async () 
   assert.deepEqual(result.suggestions.map((item) => item.label), ['fromLsp'])
 })
 
+test('definition 回退：lsp-missing/lsp-exited 走 code.definition，timeout 不回退', async () => {
+  const { G } = createIdeModule()
+  const helper = G.EditorPane.internals.resolveDefinition
+  assert.equal(typeof helper, 'function', '应暴露共享 definition helper 供测试')
+  const calls = []
+  const input = { root: '/proj', path: 'a.py', line: 1, column: 2, language: 'python', content: 'foo', word: 'foo' }
+  G.api = async (method, body) => {
+    calls.push([method, body])
+    if (method === 'lsp.definition') {
+      if (body.content === 'timeout') throw Object.assign(new Error('lsp-timeout'), { code: 'lsp-timeout' })
+      const code = body.content === 'exited' ? 'lsp-exited' : 'lsp-missing'
+      throw Object.assign(new Error(code), { code })
+    }
+    return { matches: [{ path: 'b.py', line: 3, column: 1 }] }
+  }
+  for (const content of ['missing', 'exited']) {
+    calls.length = 0
+    const result = await helper({ ...input, content })
+    assert.deepEqual(calls.map(([method]) => method), ['lsp.definition', 'code.definition'])
+    assert.equal(calls[1][1].word, 'foo', '回退搜索必须带单词')
+    assert.equal(result.matches[0].path, 'b.py')
+  }
+  calls.length = 0
+  await assert.rejects(helper({ ...input, content: 'timeout' }), (error) => error?.code === 'lsp-timeout')
+  assert.deepEqual(calls.map(([method]) => method), ['lsp.definition'], 'timeout 不能静默换成项目级搜索')
+})
+
 /* ── 依次执行（支持 async 用例） ─────────────────────────────────────── */
 console.log('20-editor 自测：')
 const failed = []

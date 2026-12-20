@@ -27,7 +27,7 @@ G.isWindowsPlatform = function isWindowsPlatform() {
     const device = typeof desktop === 'string' && desktop !== ''
       ? desktop
       : (typeof navigator !== 'undefined' && navigator !== null && typeof navigator.platform === 'string' ? navigator.platform : '')
-    return /win/i.test(device)
+    return /^(?:win32|windows)$/i.test(device)
   } catch {
     return false
   }

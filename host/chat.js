@@ -305,8 +305,11 @@ function splitMessages(messages) {
  * @returns {string}
  */
 export function buildChatPrompt(body) {
+  return buildChatPromptFrom(body, normalizeMessages(body !== null && typeof body === 'object' ? body.messages : undefined))
+}
+
+function buildChatPromptFrom(body, messages) {
   const source = body !== null && typeof body === 'object' ? body : {}
-  const messages = normalizeMessages(source.messages)
   const context = normalizeContext(source.context)
   const { history, question } = splitMessages(messages)
   const parts = [SYSTEM_PROMPT]
@@ -431,7 +434,7 @@ export function register(router, env) {
       const options = {
         provider: target.provider,
         model: target.model,
-        messages: [{ role: 'user', content: [{ type: 'text', text: buildChatPrompt(body) }] }],
+        messages: [{ role: 'user', content: [{ type: 'text', text: buildChatPromptFrom(body, messages) }] }],
         signal: controller.signal,
       }
       if (target.reasoningEffort !== undefined) options.reasoningEffort = target.reasoningEffort
