@@ -505,7 +505,7 @@ async function ideOpenMention(mention) {
 
 /**
  * 停靠栏：官方会话本体（浮动） + 顶部工具条（新建会话 / 打开完整对话 / 收起）。
- * props = { project, activeFile, selection, theme, width, onInsertCode, backdrop, active, sessionTitle, sessions, onOpenSession }
+ * props = { project, activeFile, selection, theme, width, onInsertCode, onQuickPrompt, backdrop, active, sessionTitle, sessions, onOpenSession }
  */
 G.ChatDock = function ChatDock(props) {
   const t = G.useT()
@@ -756,6 +756,18 @@ G.ChatDock = function ChatDock(props) {
       h('span', { className: 'ide-dock-sub' }, phase === 'docked' && typeof props.sessionTitle === 'string' && props.sessionTitle !== '' ? props.sessionTitle : t('dock.sub')),
       phase === 'docked' ? h('span', { className: 'ide-dock-live', title: t('dock.live') }) : null,
       h('div', { className: 'ide-dock-fill' }),
+      phase === 'docked'
+        ? (G.IDE_CHAT_QUICK_PROMPTS ?? []).map((action) => h(
+            G.IconButton,
+            {
+              key: action.key,
+              title: t(action.labelKey),
+              disabled: typeof props.onQuickPrompt !== 'function' || props.workspaceMismatch === true || props.activeFile == null,
+              onClick: () => props.onQuickPrompt?.(action.prompt),
+            },
+            h(G.Icon, { name: { explain: 'sparkles', bug: 'warn', comment: 'pencil', refactor: 'code' }[action.key] ?? 'sparkles', size: 13 }),
+          ))
+        : null,
       h(G.IconButton, { title: t('dock.sessions'), onClick: () => props.onOpenSessions?.() }, h(G.Icon, { name: 'history', size: 14 })),
       h(G.IconButton, { title: t('dock.newSession'), onClick: newSession }, h(G.Icon, { name: 'plus', size: 14 })),
     ),

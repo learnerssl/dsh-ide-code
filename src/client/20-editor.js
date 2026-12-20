@@ -2974,7 +2974,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                   }
 
                   /* ── Cmd 悬停：可跳转时下划线 + 手型光标 ─────────────── */
-                  const hover = { meta: false, timer: 0, seq: 0, cache: new Map(), decorationIds: [], lastClient: null, lastPosition: null, lastWordInfo: null, lastKey: '' }
+                  const hover = { meta: false, timer: 0, seq: 0, decorationIds: [], lastClient: null, lastPosition: null, lastWordInfo: null, lastKey: '' }
                   const clearHoverDecoration = () => {
                     if (hover.decorationIds.length > 0) {
                       try {

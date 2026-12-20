@@ -1000,12 +1000,7 @@ G.ChatPanel = function ChatPanel(props) {
       ? `${t('chat.model')}：${modelText}`
       : `${t('chat.model')}：${modelText}（${IDE_CHAT_LABELS.notReady}）`
 
-  const quickActions = [
-    { key: 'explain', label: t('chat.quickExplain'), prompt: '请解释我提供的这段代码：它做了什么、关键逻辑是什么、有哪些需要注意的边界情况。' },
-    { key: 'bug', label: t('chat.quickBug'), prompt: '请检查我提供的这段代码可能存在的问题（bug、边界条件、性能、可读性），并给出修改建议。' },
-    { key: 'comment', label: t('chat.quickComment'), prompt: '请为我提供的这段代码补充简洁清晰的中文注释，直接给出注释后的完整代码。' },
-    { key: 'refactor', label: t('chat.quickRefactor'), prompt: '请给出我提供的这段代码的重构建议，并给出重构后的完整代码。' },
-  ]
+  const quickActions = (G.IDE_CHAT_QUICK_PROMPTS ?? []).map((action) => ({ key: action.key, label: t(action.labelKey), prompt: action.prompt }))
 
   /* ── 历史下拉列表 ─────────────────────────────────────────────────── */
   const historyMenu = historyOpen

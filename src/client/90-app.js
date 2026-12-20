@@ -421,7 +421,10 @@ G.useSplitter = function useSplitter(options) {
 
 /** 项目相对路径统一成 POSIX 风格：Windows Host/会话引用可能带反斜杠或前导 ./ */
 function ideNormalizeProjectPath(value) {
-  return String(value ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
+  const raw = String(value ?? '')
+  /* 只有 Windows 才把反斜杠当分隔符；macOS/Linux 文件名可含字面反斜杠，不能改。 */
+  const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  return (win ? raw.replace(/\\/g, '/') : raw).replace(/^\.\//, '').replace(/^\/+/, '')
 }
 
 /* 按工作区保存可恢复的普通文件标签：不存 diff/历史/Graph 等虚拟标签，不存文件内容（未保存内容绝不跨会话）。
@@ -791,6 +794,8 @@ G.IdeApp = function IdeApp(props) {
   const [gitStatus, setGitStatus] = useState(null)
   const gitSignatureRef = useRef('')
   const gitInFlightRef = useRef(false)
+  /* refreshGit 自己推进 gitRefreshToken 时置位，让下面的 effect 跳过一次重取，避免同一次状态变化双发 git.status。 */
+  const gitSelfTokenRef = useRef(false)
   const uiRef = useRef(ui)
   uiRef.current = ui
   const gitFetchRef = useRef({ root: '', at: 0 })
@@ -1201,6 +1206,7 @@ G.IdeApp = function IdeApp(props) {
       const previous = gitSignatureRef.current
       gitSignatureRef.current = signature
       if (previous !== '' && previous !== signature) {
+        gitSelfTokenRef.current = true
         setRefreshToken((token) => token + 1)
         setGitRefreshToken((token) => token + 1)
       }
@@ -1212,6 +1218,10 @@ G.IdeApp = function IdeApp(props) {
   }, [project])
 
   useEffect(() => {
+    if (gitSelfTokenRef.current) {
+      gitSelfTokenRef.current = false
+      return
+    }
     void refreshGit()
   }, [refreshGit, gitRefreshToken])
 
@@ -1683,16 +1693,17 @@ G.IdeApp = function IdeApp(props) {
       const first = list[0]
       const targetDir = first.kind === 'dir' ? first.path : dirOf(first.path)
       const targetRoot = normalize(targetDir)
-      if (normalize(projectRef.current?.root) !== targetRoot) {
+      /* 统一用 sameWorkspacePath：Windows 盘符大小写不算差异，尾斜杠不算差异。 */
+      if (!G.sameWorkspacePath(projectRef.current?.root, targetRoot)) {
         try {
           const value = await G.api('project.open', { path: targetDir })
           applyProjectRef.current(value)
           /* 等 React 把项目状态提交；如果 boot 恢复旧项目还在覆盖，继续等目标根稳定 */
           for (let attempt = 0; attempt < 10; attempt += 1) {
             await sleep(150)
-            if (normalize(projectRef.current?.root) === targetRoot) break
+            if (G.sameWorkspacePath(projectRef.current?.root, targetRoot)) break
           }
-          if (normalize(projectRef.current?.root) !== targetRoot) {
+          if (!G.sameWorkspacePath(projectRef.current?.root, targetRoot)) {
             console.error('[ide-code] 目标工作区未稳定', targetRoot, projectRef.current?.root)
             return false
           }
@@ -3307,6 +3318,10 @@ G.IdeApp = function IdeApp(props) {
     for (const path of [...pipelineBlockedRef.current]) {
       if (tabs.every((item) => item === null || item === undefined || item.path !== path)) pipelineBlockedRef.current.delete(path)
     }
+    /* 标签关掉后错误游标也要释放，否则按文件累积在 Map 里永不回收 */
+    for (const path of [...pipelineErrorCursorRef.current.keys()]) {
+      if (tabs.every((item) => item === null || item === undefined || item.path !== path)) pipelineErrorCursorRef.current.delete(path)
+    }
     return () => {
       for (const timer of timers.values()) window.clearTimeout(timer)
       timers.clear()
@@ -4603,6 +4618,18 @@ G.IdeApp = function IdeApp(props) {
     G.refToast(t('context.inserted'), 'ok')
   }, [t])
 
+  /* 停靠会话快捷提问：只把「当前文件引用 + 选区 + 提问模板」注入输入框，不自动发送。 */
+  const insertQuickPrompt = useCallback((prompt) => {
+    const activePath = activeFileForChat?.path ?? null
+    if (activePath === null) {
+      insertComposerContext(prompt)
+      return
+    }
+    const reference = `${G.mentionOfPath(activePath)} `
+    const text = selectionForChat?.text ? G.selectionContextText(reference, selectionForChat.text) : reference
+    insertComposerContext(`${text}${prompt}`)
+  }, [activeFileForChat, selectionForChat, insertComposerContext])
+
   /* ── 渲染 ─────────────────────────────────────────────────────────── */
   const activityItems = [
     { id: 'explorer', icon: 'files', label: t('activity.explorer'), onClick: () => patchUi({ view: 'explorer', sidebarOpen: true }) },
@@ -5139,6 +5166,7 @@ G.IdeApp = function IdeApp(props) {
                 onSwitchSessionToProject: () => { void switchSessionToProject() },
                 onOpenSessions: () => setSessionsOpen(true),
                 onInsertCode: insertCode,
+                onQuickPrompt: insertQuickPrompt,
               }),
             ),
           )

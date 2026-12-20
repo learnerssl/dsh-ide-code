@@ -921,6 +921,9 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     G.markdown.resolvePreviewLink('docs/readme.md', 'javascript:alert(1)') === null)
 
   /* 工作区会话持久化：只存普通标签、过滤虚拟标签/越界/重复、限 40 个，光标只在指向当前标签时保留 */
+  /* 反斜杠归一只在 Windows 成立（macOS 文件名可含字面反斜杠），此块构造的就是 Windows 风格路径。 */
+  const savedWinForSession = G.isWindowsPlatform
+  G.isWindowsPlatform = () => true
   const builtSession = G.workspaceSession.build([
     { path: 'src\\a.ts', kind: undefined },
     { path: 'src/a.ts' },
@@ -942,6 +945,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const parsedSession = G.workspaceSession.parse(JSON.stringify(builtSession))
   check('workspace session parse round-trips', parsedSession !== null && parsedSession.activePath === 'src/b.ts' && parsedSession.tabs.length === 2 && parsedSession.cursor.line === 12)
   check('workspace session key keeps Windows roots distinct', G.workspaceSession.key('C:\\work\\app') === 'ide-code:tabs:v1:C:\\work\\app' && G.workspaceSession.key('C:\\work\\app') !== G.workspaceSession.key('C:\\work\\APP'))
+  G.isWindowsPlatform = savedWinForSession
 
   /* 未保存草稿与重开关闭标签：只存真实可写文件、按项目隔离、栈上限生效 */
   check('draft eligibility: normal files only', G.ideDraftEligible({ path: 'src/a.js', content: 'x' }) === true &&
@@ -1283,9 +1287,30 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('Git 冲突弹窗接线让 AI 解决冲突', panelSource.includes('askAiResolveConflict') && panelSource.includes('G.aiConflictPrompt') && panelSource.includes('git.aiResolveConflict'))
   check('客户端按会话独立记录 AI 回合快照', appSource.includes("G.api('ai.turnBegin'") && appSource.includes("G.api('ai.turnEnd'") && appSource.includes('aiTurnWatchRef') && appSource.includes('sessions: new Map()') && appSource.includes('sessions.has(key)') && appSource.includes('status?.running === true') && !appSource.includes('previous.running === true'))
   check('工作区弹窗接线隔离工作区合回', appSource.includes("G.api('git.worktreeMerge'") && appSource.includes('mergeWorktree') && appSource.includes('worktree.mergeConfirm'))
-  /* 易用性 1–6：首次引导、快捷键上手指南、插入反馈、非 Git AI 改动弹窗、LSP 引导、命令别名分组。 */
+  /* 审计落地：停靠快捷提问 + 双端路径兼容 + 性能精简（源码级断言，行为由各专项 selftest 覆盖）。 */
+  const chatSource = readFileSync(new URL('../src/client/40-chat.js', import.meta.url), 'utf8')
   const insertSource = readFileSync(new URL('../src/client/58-insert-ref.js', import.meta.url), 'utf8')
   const editorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
+  check('快捷提问单一来源且停靠与内置面板共用', Array.isArray(G3?.IDE_CHAT_QUICK_PROMPTS) && G3.IDE_CHAT_QUICK_PROMPTS.length === 4 && G3.IDE_CHAT_QUICK_PROMPTS.every((a) => a.key && a.labelKey && a.prompt) && chatSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('onQuickPrompt') && appSource.includes('insertQuickPrompt') && appSource.includes('onQuickPrompt: insertQuickPrompt'))
+  check('停靠快捷提问只注入引用+模板不自动发送', appSource.includes('insertComposerContext(`${text}${prompt}`)') && appSource.includes('G.selectionContextText(reference, selectionForChat.text)') && dockSource.includes("props.activeFile == null") && dockSource.includes("props.workspaceMismatch === true"))
+  if (typeof G3?.mentionOfPath === 'function') {
+    const wins = G3.isWindowsPlatform
+    try {
+      G3.isWindowsPlatform = () => false
+      check('mentionOfPath 非 Windows 保留字面反斜杠', G3.mentionOfPath('dir\\with\\backslash.js') === '@dir\\with\\backslash.js')
+      G3.isWindowsPlatform = () => true
+      check('mentionOfPath Windows 归一反斜杠', G3.mentionOfPath('dir\\with space\\a.js') === '@"dir/with space/a.js"')
+    } finally {
+      G3.isWindowsPlatform = wins
+    }
+  }
+  check('路径归一按平台条件替换反斜杠', insertSource.includes("win ? raw.replace(/\\\\/g, '/') : raw") && appSource.includes("win ? raw.replace(/\\\\/g, '/') : raw"))
+  check('打开方式目标工作区比较用 sameWorkspacePath', appSource.includes('G.sameWorkspacePath(projectRef.current?.root, targetRoot)'))
+  check('诊断基线键不含正文全文', coreSource.includes('ideBaselineKey') && !coreSource.includes('${createHashHint(text)}${text}') && coreSource.includes('${createHashHint(text)}`'))
+  check('git 状态自推进 token 跳过一次 effect 避免双发', appSource.includes('gitSelfTokenRef.current = true') && appSource.includes('if (gitSelfTokenRef.current)') && appSource.includes('}, [refreshGit, gitRefreshToken])'))
+  check('错误游标随标签关闭清理', appSource.includes('pipelineErrorCursorRef.current.keys()'))
+  check('hover 移除未使用 cache Map', !editorSource.includes('cache: new Map()'))
+  /* 易用性 1–6：首次引导、快捷键上手指南、插入反馈、非 Git AI 改动弹窗、LSP 引导、命令别名分组。 */
   const terminalSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
   const workbenchSource = readFileSync(new URL('../src/client/62-workbench.js', import.meta.url), 'utf8')
   const usabilityCounts = new Map()

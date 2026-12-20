@@ -340,6 +340,12 @@ const abortCalls = []
 
 const G = {
   ChatPanel: null,
+  IDE_CHAT_QUICK_PROMPTS: [
+    { key: 'explain', labelKey: 'chat.quickExplain', prompt: '解释' },
+    { key: 'bug', labelKey: 'chat.quickBug', prompt: '查错' },
+    { key: 'comment', labelKey: 'chat.quickComment', prompt: '注释' },
+    { key: 'refactor', labelKey: 'chat.quickRefactor', prompt: '重构' },
+  ],
   t: (key, params) => (params === undefined ? DICT[key] ?? key : String(DICT[key] ?? key).replace(/\{(\w+)\}/g, (m, name) => (name in params ? String(params[name]) : m))),
   useT: () => {
     useState(0)

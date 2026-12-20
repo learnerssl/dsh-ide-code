@@ -30,7 +30,10 @@ G.refToast = function refToast(text, kind) {
 
 /** 把相对路径变成 @ 引用文本（含空格的路径加引号）。 */
 G.mentionOfPath = function mentionOfPath(path) {
-  const rel = String(path ?? '').replace(/\\/g, '/')
+  const raw = String(path ?? '')
+  /* 只有 Windows 才把反斜杠当分隔符；macOS/Linux 文件名可含字面反斜杠，不能改。 */
+  const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  const rel = win ? raw.replace(/\\/g, '/') : raw
   if (rel === '') return ''
   return /\s/u.test(rel) ? `@"${rel}"` : `@${rel}`
 }

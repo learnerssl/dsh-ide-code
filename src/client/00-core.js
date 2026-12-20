@@ -10,6 +10,13 @@ G.NS = IDE_NS
 /** 客户端构建标记（排查页面是否加载了新代码时看标题栏） */
 G.BUILD = 'dev'
 G.PANEL_ID = 'ide-code'
+/** 快捷提问文案：内置 ChatPanel 与停靠会话共用同一来源，保证同一按钮生成同一 prompt。 */
+G.IDE_CHAT_QUICK_PROMPTS = [
+  { key: 'explain', labelKey: 'chat.quickExplain', prompt: '请解释我提供的这段代码：它做了什么、关键逻辑是什么、有哪些需要注意的边界情况。' },
+  { key: 'bug', labelKey: 'chat.quickBug', prompt: '请检查我提供的这段代码可能存在的问题（bug、边界条件、性能、可读性），并给出修改建议。' },
+  { key: 'comment', labelKey: 'chat.quickComment', prompt: '请为我提供的这段代码补充简洁清晰的中文注释，直接给出注释后的完整代码。' },
+  { key: 'refactor', labelKey: 'chat.quickRefactor', prompt: '请给出我提供的这段代码的重构建议，并给出重构后的完整代码。' },
+]
 /** 从哪个工作区点进来的（工作区菜单/节点按钮写入，App 启动时消费）。 */
 G.pendingEntryWorkspace = null
 /** 经典模式悬浮入口：优先打开当前聊天所在工作区（而不是上次保存的项目）。 */
@@ -1904,7 +1911,7 @@ function createHashHint(text) {
 }
 
 function ideBaselineKey(root, path, language, text, lintOn, dockerOn) {
-  return `${root}\u0000${path}\u0000${language}\u0000${lintOn === true ? 1 : 0}${dockerOn === true ? 1 : 0}\u0000${createHashHint(text)}${text}`
+  return `${root}\u0000${path}\u0000${language}\u0000${lintOn === true ? 1 : 0}${dockerOn === true ? 1 : 0}\u0000${createHashHint(text)}`
 }
 
 function ideBaselineGet(key) {

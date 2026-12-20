@@ -23,6 +23,8 @@
  */
 import { appendFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { ApiError, parseWsJson, wsJson } from './context.js'
 import {
   clampInteger,
@@ -44,7 +46,7 @@ import {
 } from './terminal-pty.js'
 
 /** 诊断日志：桌面壳的页面在 dsh-app:// 下，排查 WS 问题时把关键信息落到本机文件。 */
-const DEBUG_LOG_PATH = '/tmp/ide-code-debug.log'
+const DEBUG_LOG_PATH = join(tmpdir(), 'ide-code-debug.log')
 function debugLog(...parts) {
   try {
     const line = `[${new Date().toISOString()}] ${parts
