@@ -877,7 +877,8 @@ G.ChatPanel = function ChatPanel(props) {
     nextConversations = [updated, ...nextConversations.filter((item) => item.id !== updated.id)]
       .slice(0, IDE_CHAT_CONVERSATION_LIMIT)
     commitConversations(nextConversations, updated.id, true)
-    setInput('')
+    /* 快捷提问用 overrideText 发送，不能把用户尚未发送的输入草稿一起清掉 */
+    if (typeof overrideText !== 'string') setInput('')
     setNotice('')
     setThinking(true)
     setStreaming(true)

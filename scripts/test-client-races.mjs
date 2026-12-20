@@ -355,6 +355,49 @@ function check(name, condition, detail) {
   }
 }
 
+// 4b. saveFile: 整理/自检写盘期间不得回灌旧快照，写盘后新输入仍须保持脏
+{
+  const code = extractCallback(appSrc, 'const saveFile = useCallback(');
+  const make = () => {
+    let resolveWrite; let writeParams = null;
+    const state = {
+      tabsRef: { current: [{ path: 'src/a.js', content: 'A', savedContent: 'A', dirty: true, revision: 'r1', size: 1, identity: 1 }] },
+      buffers: { current: new Map([['src/a.js', 'A']]) }, sessionGenerationRef: { current: 0 },
+    };
+    const ctx = vm.createContext({
+      project: { root: '/projA' }, tabsRef: state.tabsRef, editorBuffersRef: state.buffers, sessionGenerationRef: state.sessionGenerationRef,
+      hasEditorBuffer: (path) => state.buffers.current.has(path),
+      readEditorBuffer: (path, fallback) => (state.buffers.current.has(path) ? state.buffers.current.get(path) : fallback),
+      dropEditorBuffer: (path) => { state.buffers.current.delete(path) },
+      setEditorBuffer: (path, content) => { state.buffers.current.set(path, content) },
+      patchTab: (path, patch) => { state.tabsRef.current = state.tabsRef.current.map((t) => t.path === path ? { ...t, ...patch } : t); },
+      cancelDraftTimer: () => {}, removeDraft: () => Promise.resolve(), refreshGit: () => {}, setGitRefreshToken: () => {}, setBanner: () => {},
+      G: { projectRoot: '/projA', api: (method, params) => { if (method !== 'fs.write') throw new Error(method); writeParams = params; return new Promise((r) => { resolveWrite = r; }); } },
+    });
+    return { ctx, state, save: vm.runInNewContext(`(${code})`, ctx), resolve: (v) => resolveWrite(v), params: () => writeParams };
+  };
+  {
+    const env = make();
+    const pending = env.save('src/a.js', { content: 'C', sourceContent: 'A' });
+    await tick();
+    env.resolve({ revision: 'r2', size: 1 });
+    const ok = await pending;
+    const tab = env.state.tabsRef.current[0];
+    check('整理保存期间缓冲仍为来源快照：写盘后同步整理结果并清脏', ok === true && env.params()?.content === 'C' && env.state.buffers.current.get('src/a.js') === 'C' && tab.content === 'C' && tab.savedContent === 'C' && tab.dirty === false && tab.revision === 'r2', JSON.stringify({ tab, buffer: env.state.buffers.current.get('src/a.js') }));
+  }
+  {
+    const env = make();
+    const pending = env.save('src/a.js', { content: 'C', sourceContent: 'A' });
+    await tick();
+    env.state.buffers.current.set('src/a.js', 'D');
+    env.state.tabsRef.current[0] = { ...env.state.tabsRef.current[0], content: 'D', dirty: true };
+    env.resolve({ revision: 'r2', size: 1 });
+    const ok = await pending;
+    const tab = env.state.tabsRef.current[0];
+    check('整理保存期间继续输入：保留新输入为脏，不回灌整理结果', ok === true && env.state.buffers.current.get('src/a.js') === 'D' && tab.content === 'D' && tab.savedContent === 'C' && tab.dirty === true && tab.revision === 'r2', JSON.stringify({ tab, buffer: env.state.buffers.current.get('src/a.js') }));
+  }
+}
+
 // 5. reloadTabFromDisk: 旧项目迟到读响应不能覆盖新项目同名干净标签
 {
   const code = extractCallback(appSrc, 'const reloadTabFromDisk = useCallback(');
@@ -480,6 +523,19 @@ function check(name, condition, detail) {
   check('保存冲突进入可编辑合并视图且不写盘', ok === false && tab.kind === 'diff' && tab.diff?.merge === true && tab.diff?.editable === true && tab.diff?.left === 'REMOTE NEW' && tab.diff?.mergeBaseRevision === 'r2', JSON.stringify(tab));
   check('保存冲突保留本地草稿为右侧并清理缓冲', tab.content === 'MY LOCAL' && tab.savedContent === 'REMOTE NEW' && tab.dirty === true && !ctx.editorBuffersRef.current.has('src/a.js'), JSON.stringify(tab));
   check('保存冲突立即备份本地草稿并挂出合并操作', backups.length === 1 && backups[0].content === 'MY LOCAL' && backups[0].revision === 'r1' && banner === 'editor.mergeHint' && action?.label === 'editor.saveMerge' && action?.next?.label === 'editor.reloadFromDisk', JSON.stringify({ backups, banner, action: action?.label }));
+
+  state.tabsRef.current = [{ path: 'src/a.js', content: 'MY LOCAL', savedContent: 'OLD BASE', dirty: true, revision: 'r1', size: 8, identity: 2 }];
+  ctx.editorBuffersRef.current.set('src/a.js', 'MY LOCAL');
+  backups = []; banner = null; action = null;
+  const pending2 = save('src/a.js');
+  await tick();
+  ctx.editorBuffersRef.current.set('src/a.js', 'LATEST LOCAL');
+  state.tabsRef.current[0] = { ...state.tabsRef.current[0], content: 'LATEST LOCAL', dirty: true };
+  readResolve({ content: 'REMOTE NEW', revision: 'r2', size: 10 });
+  const ok2 = await pending2;
+  const tab2 = state.tabsRef.current[0];
+  check('冲突读盘期间继续输入：最新输入进入合并视图并重新备份', ok2 === false && tab2.kind === 'diff' && tab2.diff?.merge === true && tab2.content === 'LATEST LOCAL' && tab2.savedContent === 'REMOTE NEW' && tab2.dirty === true && backups.length === 2 && backups[1].content === 'LATEST LOCAL', JSON.stringify({ tab2, backups }));
+  check('冲突读盘期间继续输入：旧快照不回灌编辑器缓冲', !ctx.editorBuffersRef.current.has('src/a.js'), JSON.stringify([...ctx.editorBuffersRef.current]));
 }
 
 // 9. 合并视图保存：成功将结果写到最新磁盘版本之上；磁盘再次变化刷新左侧并保留右侧草稿
@@ -522,6 +578,19 @@ function check(name, condition, detail) {
     const tab = env.state.tabsRef.current[0];
     check('合并保存再次冲突时保留右侧草稿并刷新左侧到最新磁盘', ok === false && tab.kind === 'diff' && tab.diff?.merge === true && tab.diff?.left === 'REMOTE AGAIN' && tab.diff?.mergeBaseRevision === 'r4' && tab.content === 'MY MERGE' && tab.savedContent === 'REMOTE AGAIN' && tab.revision === 'r4' && tab.dirty === true, JSON.stringify(tab));
     check('合并保存再次冲突时备份草稿并提示', env.state.backedUp === true && env.state.banners.at(-1) === 'editor.mergeChangedAgain' && env.state.actions.at(-1)?.label === 'editor.saveMerge', JSON.stringify(env.state.banners));
+  }
+  {
+    let resolveWrite;
+    const env = make((method) => method === 'fs.write' ? new Promise((resolve) => { resolveWrite = resolve; }) : null);
+    const pending = env.fn('src/a.js');
+    await tick();
+    const current = env.state.tabsRef.current[0];
+    env.state.tabsRef.current[0] = { ...current, content: 'MY LATER EDIT', dirty: true };
+    resolveWrite({ revision: 'r4', size: 14 });
+    const ok = await pending;
+    const tab = env.state.tabsRef.current[0];
+    check('合并保存期间继续输入：保留合并视图、新输入与脏状态', ok === true && tab.kind === 'diff' && tab.diff?.merge === true && tab.content === 'MY LATER EDIT' && tab.savedContent === 'MY MERGE' && tab.dirty === true && tab.revision === 'r4' && tab.diff?.mergeBaseRevision === 'r4', JSON.stringify(tab));
+    check('合并保存期间继续输入：不回灌旧快照、不删草稿、不重新加载编辑器', env.state.draftsRemoved.length === 0 && env.state.emits.every((e) => e.event !== 'editor:external-reload'), JSON.stringify(env.state));
   }
 }
 
@@ -632,13 +701,15 @@ function check(name, condition, detail) {
   const code = extractBracedFunction(mainSrc, mainSrc.indexOf('const handlePending = async (event) => {') + 'const handlePending = '.length);
   const make = (openEntries) => {
     const ctx = vm.createContext({
-      stopped: false, busy: false, lastToken: '', retryTimer: 0,
+      stopped: false, busy: false, queuedPending: null, lastToken: '', retryTimer: 0,
       G: { openWithActive: false, api: async (method, params) => ({ method, params }) },
       log: () => {},
       openEntries,
       window: { setTimeout: () => 1, clearTimeout: () => {} },
     });
-    return { ctx, handle: vm.runInNewContext(`(${code})`, ctx) };
+    const handle = vm.runInNewContext(`(${code})`, ctx);
+    ctx.handlePending = handle;
+    return { ctx, handle };
   };
   const event = { token: 't1', entries: [{ path: '/proj', kind: 'dir' }] };
   const failedOpen = make(async () => false);
@@ -655,6 +726,21 @@ function check(name, condition, detail) {
   resolveOpen(false);
   await pending;
   check('open-with stopped 分支复位 active/busy', stopped.ctx.G.openWithActive === false && stopped.ctx.busy === false, JSON.stringify({ active: stopped.ctx.G.openWithActive, busy: stopped.ctx.busy }));
+  const opened = [];
+  let releaseFirst = null;
+  const queued = make((entries) => {
+    opened.push(entries);
+    if (opened.length === 1) return new Promise((resolve) => { releaseFirst = resolve });
+    return true;
+  });
+  const first = queued.handle({ token: 't1', entries: [{ path: '/first', kind: 'file' }] });
+  await tick();
+  const latest = { token: 't2', entries: [{ path: '/second', kind: 'file' }] };
+  await queued.handle(latest);
+  releaseFirst(true);
+  await first;
+  await tick();
+  check('open-with 忙时保留最新 pending 并在当前请求结束后消费', opened.length === 2 && opened[1] === latest.entries && queued.ctx.queuedPending === null, JSON.stringify(opened));
 }
 
 // 13. 快捷键集成：热重载后旧订阅/定时器/包装必须随单一 disposer 释放

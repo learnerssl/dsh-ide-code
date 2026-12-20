@@ -49,7 +49,8 @@ export function parseSshConfig(text) {
     const value = match[2].split('#')[0].trim()
     if (key === 'host') {
       if (current !== null) hosts.push(current)
-      const aliases = value.split(/\s+/).filter((item) => item !== '' && !item.includes('*') && !item.includes('?'))
+      /* 别名会作为终端命令参数：过滤通配/否定模式及 shell 元字符，避免从 ssh_config 注入命令 */
+      const aliases = value.split(/\s+/).filter((item) => /^[A-Za-z0-9_][A-Za-z0-9_.@:+-]*$/.test(item))
       current = aliases.length === 0
         ? null
         : { alias: aliases[0], aliases, host: aliases[0], user: '', port: '' }

@@ -76,6 +76,22 @@ allOk = allOk && ok1
 console.log(`normal    rows=${titles.length} expect=3 ${ok1 ? 'PASS' : 'FAIL'}`)
 if (!ok1) console.log(' got=', JSON.stringify(titles))
 
+/* Windows 下同一目录可能以不同大小写/分隔符出现在项目根与工作区注册表里，仍须命中同一工作区。 */
+const winWorkspaces = workspaces.map((workspace) => ({ ...workspace, path: 'C:\\Repo' }))
+const savedPlatform = process.platform
+let winValue
+try {
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  winValue = await makeRouter(winWorkspaces).methods.get('workspaces.sessions')({ path: 'c:/repo/', currentSessionId: '' })
+} finally {
+  Object.defineProperty(process, 'platform', { value: savedPlatform })
+}
+const winTitles = (winValue?.sessions ?? []).map((row) => row.title).sort()
+const okWin = JSON.stringify(winTitles) === JSON.stringify(['Alpha', 'Beta', 'Gamma']) && winValue?.workspaceId === WORKSPACE_ID
+allOk = allOk && okWin
+console.log(`win-path  rows=${winTitles.length} expect=3 ${okWin ? 'PASS Windows 路径归一后命中工作区' : 'FAIL'}`)
+if (!okWin) console.log(' got=', JSON.stringify(winTitles))
+
 const failValue = await makeRouter(workspaces, { failTitles: true }).methods.get('workspaces.sessions')({ path: TARGET, currentSessionId: '' })
 const failCount = (failValue.sessions ?? []).length
 // 标题失败时无法判断 blank，列表不能丢：除归档/子会话外全部保留（含 blank）

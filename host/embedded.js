@@ -200,8 +200,30 @@ function tsKindIndex(kind) {
  *  `margin: $0;` 原样敲进文件（用户报的「补全插进来一堆美元符号」就是这条）。 */
 const INSERT_TEXT_FORMAT_SNIPPET = 2
 
-function itemOf(label, kind, detail, documentation, insertText, insertTextFormat) {
+function rangeOf(value) {
+  if (value === null || typeof value !== 'object') return null
+  const { start, end } = value
+  if (start === null || end === null || typeof start !== 'object' || typeof end !== 'object') return null
+  const fields = [start.line, start.character, end.line, end.character]
+  if (!fields.every((field) => Number.isFinite(field) && field >= 0)) return null
   return {
+    start: { line: start.line, character: start.character },
+    end: { line: end.line, character: end.character },
+  }
+}
+
+/** 保留语言服务给出的替换区间；客户端兜底词边界会在 CSS 连字符处截错。 */
+function textEditOf(edit) {
+  if (edit === null || typeof edit !== 'object' || typeof edit.newText !== 'string') return undefined
+  const insert = rangeOf(edit.insert)
+  const replace = rangeOf(edit.replace)
+  if (insert !== null && replace !== null) return { insert, replace, newText: edit.newText }
+  const range = rangeOf(edit.range)
+  return range === null ? undefined : { range, newText: edit.newText }
+}
+
+function itemOf(label, kind, detail, documentation, insertText, insertTextFormat, textEdit) {
+  const item = {
     label,
     kind,
     detail: typeof detail === 'string' ? detail : '',
@@ -209,6 +231,9 @@ function itemOf(label, kind, detail, documentation, insertText, insertTextFormat
     insertText: typeof insertText === 'string' && insertText !== '' ? insertText : label,
     insertTextFormat: insertTextFormat === INSERT_TEXT_FORMAT_SNIPPET ? INSERT_TEXT_FORMAT_SNIPPET : 1,
   }
+  const normalized = textEditOf(textEdit)
+  if (normalized !== undefined) item.textEdit = normalized
+  return item
 }
 
 /* ── 参数校验 ─────────────────────────────────────────────────── */
@@ -284,6 +309,7 @@ function cssCompletion(content, segments, offset, lang) {
       documentationOf(item.documentation),
       editText,
       item.insertTextFormat,
+      item.textEdit,
     )
   })
 }
@@ -375,6 +401,7 @@ function htmlCompletion(content, segments, offset) {
       documentationOf(item.documentation),
       editText,
       item.insertTextFormat,
+      item.textEdit,
     )
   })
 

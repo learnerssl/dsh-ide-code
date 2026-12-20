@@ -129,89 +129,86 @@ function commentedLines(text) {
   return flags
 }
 
+/** 当前 PHP 模式区间（只含 PHP 段，不含 HTML/内嵌 JS/CSS）。没有开标签的代码片段按整段 PHP 处理。 */
+function phpRangesOf(content) {
+  const ranges = segmentsOf(content, 'php')
+    .filter((segment) => segment.kind === 'php')
+    .map((segment) => [segment.start, segment.end])
+  if (ranges.length === 0 && !content.includes('<?')) return [[0, content.length]]
+  return ranges
+}
+
 /**
  * 找出所有 `class` / `trait` / `interface` / `enum` 的 **类体范围**（字符区间）。
  *
  * 用途：区分「文件顶层的 import」与「类体里的 trait use」。两者写法都是 `use X;`，
  * 但类体里的那个是在组合 trait —— 删掉它会让类的行为直接消失（实测 `class C { use SomeTrait; }`
- * 被误判成未使用 import，一键应用后类体变空）。只能靠字符级状态机算出类体边界。
+ * 被误判成未使用 import，一键应用后类体变空）。匿名类也必须识别。
  */
 function classBodyRanges(text) {
+  const code = maskNonCode(text)
   const ranges = []
-  const re = /\b(?:class|trait|interface|enum)\s+[A-Za-z_]\w*/g
+  const re = /\b(?:class|trait|interface|enum)\b/gi
   let match
-  while ((match = re.exec(text)) !== null) {
-    /* 从声明名往后找第一个 `{`，跳过字符串与注释 */
+  while ((match = re.exec(code)) !== null) {
+    const prefix = code.slice(Math.max(0, match.index - 16), match.index).trimEnd()
+    /* `Foo::class` 是类名常量，`$o->class` 是属性访问，都不是类声明 */
+    if (prefix.endsWith('::') || prefix.endsWith('->') || prefix.endsWith('$')) continue
+    /* 从声明关键字往后找第一个 `{`；匿名类的构造参数也在这里被跳过 */
     let cursor = match.index + match[0].length
     let open = -1
-    while (cursor < text.length) {
-      const ch = text[cursor]
-      if (ch === '"' || ch === "'") {
-        cursor = skipQuoted(text, cursor)
-        continue
-      }
-      if (ch === '/' && text[cursor + 1] === '/') {
-        const end = text.indexOf('\n', cursor + 2)
-        cursor = end === -1 ? text.length : end
-        continue
-      }
-      if (ch === '/' && text[cursor + 1] === '*') {
-        const end = text.indexOf('*/', cursor + 2)
-        cursor = end === -1 ? text.length : end + 2
-        continue
-      }
-      if (ch === ';' || ch === '}') break
+    while (cursor < code.length) {
+      const ch = code[cursor]
       if (ch === '{') {
         open = cursor
         break
       }
+      if (ch === ';' || ch === '}') break
       cursor += 1
     }
     if (open === -1) continue
-    const close = matchingBrace(text, open)
-    ranges.push([open, close === -1 ? text.length : close])
-    re.lastIndex = open + 1
+    const close = matchingBrace(code, open)
+    ranges.push([open, close === -1 ? code.length : close])
   }
   return ranges
 }
 
-/** 从引号位置跳到字符串结束（不跨行，避免 PHP 段的 `'` 一路吃掉整个文件）。 */
-function skipQuoted(text, index) {
+/** 从引号位置跳到 PHP 字符串结束。合法 PHP 单/双引号字符串可以跨行。 */
+function skipPhpString(text, index, limit) {
   const quote = text[index]
   let cursor = index + 1
-  while (cursor < text.length) {
+  while (cursor < limit) {
     const ch = text[cursor]
     if (ch === '\\') {
       cursor += 2
       continue
     }
     if (ch === quote) return cursor + 1
-    if (ch === '\n') return cursor
     cursor += 1
   }
-  return text.length
+  return limit
 }
 
-/** 从 `{` 位置找配对 `}`，跳过字符串与注释。找不到返回 -1。 */
-function matchingBrace(text, openIndex) {
+/** 从 `<<<` 跳到 heredoc/nowdoc 的结束标识之后；不是 heredoc 起始返回 -1。 */
+function skipHeredoc(text, index, limit) {
+  const head = /^<<<[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))[ \t]*\r?\n/.exec(
+    text.slice(index, Math.min(limit, index + 256)),
+  )
+  if (head === null) return -1
+  const label = head[1] ?? head[2] ?? head[3]
+  const bodyStart = index + head[0].length
+  const close = new RegExp(`\\n[ \\t]*${label}(?![A-Za-z0-9_])`, 'g')
+  close.lastIndex = bodyStart - 1
+  const match = close.exec(text.slice(0, limit))
+  return match === null ? limit : match.index + match[0].length
+}
+
+/** 在掩码代码上从 `{` 位置找配对 `}`。字符串/注释已被 blank，不会干扰配对。找不到返回 -1。 */
+function matchingBrace(code, openIndex) {
   let depth = 0
   let cursor = openIndex
-  while (cursor < text.length) {
-    const ch = text[cursor]
-    if (ch === '"' || ch === "'") {
-      cursor = skipQuoted(text, cursor)
-      continue
-    }
-    if (ch === '/' && text[cursor + 1] === '/') {
-      const end = text.indexOf('\n', cursor + 2)
-      cursor = end === -1 ? text.length : end
-      continue
-    }
-    if (ch === '/' && text[cursor + 1] === '*') {
-      const end = text.indexOf('*/', cursor + 2)
-      cursor = end === -1 ? text.length : end + 2
-      continue
-    }
+  while (cursor < code.length) {
+    const ch = code[cursor]
     if (ch === '{') depth += 1
     else if (ch === '}') {
       depth -= 1
@@ -229,21 +226,22 @@ function matchingBrace(text, openIndex) {
  * 不是 import，绝不能作为「未使用」的候选。
  */
 function parseUseStatements(text) {
-  const flags = commentedLines(text)
+  const code = maskNonCode(text)
   const starts = lineStartsOf(text)
   const bodies = classBodyRanges(text)
   const out = []
-  const re = /^[ \t]*use[ \t]+(?:function[ \t]+|const[ \t]+)?([A-Za-z_][\w\\]*)(?:[ \t]+as[ \t]+([A-Za-z_]\w*))?[ \t]*;/gm
+  const re = /(?<![\w$\\])use[ \t]+(?:function[ \t]+|const[ \t]+)?([A-Za-z_][\w\\]*)(?:[ \t]+as[ \t]+([A-Za-z_]\w*))?[ \t]*;/g
   let match
-  while ((match = re.exec(text)) !== null) {
-    const lineIndex = lineOfOffset(starts, match.index)
-    if (flags[lineIndex] === true) continue
-    if (match[1].includes('{')) continue
+  while ((match = re.exec(code)) !== null) {
     if (bodies.some(([open, close]) => match.index > open && match.index < close)) continue
     const segments = match[1].split('\\').filter((part) => part !== '')
     if (segments.length === 0) continue
+    const lineIndex = lineOfOffset(starts, match.index)
+    const lineStart = starts[lineIndex]
+    /* 独占一行的 use 连缩进一起删；`<?php use X;` 这种行只删语句本身 */
+    const startOffset = text.slice(lineStart, match.index).trim() === '' ? lineStart : match.index
     const alias = match[2] !== undefined ? match[2] : segments[segments.length - 1]
-    out.push({ fqcn: match[1], alias, line: lineIndex + 1, startOffset: match.index, endOffset: match.index + match[0].length })
+    out.push({ fqcn: match[1], alias, line: lineIndex + 1, startOffset, endOffset: match.index + match[0].length })
   }
   return out
 }
@@ -325,17 +323,23 @@ async function addMissingUseActions(body, content) {
   const index = await classIndex(project.root)
   const found = index.get(word)
   if (found === undefined) return []
-  /* 同命名空间不需要 use */
-  const namespace = /\bnamespace\s+([A-Za-z_][\w\\]*)\s*[;{]/.exec(content)?.[1] ?? ''
+  /* 同命名空间不需要 use（只在 PHP 代码里找 namespace，字符串/注释不算） */
+  const code = maskNonCode(content)
+  const namespaceMatch = /\bnamespace\s+([A-Za-z_][\w\\]*)\s*[;{]/.exec(code)
+  const namespace = namespaceMatch?.[1] ?? ''
   if (found.namespace === namespace) return []
-  const lines = content.split('\n')
+  const starts = lineStartsOf(content)
   const uses = parseUseStatements(content)
-  const insertAfter = uses.length > 0
-    ? uses[uses.length - 1].line
-    : (() => {
-      const namespaceLine = lines.findIndex((line) => /^\s*namespace\s+/.test(line))
-      return namespaceLine === -1 ? 1 : namespaceLine + 1
-    })()
+  const lineEnd = (lineIndex) => lineIndex + 1 < starts.length ? starts[lineIndex + 1] - 1 : content.length
+  const phpRanges = phpRangesOf(content)
+  const inPhp = (offset) => phpRanges.some(([from, to]) => from <= offset && (offset < to || (offset === content.length && offset === to)))
+  const candidates = []
+  if (uses.length > 0) candidates.push(uses[uses.length - 1].line - 1)
+  if (namespaceMatch !== null) candidates.push(lineOfOffset(starts, namespaceMatch.index + namespaceMatch[0].length - 1))
+  if (phpRanges.length > 0) candidates.push(lineOfOffset(starts, phpRanges[0][0]))
+  const lineIndex = candidates.find((value) => inPhp(lineEnd(value)))
+  if (lineIndex === undefined) return []
+  const insertAfter = lineIndex + 1
   return [{
     id: 'add-missing-use',
     title: `导入 ${found.fqcn}`,
@@ -347,54 +351,54 @@ async function addMissingUseActions(body, content) {
 }
 
 /**
- * 把字符串与注释的字符替换成空格（换行保留，长度不变）。
+ * 只保留 PHP 模式内的可执行代码，其余字符替换成空格（换行保留，长度不变）。
  *
  * 用途：拿正则扫代码时先扫掩码，命中的 offset 再回原文切片。裸正则会命中
- * `"call new Foo()->bar()"` 和 `// new Foo()->bar()` 里的假表达式，把 quickfix
- * 提供到字符串/注释上，用户一点就改坏内容。
+ * `"call new Foo()->bar()"`、`// new Foo()->bar()`、heredoc/nowdoc 里的假表达式，
+ * 把 quickfix 提供到字符串/注释上，用户一点就改坏内容。HTML 模板部分不算 PHP 代码。
  */
 function maskNonCode(content) {
   /* split('') 而不是 [...content]：必须按 UTF-16 码元切开，才能和原文偏移一一对应
      （展开运算符按码点切，emoji 等代理对会让掩码与原文错位）。 */
   const chars = content.split('')
-  const blank = (from, to) => {
-    for (let index = from; index < to && index < chars.length; index += 1) {
-      if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' '
-    }
+  for (let index = 0; index < chars.length; index += 1) {
+    if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' '
   }
-  let index = 0
-  const length = content.length
-  while (index < length) {
-    const ch = content[index]
-    const next = content[index + 1]
-    if (ch === '/' && next === '/') {
-      const end = content.indexOf('\n', index + 2)
-      const stop = end === -1 ? length : end
-      blank(index, stop)
-      index = stop
-      continue
+  for (const [from, to] of phpRangesOf(content)) {
+    let index = from
+    while (index < to) {
+      const ch = content[index]
+      const next = content[index + 1]
+      if (ch === '/' && next === '/') {
+        const end = content.indexOf('\n', index + 2)
+        index = end === -1 || end > to ? to : end
+        continue
+      }
+      /* `#[...]` 是 PHP 8 属性，不是行注释 */
+      if (ch === '#' && next !== '[') {
+        const end = content.indexOf('\n', index + 1)
+        index = end === -1 || end > to ? to : end
+        continue
+      }
+      if (ch === '/' && next === '*') {
+        const end = content.indexOf('*/', index + 2)
+        index = end === -1 || end + 2 > to ? to : end + 2
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        index = skipPhpString(content, index, to)
+        continue
+      }
+      if (ch === '<' && content.startsWith('<<<', index)) {
+        const stop = skipHeredoc(content, index, to)
+        if (stop !== -1) {
+          index = stop
+          continue
+        }
+      }
+      chars[index] = ch
+      index += 1
     }
-    if (ch === '#') {
-      const end = content.indexOf('\n', index + 1)
-      const stop = end === -1 ? length : end
-      blank(index, stop)
-      index = stop
-      continue
-    }
-    if (ch === '/' && next === '*') {
-      const end = content.indexOf('*/', index + 2)
-      const stop = end === -1 ? length : end + 2
-      blank(index, stop)
-      index = stop
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      const stop = skipQuoted(content, index)
-      blank(index, stop)
-      index = stop
-      continue
-    }
-    index += 1
   }
   return chars.join('')
 }

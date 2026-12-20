@@ -394,6 +394,9 @@ export function register(router) {
       watcher.on?.('error', () => stop())
     } catch (error) {
       debugLog(`open-watch error=${String(error instanceof Error ? error.message : error)}`)
+      try { send({ type: 'error', message: '无法监听外部打开请求，请检查数据目录权限或文件监听上限' }) } catch { /* 客户端已断开 */ }
+      stop()
+      return
     }
     await new Promise((resolve) => {
       finish = resolve

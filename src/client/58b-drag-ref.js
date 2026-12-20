@@ -324,7 +324,7 @@ function install(ctx) {
     event.stopPropagation();
     if (event.clipboardData !== null) {
       event.clipboardData.setData("text/plain", info.text);
-      event.clipboardData.setData(CODE_REF_TYPE, JSON.stringify(info));
+      event.clipboardData.setData(CODE_REF_TYPE, JSON.stringify({ ...info, root: canonicalRoot(currentRefRoot()) }));
     }
   } catch (_) {}
 };
@@ -334,6 +334,11 @@ const onPaste = (event) => {
 				if (dropZoneOf(event.target) === null) return;
 				const info = codeRefOf(event.clipboardData);
 				if (info === null) return;
+				/* 剪贴板可能跨项目/跨窗口：来源根缺失或不匹配时绝不按相对路径猜目标，交回默认文本粘贴 */
+				if (typeof info.root !== "string" || canonicalRoot(info.root) === "" || canonicalRoot(info.root) !== canonicalRoot(currentRefRoot())) {
+					toast("代码引用来自其他工作区，已按普通文本粘贴", "err");
+					return;
+				}
 				event.preventDefault();
 				event.stopPropagation();
 				const result = insertRef(ctx, { path: info.path, startLine: info.startLine, endLine: info.endLine, text: info.text });
@@ -683,7 +688,10 @@ const onPaste = (event) => {
 					const editor = editors.find((item) => item.getModel && item.getModel() === model);
 					if (editor) {
 						try {
-							const range = new monaco.Range(start, 1, end, 1);
+							const lineCount = Math.max(1, Number(model.getLineCount()) || 1);
+							const fromLine = Math.max(1, Math.min(start, lineCount));
+							const toLine = Math.max(fromLine, Math.min(end, lineCount));
+							const range = new monaco.Range(fromLine, 1, toLine, model.getLineMaxColumn(toLine));
 							if (typeof editor.setSelection === "function") editor.setSelection(range);
 							if (typeof editor.revealRangeInCenter === "function") editor.revealRangeInCenter(range);
 							else if (typeof editor.revealLineInCenter === "function") editor.revealLineInCenter(start);

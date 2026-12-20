@@ -23,7 +23,12 @@ G.ideNoLspHint = function ideNoLspHint(t, capability, formatterText) {
 G.sshTerminalCommand = function sshTerminalCommand(binary, alias) {
   const client = typeof binary === 'string' && binary !== '' ? binary : 'ssh'
   const name = typeof alias === 'string' ? alias : ''
-  const quote = (value) => (/^[\w./\\:+-]+$/.test(value) ? value : `"${value.replace(/"/g, '\\"')}"`)
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.@:+-]*$/.test(name)) return ''
+  const quote = (value) => {
+    if (/^[\w./\\:+-]+$/.test(value)) return value
+    if (typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true) return `"${value.replace(/"/g, '""')}"`
+    return `'${value.replace(/'/g, `'\\''`)}'`
+  }
   return `${quote(client)} ${quote(name)}`.trim()
 }
 
@@ -855,6 +860,7 @@ G.IdeApp = function IdeApp(props) {
     symbolSearchRef.current = null
   }, [])
   const [branchMenu, setBranchMenu] = useState(null)
+  const branchMenuSeqRef = useRef(0)
   const [workspaceDialog, setWorkspaceDialog] = useState(null)
   const [worktreeState, setWorktreeState] = useState({ loading: false, items: [], root: '' })
   const [worktreeBusy, setWorktreeBusy] = useState(false)
@@ -2192,6 +2198,29 @@ G.IdeApp = function IdeApp(props) {
         expectedRevision: tab.diff?.mergeBaseRevision ?? tab.revision,
       })
       if (!sameTab()) return false
+      const current = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path && item.identity === identity && item.kind === 'diff' && item.diff?.merge === true)
+      const latestContent = current !== undefined && typeof current.content === 'string' ? current.content : content
+      if (latestContent !== content) {
+        /* 写盘期间用户又改了合并结果：这次只落了旧快照，保留最新输入与合并视图，不删草稿、不回灌旧内容 */
+        patchTab(path, {
+          content: latestContent,
+          revision: result.revision,
+          savedRevision: result.revision,
+          savedContent: content,
+          dirty: true,
+          size: result.size,
+          mtimeMs: result.mtimeMs,
+          diff: {
+            ...((current?.diff ?? tab.diff) ?? {}),
+            left: content,
+            mergeBaseRevision: result.revision,
+          },
+          diffKey: Date.now(),
+        })
+        setGitRefreshToken((token) => token + 1)
+        void refreshGit()
+        return true
+      }
       patchTab(path, {
         kind: undefined,
         diff: undefined,
@@ -2277,17 +2306,19 @@ G.IdeApp = function IdeApp(props) {
       && sessionGenerationRef.current === generation
       && (tabsRef.current ?? []).some((item) => item !== null && item !== undefined && item.path === path && item.identity === identity)
     /* 缓冲里可能有比 tabs 更新的内容（按键后 300ms 内保存/自动保存） */
+    const source = typeof options?.sourceContent === 'string' ? options.sourceContent : undefined
     const content = typeof options?.content === 'string'
       ? options.content
       : readEditorBuffer(path, tab.content)
     if (content === tab.savedContent) {
       const newer = typeof options?.content === 'string' ? readEditorBuffer(path, undefined) : undefined
-      if (newer !== undefined && newer !== content) {
+      if (newer !== undefined && newer !== content && newer !== source) {
         /* 显式保存的是旧快照（如整理结果恰好等于已保存文本），期间的新输入不能被当干净缓冲丢掉 */
         patchTab(path, { content: newer, dirty: true })
         return true
       }
-      dropEditorBuffer(path)
+      if (newer === source && source !== content && typeof setEditorBuffer === 'function') setEditorBuffer(path, content)
+      else dropEditorBuffer(path)
       if (tab.dirty === true) patchTab(path, { content, dirty: false })
       cancelDraftTimer(path)
       void removeDraft(root, path)
@@ -2303,8 +2334,11 @@ G.IdeApp = function IdeApp(props) {
       /* 写盘期间关了标签或换了项目：旧响应不能按相对路径覆盖当前同名新标签，也不能清掉它的缓冲 */
       if (!sameTab()) return false
       const pending = readEditorBuffer(path, undefined)
-      if (pending === undefined || pending === content) {
-        dropEditorBuffer(path)
+      if (pending === undefined || pending === content || (source !== undefined && pending === source)) {
+        /* 缓冲仍等于生成 options.content 时的来源快照：写盘结果就是这份输入的新形态，同步缓冲/标签并清脏；
+           只有相对来源快照又敲了新字才保留用户输入 */
+        if (pending === source && source !== content && typeof setEditorBuffer === 'function') setEditorBuffer(path, content)
+        else dropEditorBuffer(path)
         patchTab(path, { content, revision: result.revision, savedRevision: result.revision, savedContent: content, dirty: false, size: result.size, mtimeMs: result.mtimeMs })
         cancelDraftTimer(path)
         void removeDraft(root, path)
@@ -2328,10 +2362,22 @@ G.IdeApp = function IdeApp(props) {
         let latest = null
         try { latest = await G.api('fs.read', { root, path }) } catch { latest = null }
         if (!sameTab()) return false
+        /* 等磁盘回包期间可能又敲了字：旧备份不是最新输入，先重新备份最新输入，
+           确认缓冲没有再次变化后才动编辑器缓冲/进入合并；旧快照绝不回灌 */
+        let draft = localDraft
+        const currentDraft = readEditorBuffer(path, draft)
+        if (currentDraft !== draft) {
+          draft = currentDraft
+          void backupDraftNowRef.current?.(path, { content: draft, revision: originalRevision, root })
+          if (readEditorBuffer(path, draft) !== draft) {
+            patchTab(path, { content: draft, dirty: draft !== tab.savedContent })
+            return false
+          }
+        }
         if (latest !== null && latest !== undefined && typeof latest.content === 'string') {
-          if (localDraft === latest.content) {
+          if (draft === latest.content) {
             dropEditorBuffer(path)
-            patchTab(path, { content: localDraft, revision: latest.revision, savedRevision: latest.revision, savedContent: localDraft, dirty: false, size: latest.size, mtimeMs: latest.mtimeMs })
+            patchTab(path, { content: draft, revision: latest.revision, savedRevision: latest.revision, savedContent: draft, dirty: false, size: latest.size, mtimeMs: latest.mtimeMs })
             cancelDraftTimer(path)
             void removeDraft(root, path)
             setBanner('')
@@ -2343,11 +2389,11 @@ G.IdeApp = function IdeApp(props) {
             kind: 'diff',
             diff: { left: latest.content, staged: false, editable: true, compare: false, merge: true, mergeBaseRevision: latest.revision },
             diffKey: Date.now(),
-            content: localDraft,
+            content: draft,
             savedContent: latest.content,
             savedRevision: latest.revision,
             revision: latest.revision,
-            dirty: localDraft !== latest.content,
+            dirty: draft !== latest.content,
           })
           setBanner(t('editor.mergeHint'))
           setBannerAction({
@@ -2362,6 +2408,7 @@ G.IdeApp = function IdeApp(props) {
           })
           return false
         }
+        if (draft !== localDraft) patchTab(path, { content: draft, dirty: draft !== tab.savedContent })
         setBanner(t('editor.saveConflict'))
         setBannerAction({
           label: t('editor.reloadFromDisk'),
@@ -2400,8 +2447,9 @@ G.IdeApp = function IdeApp(props) {
     }
     setBannerAction(null)
     const next = prepared === null ? content : prepared.content
-    const ok = await saveFile(path, { content: next })
-    if (ok === true && next !== content && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
+    const ok = await saveFile(path, { content: next, sourceContent: content })
+    const pending = readEditorBuffer(path, undefined)
+    if (ok === true && next !== content && (pending === undefined || pending === next) && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
       G.bus.emit('editor:external-reload', { path, content: next })
     }
   }, [project, saveFile])
@@ -2515,13 +2563,14 @@ G.IdeApp = function IdeApp(props) {
     }
     /* prepare 期间用户继续输入：旧快照整理结果已过期，不能拿它写盘/盖掉新输入 */
     if (readEditorBuffer(path, content) !== content) return
-    const ok = await saveFile(path, { content: prepared.content })
+    const ok = await saveFile(path, { content: prepared.content, sourceContent: content })
     if (ok === true) setBannerAction(null)
     /* 整理改了文本：磁盘写成功后再把同一份文本回灌编辑器，否则 model 与 tabs 不一致，
        下一次按键会把未整理的旧文本又写回去。
        但 prepare 期间用户可能又敲了字（缓冲已不同于快照）：这时回灌会用旧文本盖掉
        新输入，必须跳过——缓冲为准，下一次保存自然把新文本写盘 */
-    const stillSnapshot = readEditorBuffer(path, content) === content
+    const afterSave = readEditorBuffer(path, undefined)
+    const stillSnapshot = afterSave === undefined || afterSave === content || afterSave === prepared.content
     if (ok === true && stillSnapshot && prepared.content !== content && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
       G.bus.emit('editor:external-reload', { path, content: prepared.content })
     }
@@ -2547,7 +2596,7 @@ G.IdeApp = function IdeApp(props) {
     /* 只有真正按这份预览继续保存时才标记已看过，且必须带项目根。 */
     G.savePipeline.markPreviewed(project.root, pending.path)
     pipelineBlockedRef.current.delete(pending.path)
-    const ok = await saveFile(pending.path, { content: pending.content })
+    const ok = await saveFile(pending.path, { content: pending.content, sourceContent: pending.source })
     const buffer = readEditorBuffer(pending.path, undefined)
     if (ok === true && (buffer === undefined || buffer === pending.content) && pending.content !== (typeof tab.content === 'string' ? tab.content : '') && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
       G.bus.emit('editor:external-reload', { path: pending.path, content: pending.content })
@@ -2860,35 +2909,60 @@ G.IdeApp = function IdeApp(props) {
     } catch {
       /* ignore */
     }
+    const root = project.root
+    const generation = sessionGenerationRef.current
+    const requestId = ++branchMenuSeqRef.current
+    const stillCurrent = () => G.projectRoot === root && sessionGenerationRef.current === generation && branchMenuSeqRef.current === requestId
+    const menuMatches = (current) => current !== null && current !== undefined
+      && current.root === root && current.repo === repoPath && current.generation === generation && current.requestId === requestId
     setBranchInput('')
     setBranchRename(null)
-    setBranchMenu({ ...placement, repo: repoPath, loading: true, branches: [], error: '' })
-    const loadBranches = () => G.api('git.branches', { root: project.root, repo: repoPath })
-      .then((value) => {
-        setBranchMenu((current) => (current === null || current.repo !== repoPath
-          ? current
-          : {
-              ...current,
-              loading: false,
-              branches: Array.isArray(value?.branches) ? value.branches : [],
-              remotes: Array.isArray(value?.remotes) ? value.remotes : [],
-            }))
-      })
-      .catch((error) => {
-        setBranchMenu((current) => (current === null || current.repo !== repoPath ? current : { ...current, loading: false, error: G.errorText(error) }))
-      })
+    setBranchMenu({ ...placement, root, repo: repoPath, generation, requestId, loading: true, branches: [], error: '' })
+    const loadBranches = () => {
+      if (!stillCurrent()) return Promise.resolve()
+      return G.api('git.branches', { root, repo: repoPath })
+        .then((value) => {
+          if (!stillCurrent()) return
+          setBranchMenu((current) => (!menuMatches(current)
+            ? current
+            : {
+                ...current,
+                loading: false,
+                branches: Array.isArray(value?.branches) ? value.branches : [],
+                remotes: Array.isArray(value?.remotes) ? value.remotes : [],
+              }))
+        })
+        .catch((error) => {
+          if (!stillCurrent()) return
+          setBranchMenu((current) => (!menuMatches(current) ? current : { ...current, loading: false, error: G.errorText(error) }))
+        })
+    }
     void loadBranches()
     /* 远端分支可能只在远端、本地还没 fetch：打开弹窗时后台 fetch 一次再刷新列表 */
-    void G.api('git.fetch', { root: project.root, repo: repoPath })
+    void G.api('git.fetch', { root, repo: repoPath })
       .catch(() => {})
       .then(() => loadBranches())
   }, [project])
 
+  useEffect(() => {
+    branchMenuSeqRef.current += 1
+    setBranchMenu((current) => (current === null || (current.root === project?.root && current.generation === sessionGenerationRef.current && G.projectRoot === project?.root) ? current : null))
+    setBranchInput('')
+    setBranchRename(null)
+  }, [project])
+
   const closeBranchMenu = useCallback(() => {
+    branchMenuSeqRef.current += 1
     setBranchMenu(null)
     setBranchInput('')
     setBranchRename(null)
   }, [])
+
+  const currentBranchTarget = useCallback(() => {
+    if (project === null || project === undefined || branchMenu === null || branchMenu === undefined) return null
+    if (G.projectRoot !== project.root || branchMenu.root !== project.root || branchMenu.generation !== sessionGenerationRef.current || branchMenu.requestId !== branchMenuSeqRef.current) return null
+    return { root: branchMenu.root, repo: branchMenu.repo }
+  }, [project, branchMenu])
 
   /* 点其它地方 / Esc 关闭分支弹层 */
   useEffect(() => {
@@ -2909,35 +2983,42 @@ G.IdeApp = function IdeApp(props) {
   }, [branchMenu, closeBranchMenu])
 
   const checkoutBranch = useCallback(async (name, remote) => {
-    if (project === null || typeof name !== 'string' || name === '') return
+    const target = currentBranchTarget()
+    if (target === null || typeof name !== 'string' || name === '') return
     try {
-      await G.api('git.checkout', { root: project.root, repo: branchMenu?.repo, branch: name, remote: remote === true })
+      await G.api('git.checkout', { root: target.root, repo: target.repo, branch: name, remote: remote === true })
+      if (currentBranchTarget() === null) return
       closeBranchMenu()
       setGitRefreshToken((token) => token + 1)
       setRefreshToken((token) => token + 1)
       void refreshGit()
     } catch (error) {
+      if (currentBranchTarget() === null) return
       setBranchMenu((current) => (current === null ? current : { ...current, error: G.errorText(error) }))
     }
-  }, [project, branchMenu, closeBranchMenu, refreshGit])
+  }, [currentBranchTarget, closeBranchMenu, refreshGit])
 
   const createBranch = useCallback(async () => {
-    if (project === null) return
+    const target = currentBranchTarget()
+    if (target === null) return
     const name = branchInput.trim()
     if (name === '') return
     try {
-      await G.api('git.createBranch', { root: project.root, repo: branchMenu?.repo, name })
+      await G.api('git.createBranch', { root: target.root, repo: target.repo, name })
+      if (currentBranchTarget() === null) return
       closeBranchMenu()
       setGitRefreshToken((token) => token + 1)
       setRefreshToken((token) => token + 1)
       void refreshGit()
     } catch (error) {
+      if (currentBranchTarget() === null) return
       setBranchMenu((current) => (current === null ? current : { ...current, error: G.errorText(error) }))
     }
-  }, [project, branchMenu, branchInput, closeBranchMenu, refreshGit])
+  }, [currentBranchTarget, branchInput, closeBranchMenu, refreshGit])
 
   const confirmRenameBranch = useCallback(async () => {
-    if (project === null || branchRename === null) return
+    const target = currentBranchTarget()
+    if (target === null || branchRename === null) return
     const oldName = branchRename.from
     const newName = branchRename.value.trim()
     if (newName === '' || newName === oldName) {
@@ -2945,25 +3026,30 @@ G.IdeApp = function IdeApp(props) {
       return
     }
     try {
-      await G.api('git.renameBranch', { root: project.root, repo: branchMenu?.repo, oldName, newName })
+      await G.api('git.renameBranch', { root: target.root, repo: target.repo, oldName, newName })
+      if (currentBranchTarget() === null) return
       closeBranchMenu()
       setGitRefreshToken((token) => token + 1)
       setRefreshToken((token) => token + 1)
       void refreshGit()
     } catch (error) {
+      if (currentBranchTarget() === null) return
       setBranchMenu((current) => (current === null ? current : { ...current, error: G.errorText(error) }))
     }
-  }, [project, branchMenu, branchRename, closeBranchMenu, refreshGit])
+  }, [currentBranchTarget, branchRename, closeBranchMenu, refreshGit])
 
   const deleteBranch = useCallback(async (name, force) => {
-    if (project === null || typeof name !== 'string' || name === '') return
+    const target = currentBranchTarget()
+    if (target === null || typeof name !== 'string' || name === '') return
     try {
-      await G.api('git.deleteBranch', { root: project.root, repo: branchMenu?.repo, name, force: force === true })
+      await G.api('git.deleteBranch', { root: target.root, repo: target.repo, name, force: force === true })
+      if (currentBranchTarget() === null) return
       closeBranchMenu()
       setGitRefreshToken((token) => token + 1)
       setRefreshToken((token) => token + 1)
       void refreshGit()
     } catch (error) {
+      if (currentBranchTarget() === null) return
       const message = G.errorText(error)
       /* 未合并分支：git branch -d 拒绝，确认后显式走 -D；其余错误直接显示 */
       if (force !== true && /not fully merged/i.test(message)) {
@@ -2974,7 +3060,7 @@ G.IdeApp = function IdeApp(props) {
       }
       setBranchMenu((current) => (current === null ? current : { ...current, error: message }))
     }
-  }, [project, branchMenu, closeBranchMenu, refreshGit, t])
+  }, [currentBranchTarget, closeBranchMenu, refreshGit, t])
 
   /* ── 删除（无确认弹窗，移入系统回收站，从系统回收站恢复） ────────────── */
   const deleteEntry = useCallback(async (path) => {
@@ -3011,8 +3097,8 @@ G.IdeApp = function IdeApp(props) {
     const repoRel = typeof change.repoRel === 'string' ? change.repoRel : ''
     const wsPath = repoRel !== '' ? `${repoRel}/${change.path}` : change.path
     const gitBody = repoRoot !== null ? { root: project.root, repo: repoRoot } : { root: project.root }
-    const existing = tabs.find((item) => item.path === wsPath)
-    if (existing !== undefined && existing !== null && existing.kind !== 'diff' && existing.dirty === true) {
+    const existing = (tabsRef.current ?? tabs ?? []).find((item) => item !== null && item !== undefined && item.path === wsPath)
+    if (existing !== undefined && existing !== null && existing.dirty === true) {
       setBanner('该文件有未保存修改，请先保存后再查看 diff')
       return
     }
@@ -3066,6 +3152,12 @@ G.IdeApp = function IdeApp(props) {
       }
       /* 读取期间切了工作区：旧项目的 diff 不能写进新项目 */
       if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
+      /* 读取期间用户开始编辑（含合并视图）：不能用旧的磁盘快照盖掉未保存内容 */
+      const latestExisting = (tabsRef.current ?? tabs ?? []).find((item) => item !== null && item !== undefined && item.path === wsPath)
+      if (latestExisting !== undefined && latestExisting !== null && latestExisting.dirty === true) {
+        setBanner('该文件有未保存修改，请先保存后再查看 diff')
+        return
+      }
       if (options?.closeIfUnchanged === true && diffMetaOk && hunks.length === 0) {
         dropEditorBuffer(wsPath)
         setTabs((current) => current.filter((item) => item.path !== wsPath))
@@ -3223,13 +3315,22 @@ G.IdeApp = function IdeApp(props) {
     if (project === null || leftPath === rightPath) return
     const root = project.root
     const generation = sessionGenerationRef.current
+    const path = `ide-diff:${leftPath}::${rightPath}`
+    const existingDirty = () => (tabsRef.current ?? tabs ?? []).some((item) => item !== null && item !== undefined && item.path === path && item.dirty === true)
+    if (existingDirty()) {
+      setActivePath(path)
+      return
+    }
     try {
       const [leftFile, rightFile] = await Promise.all([
         G.api('fs.read', { root: project.root, path: leftPath }),
         G.api('fs.read', { root: project.root, path: rightPath }),
       ])
       if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
-      const path = `ide-diff:${leftPath}::${rightPath}`
+      if (existingDirty()) {
+        setActivePath(path)
+        return
+      }
       const tab = {
         path,
         identity: ++tabIdentityRef.current,
@@ -3249,7 +3350,7 @@ G.IdeApp = function IdeApp(props) {
       }
       setTabs((current) => {
         const exists = current.find((item) => item.path === path)
-        if (exists !== undefined) return current.map((item) => (item.path === path ? { ...item, ...tab } : item))
+        if (exists !== undefined) return exists.dirty === true ? current : current.map((item) => (item.path === path ? { ...item, ...tab } : item))
         return [...current, tab]
       })
       setActivePath(path)
@@ -3262,30 +3363,64 @@ G.IdeApp = function IdeApp(props) {
   /* Diff 工具条：还原当前文件改动 / 暂存当前文件 */
   const revertDiffFile = useCallback(async (path) => {
     if (project === null) return
+    const root = project.root
+    const generation = sessionGenerationRef.current
+    if (G.projectRoot !== root) return
+    const initial = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
+    if (initial === undefined || initial.kind !== 'diff' || initial.diff?.compare === true || initial.diff?.merge === true || initial.diff?.editable !== true) return
+    const diff = initial.diff
+    const gitPath = typeof diff.gitPath === 'string' ? diff.gitPath : ''
+    if (gitPath === '') return
+    const repo = typeof diff.gitRepo === 'string' && diff.gitRepo !== '' ? diff.gitRepo : undefined
+    const identity = initial.identity
+    const diffKey = initial.diffKey
+    const sameTab = () => G.projectRoot === root && sessionGenerationRef.current === generation
+      && (tabsRef.current ?? []).some((item) => item !== null && item !== undefined && item.path === path && item.identity === identity && item.diffKey === diffKey && item.kind === 'diff' && item.diff?.editable === true && item.diff?.compare !== true && item.diff?.merge !== true && item.diff?.gitPath === gitPath)
     try {
-      await G.api('git.discard', { root: project.root, paths: [path] })
+      const body = { root, paths: [gitPath] }
+      if (repo !== undefined) body.repo = repo
+      await G.api('git.discard', body)
+      if (!sameTab()) return
       // 改动已还原：关掉该 diff 标签（内容已与暂存区一致）
       dropEditorBuffer(path)
-      setTabs((current) => current.filter((tab) => tab.path !== path))
+      setTabs((current) => current.filter((tab) => !(tab.path === path && tab.kind === 'diff' && tab.identity === identity && tab.diffKey === diffKey)))
       setActivePath((current) => (current === path ? null : current))
       setGitRefreshToken((token) => token + 1)
       setRefreshToken((token) => token + 1)
       void refreshGit()
     } catch (error) {
+      if (!sameTab()) return
       setBanner(G.errorText(error))
     }
   }, [project, refreshGit])
 
   const stageDiffFile = useCallback(async (path) => {
     if (project === null) return
+    const root = project.root
+    const generation = sessionGenerationRef.current
+    if (G.projectRoot !== root) return
+    const initial = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
+    if (initial === undefined || initial.kind !== 'diff' || initial.diff?.staged === true || initial.diff?.compare === true || initial.diff?.merge === true || initial.diff?.editable !== true) return
+    const diff = initial.diff
+    const gitPath = typeof diff.gitPath === 'string' ? diff.gitPath : ''
+    if (gitPath === '') return
+    const repo = typeof diff.gitRepo === 'string' && diff.gitRepo !== '' ? diff.gitRepo : undefined
+    const identity = initial.identity
+    const diffKey = initial.diffKey
+    const sameTab = () => G.projectRoot === root && sessionGenerationRef.current === generation
+      && (tabsRef.current ?? []).some((item) => item !== null && item !== undefined && item.path === path && item.identity === identity && item.diffKey === diffKey && item.kind === 'diff' && item.diff?.editable === true && item.diff?.compare !== true && item.diff?.merge !== true && item.diff?.gitPath === gitPath)
     try {
-      await G.api('git.stage', { root: project.root, paths: [path] })
+      const body = { root, paths: [gitPath] }
+      if (repo !== undefined) body.repo = repo
+      await G.api('git.stage', body)
+      if (!sameTab()) return
       /* 暂存后这个文件已经没有「工作树 vs 索引」差异：关掉当前 diff 标签，刷新后也不会再出现在未暂存区 */
-      setTabs((current) => current.filter((tab) => !(tab.path === path && tab.kind === 'diff' && tab.diff !== null && tab.diff !== undefined && tab.diff.staged !== true)))
+      setTabs((current) => current.filter((tab) => !(tab.path === path && tab.kind === 'diff' && tab.identity === identity && tab.diffKey === diffKey)))
       setActivePath((active) => (active === path ? null : active))
       setGitRefreshToken((token) => token + 1)
       void refreshGit()
     } catch (error) {
+      if (!sameTab()) return
       setBanner(G.errorText(error))
     }
   }, [project, refreshGit])
@@ -3597,10 +3732,10 @@ G.IdeApp = function IdeApp(props) {
           targetPath = ''
         }
         G.pendingEntryWorkspace = null
-        const sameWorkspace = typeof sessionCwd === 'string' && sessionCwd !== '' && targetPath !== '' && sessionCwd === targetPath
+        const sameWorkspace = typeof sessionCwd === 'string' && sessionCwd !== '' && targetPath !== '' && G.sameWorkspacePath(sessionCwd, targetPath)
         if (sameWorkspace) {
           /* 当前正在聊的会话就在这个工作区：直接用它，只把项目根对齐 */
-          if (currentRoot !== targetPath) await openProjectPath(targetPath)
+          if (!G.sameWorkspacePath(currentRoot, targetPath)) await openProjectPath(targetPath)
           return
         }
         /* 会话属于别的工作区：切到目标工作区最近的会话，再对齐项目根 */
@@ -3875,7 +4010,7 @@ G.IdeApp = function IdeApp(props) {
     try {
       await G.api('git.worktreeRemove', { root: project.root, path: entry.path })
       await refreshWorktrees()
-      setWorkspaceDialog((current) => (current === null ? current : { ...current, workspaces: Array.isArray(current.workspaces) ? current.workspaces.filter((workspace) => workspace.path !== entry.path) : [] }))
+      setWorkspaceDialog((current) => (current === null ? current : { ...current, workspaces: Array.isArray(current.workspaces) ? current.workspaces.filter((workspace) => !G.sameWorkspacePath(workspace.path, entry.path)) : [] }))
     } catch (error) {
       setBanner(G.errorText(error))
     } finally {
@@ -4021,8 +4156,8 @@ G.IdeApp = function IdeApp(props) {
     if (typeof sessionCwd !== 'string' || sessionCwd === '') return
     const previous = lastSessionCwdRef.current
     lastSessionCwdRef.current = sessionCwd
-    if (previous === null || previous === sessionCwd) return
-    if (project !== null && project.root === sessionCwd) return
+    if (previous === null || G.sameWorkspacePath(previous, sessionCwd)) return
+    if (project !== null && G.sameWorkspacePath(project.root, sessionCwd)) return
     void openProjectPath(sessionCwd).catch((error) => setBanner(G.errorText(error)))
   }, [sessionCwd, project, openProjectPath])
 
@@ -4065,7 +4200,7 @@ G.IdeApp = function IdeApp(props) {
         } catch {
           /* ignore */
         }
-        const firstGroup = groups.find((group) => group.path === dialogPath) ?? groups[0]
+        const firstGroup = groups.find((group) => G.sameWorkspacePath(group.path, dialogPath)) ?? groups[0]
         setWorkspaceSessions((previous) => {
           const nextSessions = Array.isArray(sessionsValue?.sessions)
             ? sessionsValue.sessions
@@ -4136,7 +4271,7 @@ G.IdeApp = function IdeApp(props) {
         if (project !== null && typeof project.root === 'string') {
           const value = await G.api('workspaces.list', {})
           const list = Array.isArray(value?.workspaces) ? value.workspaces : []
-          const matched = list.find((item) => item !== null && item.path === project.root)
+          const matched = list.find((item) => item !== null && G.sameWorkspacePath(item.path, project.root))
           if (matched !== undefined && typeof matched.id === 'string') workspaceId = matched.id
         }
       } catch {
@@ -4171,7 +4306,7 @@ G.IdeApp = function IdeApp(props) {
     const service = workspaceService()
     const path = typeof workspacePath === 'string' ? workspacePath : ''
     /* 只切右侧会话：选了别的工作区的会话时，左侧项目/工作区保持不动 */
-    sessionPinnedRef.current = path !== '' && project !== null && path !== project.root
+    sessionPinnedRef.current = path !== '' && project !== null && !G.sameWorkspacePath(path, project.root)
     lastSessionCwdRef.current = null
     try {
       if (service !== undefined && service !== null && typeof service.openSession === 'function') service.openSession(sessionId)
@@ -4191,7 +4326,7 @@ G.IdeApp = function IdeApp(props) {
       try {
         const value = await G.api('workspaces.list', {})
         const list = Array.isArray(value?.workspaces) ? value.workspaces : []
-        const matched = list.find((item) => item !== null && item.path === path)
+        const matched = list.find((item) => item !== null && G.sameWorkspacePath(item.path, path))
         if (matched !== undefined && typeof matched.id === 'string') workspaceId = matched.id
       } catch {
         workspaceId = null
@@ -4199,7 +4334,7 @@ G.IdeApp = function IdeApp(props) {
       try {
         if (service !== undefined && service !== null && typeof service.startSession === 'function') {
           /* 只新建会话，不切左侧项目；跨工作区时 pin 住避免自动同步 */
-          sessionPinnedRef.current = path !== '' && project !== null && path !== project.root
+          sessionPinnedRef.current = path !== '' && project !== null && !G.sameWorkspacePath(path, project.root)
           if (workspaceId !== null) service.startSession(workspaceId)
           else service.startSession()
           setBanner('')
@@ -5288,6 +5423,8 @@ G.IdeApp = function IdeApp(props) {
                       onSave: handleEditorSave,
                       onDiffChange: changeDiffSide,
                       onDiffMerge: saveMergeTab,
+                      onDiffRevert: revertDiffFile,
+                      onDiffStage: stageDiffFile,
                       onDiffStageHunk: stageDiffHunk,
                       onDiffDiscardHunk: discardDiffHunk,
                       backdropMode: backdropActive,
@@ -5595,7 +5732,7 @@ G.IdeApp = function IdeApp(props) {
                               key: workspace.id,
                               type: 'button',
                               className: 'ide-branch-row ide-workspace-row',
-                              'data-current': project !== null && project.root === workspace.path ? '' : undefined,
+                              'data-current': project !== null && G.sameWorkspacePath(project.root, workspace.path) ? '' : undefined,
                               title: workspace.path,
                               onClick: () => void switchWorkspace(workspace),
                             },
@@ -5606,7 +5743,7 @@ G.IdeApp = function IdeApp(props) {
                               h('span', { className: 'ide-workspace-title' }, workspace.title !== '' ? workspace.title : G.basename(workspace.path)),
                               h('span', { className: 'ide-workspace-path' }, workspace.path),
                             ),
-                            project !== null && project.root === workspace.path
+                            project !== null && G.sameWorkspacePath(project.root, workspace.path)
                               ? h('span', { className: 'ide-branch-tag' }, t('workspace.current'))
                               : null,
                           ),
@@ -5636,15 +5773,15 @@ G.IdeApp = function IdeApp(props) {
                             ' · ',
                             G.basename(entry.path),
                           ),
-                          project.root === entry.path ? h('span', { className: 'ide-branch-tag' }, t('worktree.current')) : null,
+                          G.sameWorkspacePath(project.root, entry.path) ? h('span', { className: 'ide-branch-tag' }, t('worktree.current')) : null,
                           h(
                             G.IconButton,
-                            { title: t('worktree.merge'), disabled: worktreeBusy || project.root === entry.path, onClick: () => void mergeWorktree(entry) },
+                            { title: t('worktree.merge'), disabled: worktreeBusy || G.sameWorkspacePath(project.root, entry.path), onClick: () => void mergeWorktree(entry) },
                             h(G.Icon, { name: 'arrow-down', size: 12 }),
                           ),
                           h(
                             G.IconButton,
-                            { title: t('worktree.remove'), disabled: worktreeBusy || project.root === entry.path, onClick: () => void removeWorktree(entry) },
+                            { title: t('worktree.remove'), disabled: worktreeBusy || G.sameWorkspacePath(project.root, entry.path), onClick: () => void removeWorktree(entry) },
                             h(G.Icon, { name: 'trash', size: 12 }),
                           ),
                         ),

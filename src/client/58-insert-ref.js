@@ -285,6 +285,11 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
         /* 读取失败的文件跳过 */
       }
     }
+    if (disposed) return
+    if (G.projectRoot !== root) {
+      G.refToast('工作区已切换，已取消插入文件引用', 'err')
+      return
+    }
     if (payloads.length === 0) {
       G.refToast('粘贴的文件读取失败', 'err')
       return
@@ -298,6 +303,10 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
       return
     }
     if (disposed) return
+    if (G.projectRoot !== root) {
+      G.refToast('工作区已切换，已取消插入文件引用', 'err')
+      return
+    }
     const refs = []
     const missing = []
     for (const match of matches) {

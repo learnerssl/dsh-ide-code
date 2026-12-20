@@ -273,6 +273,17 @@ try {
   }
   check('GBK 文件拒绝写入', gbkSaveBlocked)
   check('GBK 原字节未被改动', readFileSync(join(root, 'gbk.txt')).equals(gbkBytes))
+  const utf16Bytes = Buffer.from('\ufefffoo\n', 'utf16le')
+  writeFileSync(join(root, 'utf16.txt'), utf16Bytes)
+  const utf16Doc = await call(router, 'fs.read', { root, path: 'utf16.txt' })
+  let utf16SaveBlocked = false
+  try {
+    await call(router, 'fs.write', { root, path: 'utf16.txt', content: 'bar\n', expectedRevision: utf16Doc.revision })
+  } catch (error) {
+    utf16SaveBlocked = error.code === 'not-utf8'
+  }
+  check('UTF-16LE 含 NUL 文件拒绝写入', utf16Doc.binary === true && utf16SaveBlocked && readFileSync(join(root, 'utf16.txt')).equals(utf16Bytes))
+  rmSync(join(root, 'utf16.txt'), { force: true })
 
   const scriptPath = join(root, 'run.sh')
   writeFileSync(scriptPath, '#!/bin/sh\necho hi\n')
@@ -817,6 +828,26 @@ try {
   execFileSync('git', ['reset', '-q', 'HEAD', '--', hunkPath], { cwd: projectDir })
   await call(router, 'git.discard', { root, paths: [hunkPath] })
 
+  /* 重命名已暂存后取消暂存：新路径回到工作树，旧路径的删除也必须回退 */
+  const renameOld = 'src/rename old.txt'
+  const renameNew = 'src/rename new.txt'
+  await call(router, 'fs.create', { root, path: renameOld, kind: 'file' })
+  await call(router, 'fs.write', { root, path: renameOld, content: 'rename content\n' })
+  await call(router, 'git.stage', { root, paths: [renameOld] })
+  await call(router, 'git.commit', { root, message: 'feat: rename base' })
+  execFileSync('git', ['mv', renameOld, renameNew], { cwd: projectDir })
+  const renameStatus = await call(router, 'git.status', { root })
+  check('git.status exposes oldPath for a staged rename', renameStatus.changes.some((change) => change.path === renameNew && change.oldPath === renameOld && change.staged === true), JSON.stringify(renameStatus.changes.filter((change) => change.path === renameNew || change.oldPath === renameOld)))
+  await call(router, 'git.unstage', { root, paths: [renameNew] })
+  const unrenamedStatus = await call(router, 'git.status', { root })
+  check('git.unstage on renamed file leaves old deletion unstaged and new path untracked', !unrenamedStatus.changes.some((change) => change.staged === true) && unrenamedStatus.changes.some((change) => change.path === renameNew && change.untracked === true) && unrenamedStatus.changes.some((change) => change.path === renameOld && change.status === 'D' && change.staged !== true) && existsSync(join(projectDir, renameNew)), JSON.stringify(unrenamedStatus.changes.filter((change) => change.path === renameNew || change.oldPath === renameOld || change.path === renameOld)))
+  execFileSync('git', ['reset', '-q', 'HEAD', '--', renameOld], { cwd: projectDir })
+  rmSync(join(projectDir, renameNew))
+  rmSync(join(projectDir, renameOld), { force: true })
+  execFileSync('git', ['checkout', '--', renameOld], { cwd: projectDir })
+  execFileSync('git', ['rm', '-q', renameOld], { cwd: projectDir })
+  execFileSync('git', ['commit', '-q', '-m', 'chore: remove rename fixture'], { cwd: projectDir })
+
   /* CRLF + 非 ASCII：补丁走字节通道，不能因 UTF-8 解码 / 系统换行策略破坏行尾或把别的块带进索引 */
   const crlfPath = 'src/hunk crlf.txt'
   const crlfBase = Array.from({ length: 16 }, (_, i) => `第 ${i + 1} 行`).join('\r\n') + '\r\n'
@@ -1046,7 +1077,7 @@ try {
   check('stashPush leaves untracked file in worktree', untrackedKept.content === 'keep untracked\n', JSON.stringify(untrackedKept.content))
   const listOne = await call(router, 'git.stashList', { root })
   check('stashList returns ref, hash and message', listOne.stashes.length === 1 && listOne.stashes[0].ref === 'stash@{0}' && /^[0-9a-f]{40}$/.test(listOne.stashes[0].hash) && listOne.stashes[0].message.includes('selftest stash one'), JSON.stringify(listOne.stashes))
-  await call(router, 'git.stashPop', { root, ref: listOne.stashes[0].ref })
+  await call(router, 'git.stashPop', { root, ref: listOne.stashes[0].ref, hash: listOne.stashes[0].hash })
   const poppedMain = await call(router, 'fs.read', { root, path: 'src/main.ts' })
   check('stashPop restores content and drops entry', poppedMain.content === 'stash edit\n' && (await call(router, 'git.stashList', { root })).stashes.length === 0, JSON.stringify(poppedMain.content))
   await call(router, 'git.stashPush', { root, message: 'first' })
@@ -1055,10 +1086,18 @@ try {
   await call(router, 'git.stashPush', { root, message: 'second' })
   const listTwo = await call(router, 'git.stashList', { root })
   check('stashList is newest first', listTwo.stashes.length === 2 && listTwo.stashes[0].message.includes('second') && listTwo.stashes[1].message.includes('first'), JSON.stringify(listTwo.stashes))
-  await call(router, 'git.stashDrop', { root, ref: listTwo.stashes[1].ref })
+  let staleStashCode = ''
+  try {
+    await call(router, 'git.stashDrop', { root, ref: listTwo.stashes[1].ref, hash: listTwo.stashes[0].hash })
+  } catch (error) {
+    staleStashCode = error.code ?? String(error)
+  }
+  const afterStaleStash = await call(router, 'git.stashList', { root })
+  check('stashDrop rejects mismatched hash without changing list', staleStashCode === 'stash-stale' && afterStaleStash.stashes.length === 2 && afterStaleStash.stashes.every((item, index) => item.hash === listTwo.stashes[index].hash), JSON.stringify({ staleStashCode, stashes: afterStaleStash.stashes }))
+  await call(router, 'git.stashDrop', { root, ref: listTwo.stashes[1].ref, hash: listTwo.stashes[1].hash })
   const listAfterDrop = await call(router, 'git.stashList', { root })
   check('stashDrop removes only the selected entry', listAfterDrop.stashes.length === 1 && listAfterDrop.stashes[0].message.includes('second'), JSON.stringify(listAfterDrop.stashes))
-  await call(router, 'git.stashPop', { root, ref: listAfterDrop.stashes[0].ref })
+  await call(router, 'git.stashPop', { root, ref: listAfterDrop.stashes[0].ref, hash: listAfterDrop.stashes[0].hash })
   const secondMain = await call(router, 'fs.read', { root, path: 'src/main.ts' })
   check('stashPop restores latest remaining entry', secondMain.content === 'second edit\n' && (await call(router, 'git.stashList', { root })).stashes.length === 0, JSON.stringify(secondMain.content))
   let badStashRefCode = ''
@@ -1137,6 +1176,16 @@ try {
   check('replace single match by line/column', single.replacedCount === 1 && singleDoc.content === 'one X two\n', JSON.stringify(singleDoc.content))
   const stale = await call(router, 'fs.replace', { root, query: 'two', replacement: 'Y', target: { path: 'replace.txt', line: 1, column: 50 } })
   check('replace single stale target', stale.replacedCount === 0 && stale.stale === true)
+  await call(router, 'fs.create', { root, path: 'anchor.txt', kind: 'file' })
+  await call(router, 'fs.write', { root, path: 'anchor.txt', content: 'const a = 1;\r\nconst b = 2;\r\n' })
+  const anchorOptions = { regex: true }
+  const anchorSearch = await call(router, 'fs.search', { root, query: '^const (.) = (\\d);$', options: anchorOptions, paths: ['anchor.txt'] })
+  const anchorBatch = await call(router, 'fs.replace', { root, query: '^const (.) = (\\d);$', replacement: 'let $1 = $2;', options: anchorOptions, paths: ['anchor.txt'] })
+  const anchorDoc = await call(router, 'fs.read', { root, path: 'anchor.txt' })
+  check('replace 批量正则 ^/$ 按行匹配且保留 CRLF', anchorSearch.total === 2 && anchorBatch.replacedCount === 2 && anchorDoc.content === 'let a = 1;\r\nlet b = 2;\r\n', JSON.stringify({ search: anchorSearch.total, batch: anchorBatch, content: anchorDoc.content }))
+  const anchorSingle = await call(router, 'fs.replace', { root, query: '^let (.) = (\\d);$', replacement: 'var $1 = $2;', options: anchorOptions, target: { path: 'anchor.txt', line: 2, column: 1 } })
+  const anchorSingleDoc = await call(router, 'fs.read', { root, path: 'anchor.txt' })
+  check('replace 单点正则 ^/$ 命中第二行且保留 CRLF', anchorSingle.replacedCount === 1 && anchorSingleDoc.content === 'let a = 1;\r\nvar b = 2;\r\n', JSON.stringify({ single: anchorSingle, content: anchorSingleDoc.content }))
   await call(router, 'fs.create', { root, path: 'inc.md', kind: 'file' })
   await call(router, 'fs.create', { root, path: 'inc.txt', kind: 'file' })
   await call(router, 'fs.write', { root, path: 'inc.md', content: 'ZzIncToken here\n' })
@@ -1536,6 +1585,10 @@ try {
   check('embedded 认出 <style> 段', embCssCtx.kind === 'css', JSON.stringify(embCssCtx))
   const embCss = await call(router, 'embedded.completion', embeddedBody(offsetOf('  df') + 4))
   check('embedded 在 <style> 内给出 CSS 补全', embCss.handled === true && embCss.items.length > 0 && embCss.items.every((i) => !['html', 'head', 'body'].includes(i.label)), `${embCss.items.length} items / ${embCss.items.slice(0, 3).map((i) => i.label).join(',')}`)
+  const dashCssSource = '<style>\n.a {\n  -we\n}\n</style>\n'
+  const dashCss = await call(router, 'embedded.completion', { root: phpRootView, path: viewPath, language: 'php', content: dashCssSource, offset: dashCssSource.indexOf('-we') + 3 })
+  const rangeItem = dashCss.items.find((item) => item.textEdit?.range !== undefined)
+  check('embedded CSS completion passes the full hyphenated replacement range', rangeItem?.textEdit?.range?.start.line === 2 && rangeItem.textEdit.range.start.character === 2 && rangeItem.textEdit.range.end.line === 2 && rangeItem.textEdit.range.end.character === 5, JSON.stringify(rangeItem))
   const embHtmlCtx = await call(router, 'embedded.context', embeddedBody(offsetOf('  <di') + 3))
   check('embedded 认出 HTML 段', embHtmlCtx.kind === 'html', JSON.stringify(embHtmlCtx))
   const embHtml = await call(router, 'embedded.completion', embeddedBody(offsetOf('  <di') + 5))

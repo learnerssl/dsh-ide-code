@@ -1596,7 +1596,8 @@ G.TerminalPane = function TerminalPane(props) {
   const pendingInputRef = useRef([])
   const sessionsRef = useRef(sessions)
   const activeRef = useRef(activeId)
-  const creatingRef = useRef(false)
+  /* 正在创建终端的占位按 root + 代次隔离，避免旧项目的迟到请求挡住新项目补建 */
+  const creatingRef = useRef(null)
   const bootRef = useRef(0)
   const aliveRef = useRef(true)
   const hasSelectionActiveRef = useRef(activeId)
@@ -1671,8 +1672,10 @@ G.TerminalPane = function TerminalPane(props) {
 
   const createSession = useCallback(async (generation = bootRef.current) => {
     const targetRoot = rootRef.current
-    if (targetRoot === null || creatingRef.current) return null
-    creatingRef.current = true
+    const activeCreation = creatingRef.current
+    if (targetRoot === null || (activeCreation !== null && activeCreation.root === targetRoot && activeCreation.generation === generation)) return null
+    const token = { root: targetRoot, generation }
+    creatingRef.current = token
     setCreating(true)
     try {
       const box = sizeRef.current
@@ -1694,16 +1697,20 @@ G.TerminalPane = function TerminalPane(props) {
       setError('')
       return created
     } catch (createError) {
+      if (creatingRef.current !== token) return null
+      if (!aliveRef.current || bootRef.current !== generation || rootRef.current !== targetRoot) return null
       ideTermDebug('terminal-create', `failed ${G.errorText(createError)}`)
       /* 自动创建失败：为这次创建排队的输入已过期，手动新建会话后不能补发旧命令。 */
       if (activeRef.current === null) {
         pendingInputRef.current = pendingInputRef.current.filter((item) => item.root !== targetRoot || item.generation !== generation)
       }
-      if (aliveRef.current) setError(G.errorText(createError))
+      setError(G.errorText(createError))
       return null
     } finally {
-      creatingRef.current = false
-      if (aliveRef.current) setCreating(false)
+      if (creatingRef.current === token) {
+        creatingRef.current = null
+        if (aliveRef.current && bootRef.current === generation && rootRef.current === targetRoot) setCreating(false)
+      }
     }
   }, [])
 
@@ -1711,6 +1718,8 @@ G.TerminalPane = function TerminalPane(props) {
   useEffect(() => {
     const generation = ++bootRef.current
     const stale = () => !aliveRef.current || bootRef.current !== generation || rootRef.current !== root
+    creatingRef.current = null
+    setCreating(false)
     setError('')
     taskTargetRef.current = null
     pendingInputRef.current = []
@@ -1790,7 +1799,9 @@ G.TerminalPane = function TerminalPane(props) {
       }
       pendingInputRef.current.push({ text, root: rootRef.current, generation: bootRef.current })
       drainPending()
-      if (rootRef.current !== null && sessionsRef.current.length === 0 && !creatingRef.current) void createSession()
+      const activeCreation = creatingRef.current
+      const busy = activeCreation !== null && activeCreation.root === rootRef.current && activeCreation.generation === bootRef.current
+      if (rootRef.current !== null && sessionsRef.current.length === 0 && !busy) void createSession()
     })
     // drainPending 只依赖 ref，无需列为依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps

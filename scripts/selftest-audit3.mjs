@@ -230,6 +230,8 @@ try {
     check('project.create 正常创建项目', existsSync(created.path ?? join(temp, 'audit-created-proj')) && created.root !== undefined, JSON.stringify(created))
 
     const hosts = ssh.parseSshConfig('Host a\n  HostName a.example.com\n  User ua\nMatch host a.example.com\n  User wrong\nHost b\n  HostName b.example.com\n')
+    const hostileHosts = ssh.parseSshConfig('Host * !bastion server\n  User ok\nHost $(touch /tmp/pwn) "quoted"\n  User bad\nHost prod-1.example\n  HostName prod.example.com\n')
+    check('ssh_config 过滤否定/通配/shell 元字符别名', hostileHosts.length === 2 && hostileHosts[0].alias === 'server' && hostileHosts[1].alias === 'prod-1.example' && !hostileHosts.some((item) => item.alias.includes('$') || item.alias.startsWith('!')), JSON.stringify(hostileHosts))
     const a = hosts.find((h) => h.alias === 'a')
     const b = hosts.find((h) => h.alias === 'b')
     check('SSH Match 结束前一个 Host 且不污染下一个 Host', a?.host === 'a.example.com' && a?.user === 'ua' && b?.host === 'b.example.com' && b?.user === '', JSON.stringify(hosts))

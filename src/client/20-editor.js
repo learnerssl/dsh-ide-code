@@ -2276,6 +2276,36 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     return { content: output, count: ranges.length }
   }
 
+  /** 写未打开文件；任一失败或 checkOpen 抛出时，按写入后的 revision 回滚已落盘内容。 */
+  async function ideWriteRenameFiles(planned, checkOpen, write) {
+    const written = []
+    let failure = null
+    try {
+      for (const item of planned) {
+        if (item.openModel !== null && item.openModel !== undefined) continue
+        const saved = await write(item.path, item.applied.content, item.revision)
+        written.push({ item, revision: typeof saved?.revision === 'string' ? saved.revision : '' })
+      }
+      checkOpen()
+    } catch (error) {
+      failure = error
+    }
+    if (failure === null) return
+    let rollbackFailed = false
+    for (const entry of written.reverse()) {
+      try {
+        await write(entry.item.path, entry.item.original, entry.revision !== '' ? entry.revision : undefined)
+      } catch {
+        rollbackFailed = true
+      }
+    }
+    if (rollbackFailed) {
+      const detail = failure instanceof Error ? failure.message : String(failure)
+      throw new Error(`${G.t('problems.renameRollback')}: ${detail}`)
+    }
+    throw failure
+  }
+
   function IdeEditorPaneComponent(props) {
     const tabs = useMemo(() => (Array.isArray(props.tabs) ? props.tabs : []), [props.tabs])
     const activePath = typeof props.activePath === 'string' ? props.activePath : null
@@ -2605,6 +2635,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               openModel: null,
               version: undefined,
               revision: typeof doc?.revision === 'string' ? doc.revision : '',
+              original: content,
               applied,
             })
           }
@@ -2622,16 +2653,12 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         checkOpen()
         /* 先写未打开文件（Host 的 expectedRevision 会拒绝并发外部修改）；再同步改打开的模型，
            避免编辑与 await 交错导致前一个文件已改、后一个文件悄悄放弃。 */
-        for (const item of planned) {
-          if (item.openModel !== null && item.openModel !== undefined) continue
-          await G.api('fs.write', {
-            root: info.root,
-            path: item.path,
-            content: item.applied.content,
-            expectedRevision: item.revision,
-          })
-        }
-        checkOpen()
+        await ideWriteRenameFiles(planned, checkOpen, (path, content, expectedRevision) => G.api('fs.write', {
+          root: info.root,
+          path,
+          content,
+          ...(typeof expectedRevision === 'string' && expectedRevision !== '' ? { expectedRevision } : {}),
+        }))
         let total = 0
         let touched = 0
         for (const item of planned) {
@@ -4713,5 +4740,6 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     renameIssue: ideRenameIssue,
     renameToast: ideRenameToast,
     fixToast: ideFixToast,
+    writeRenameFiles: ideWriteRenameFiles,
   })
 })()

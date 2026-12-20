@@ -2163,7 +2163,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
             ? h(G.MenuItem, {
                 icon: 'history',
                 label: t('git.stashPop'),
-                onClick: menuAction(() => void act(async () => { await G.api('git.stashPop', { root, repo: repoParam, ref: stashes[0].ref }) })),
+                onClick: menuAction(() => void act(async () => { await G.api('git.stashPop', { root, repo: repoParam, ref: stashes[0].ref, hash: stashes[0].hash }) })),
               })
             : null,
           h(G.MenuItem, {
@@ -2264,7 +2264,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                             type: 'button',
                             className: 'ide-hunk-btn',
                             disabled: stashBusy,
-                            onClick: () => void runStashAction('git.stashPop', { ref: stash.ref }),
+                            onClick: () => void runStashAction('git.stashPop', { ref: stash.ref, hash: stash.hash }),
                           },
                           t('git.stashPopItem'),
                         ),
@@ -2276,7 +2276,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                             disabled: stashBusy,
                             onClick: () => {
                               if (window.confirm(t('git.stashDropConfirm').replace('{message}', stash.message)) !== true) return
-                              void runStashAction('git.stashDrop', { ref: stash.ref })
+                              void runStashAction('git.stashDrop', { ref: stash.ref, hash: stash.hash })
                             },
                           },
                           t('git.stashDrop'),

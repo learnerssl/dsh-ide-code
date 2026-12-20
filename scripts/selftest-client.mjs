@@ -936,7 +936,10 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   /* SSH 连接必须用 host 探测到的 binary，PATH 里没有 ssh 的 Windows 才能连 */
   check('ssh 命令默认 ssh', G.sshTerminalCommand(undefined, 'prod') === 'ssh prod', String(G.sshTerminalCommand?.(undefined, 'prod')))
   check('ssh 命令使用探测到的 Windows OpenSSH 路径', G.sshTerminalCommand('C:\\Windows\\System32\\OpenSSH\\ssh.exe', 'prod') === 'C:\\Windows\\System32\\OpenSSH\\ssh.exe prod', String(G.sshTerminalCommand?.('C:\\Windows\\System32\\OpenSSH\\ssh.exe', 'prod')))
-  check('ssh 命令给含空格的路径加引号', G.sshTerminalCommand('C:\\Program Files\\OpenSSH\\ssh.exe', 'prod') === '"C:\\Program Files\\OpenSSH\\ssh.exe" prod', String(G.sshTerminalCommand?.('C:\\Program Files\\OpenSSH\\ssh.exe', 'prod')))
+  const winSshQuote = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  const spacedSsh = winSshQuote ? '"C:\\Program Files\\OpenSSH\\ssh.exe" prod' : "'C:\\Program Files\\OpenSSH\\ssh.exe' prod"
+  check('ssh 命令给含空格的路径加引号', G.sshTerminalCommand('C:\\Program Files\\OpenSSH\\ssh.exe', 'prod') === spacedSsh, String(G.sshTerminalCommand?.('C:\\Program Files\\OpenSSH\\ssh.exe', 'prod')))
+  check('ssh 命令拒绝含 shell 元字符的别名', G.sshTerminalCommand(undefined, 'x$(id)') === '' && G.sshTerminalCommand(undefined, '!bastion') === '')
   check('client maps vue / svelte / astro / toml to explicit dialects', G.languageOfPath('A.Vue') === 'vue' && G.languageOfPath('a.svelte') === 'svelte' && G.languageOfPath('a.astro') === 'astro' && G.languageOfPath('a.toml') === 'toml')
   check('shortcut map binds quick open', typeof G.shortcutAction === 'function')
 
@@ -1328,6 +1331,18 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   }
   if (typeof G3?.sameWorkspacePath === 'function') {
     const appSourceForPath = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+    const workspaceChecks = [
+      ['入口会话归属', "G.sameWorkspacePath(sessionCwd, targetPath)"],
+      ['入口项目根对齐', "if (!G.sameWorkspacePath(currentRoot, targetPath)) await openProjectPath(targetPath)"],
+      ['会话 cwd 跟随', "project !== null && G.sameWorkspacePath(project.root, sessionCwd)"],
+      ['新建会话匹配工作区', "G.sameWorkspacePath(item.path, project.root)"],
+      ['会话弹窗匹配工作区', "G.sameWorkspacePath(item.path, path)"],
+      ['右侧会话 pin 判断', "!G.sameWorkspacePath(path, project.root)"],
+      ['清理隔离工作区列表', "!G.sameWorkspacePath(workspace.path, entry.path)"],
+      ['当前工作区标记', "G.sameWorkspacePath(project.root, workspace.path)"],
+      ['当前隔离工作区标记', "G.sameWorkspacePath(project.root, entry.path)"],
+    ]
+    for (const [label, fragment] of workspaceChecks) check('工作区路径比较统一归一：' + label, appSourceForPath.includes(fragment))
     const start = appSourceForPath.indexOf('G.ideOpenRelativePath = function ideOpenRelativePath(')
     const end = appSourceForPath.indexOf('\n}\n', start)
     const helperSource = start >= 0 && end > start ? appSourceForPath.slice(start, end + 3) : ''

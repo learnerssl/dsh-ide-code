@@ -236,6 +236,7 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
   if (skip) return () => {}
   let stopped = false
   let busy = false
+  let queuedPending = null
   let lastToken = ''
   let abortStream = null
   let reconnectTimer = 0
@@ -281,10 +282,22 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
     return result !== false
   }
   const handlePending = async (event) => {
-    if (stopped || busy) return
+    if (stopped) return
+    if (busy) {
+      queuedPending = event
+      if (retryTimer !== 0) {
+        window.clearTimeout(retryTimer)
+        retryTimer = 0
+      }
+      return
+    }
     const entries = event !== null && event !== undefined && Array.isArray(event.entries) ? event.entries : []
     const token = event !== null && event !== undefined && typeof event.token === 'string' ? event.token : ''
     if (entries.length === 0 || token === '' || token === lastToken) return
+    if (retryTimer !== 0) {
+      window.clearTimeout(retryTimer)
+      retryTimer = 0
+    }
     G.openWithActive = true
     busy = true
     log(`open-with pending token=${token} entries=${entries.length} paths=${entries.map((entry) => entry.path).join('|')}`)
@@ -307,6 +320,9 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
       /* 失败/异常/stopped 都必须复位，否则后续入口会被永久当作「正在处理」跳过 */
       busy = false
       G.openWithActive = false
+      const next = queuedPending
+      queuedPending = null
+      if (next !== null && next !== undefined && !stopped) void handlePending(next)
     }
   }
   const scheduleReconnect = (delay = 1500) => {

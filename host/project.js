@@ -6,6 +6,14 @@ import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
 import { debugLog } from './dev.js'
 
+/** 工作区注册表路径与打开路径可能大小写/分隔符不同；仅 Windows 按不区分大小写的同一路径比较。 */
+function sameWorkspacePath(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string' || left === '' || right === '') return false
+  if (process.platform !== 'win32') return left === right
+  const normalize = (value) => value.replace(/\\/g, '/').replace(/\/+$/u, '').toLowerCase()
+  return normalize(left) === normalize(right)
+}
+
 async function describeDirectory(rawPath) {
   if (typeof rawPath !== 'string' || rawPath.trim() === '') throw badRequest('path is required')
   if (!isAbsolute(rawPath)) throw badRequest('path must be absolute')
@@ -169,7 +177,7 @@ export function register(router, env) {
       const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
       const path = typeof body.path === 'string' ? body.path : ''
       const currentSessionId = typeof body.currentSessionId === 'string' ? body.currentSessionId : ''
-      const target = views.find((item) => (workspaceId !== '' ? item.workspaceId === workspaceId : item.path === path))
+      const target = views.find((item) => (workspaceId !== '' ? item.workspaceId === workspaceId : sameWorkspacePath(item.path, path)))
       const membership = target !== undefined && Array.isArray(target.sessionIds) ? target.sessionIds.filter((id) => typeof id === 'string') : []
       const archivedSet = new Set(archivedSessionIds)
 

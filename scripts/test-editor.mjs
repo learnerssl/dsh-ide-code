@@ -393,6 +393,73 @@ test('F2 重命名：LSP 的 endColumn 是不含终点，切片必须减 1', () 
   assert.deepEqual(renameEdits(content, [{ line: 1, column: 1, endColumn: 2 }], '$foo'), [])
 })
 
+test('F2 重命名：第二个文件写入失败时回滚第一个文件', async () => {
+  const { writeRenameFiles } = G.EditorPane.internals
+  const writes = []
+  const planned = [
+    { path: 'a.js', openModel: null, original: 'Aold', applied: { content: 'Anew', count: 1 }, revision: 'ra' },
+    { path: 'b.js', openModel: null, original: 'Bold', applied: { content: 'Bnew', count: 1 }, revision: 'rb' },
+  ]
+  let error = null
+  try {
+    await writeRenameFiles(planned, () => {}, async (path, content, expected) => {
+      writes.push([path, content, expected])
+      if (path === 'b.js' && content === 'Bnew') throw new Error('disk full')
+      return { revision: path === 'a.js' && content === 'Anew' ? 'ra-new' : 'ra-back' }
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert.equal(error?.message, 'disk full')
+  assert.deepEqual(writes, [
+    ['a.js', 'Anew', 'ra'],
+    ['b.js', 'Bnew', 'rb'],
+    ['a.js', 'Aold', 'ra-new'],
+  ])
+})
+
+test('F2 重命名：打开模型失效时按相反顺序回滚全部已写文件', async () => {
+  const { writeRenameFiles } = G.EditorPane.internals
+  const writes = []
+  const planned = [
+    { path: 'a.js', openModel: null, original: 'Aold', applied: { content: 'Anew', count: 1 }, revision: 'ra' },
+    { path: 'b.js', openModel: null, original: 'Bold', applied: { content: 'Bnew', count: 1 }, revision: 'rb' },
+  ]
+  let error = null
+  try {
+    await writeRenameFiles(planned, () => { throw new Error('stale model') }, async (path, content, expected) => {
+      writes.push([path, content, expected])
+      return { revision: `${path}-${content}` }
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert.equal(error?.message, 'stale model')
+  assert.deepEqual(writes, [
+    ['a.js', 'Anew', 'ra'],
+    ['b.js', 'Bnew', 'rb'],
+    ['b.js', 'Bold', 'b.js-Bnew'],
+    ['a.js', 'Aold', 'a.js-Anew'],
+  ])
+})
+
+test('F2 重命名：回滚自身失败时明确报告可能残留部分修改', async () => {
+  const { writeRenameFiles } = G.EditorPane.internals
+  const planned = [
+    { path: 'a.js', openModel: null, original: 'Aold', applied: { content: 'Anew', count: 1 }, revision: 'ra' },
+  ]
+  let error = null
+  try {
+    await writeRenameFiles(planned, () => { throw new Error('stale model') }, async (path, content) => {
+      if (content === 'Aold') throw new Error('rollback conflict')
+      return { revision: 'new' }
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert.match(error?.message ?? '', new RegExp(G.t('problems.renameRollback').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+})
+
 test('F2 重命名：PHP 变量替换保留 `$` 前缀', () => {
   const { applyRenames } = G.EditorPane.internals
   const content = '<?php\n$foo = 1;\necho $foo;\n'

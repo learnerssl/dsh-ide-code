@@ -567,6 +567,20 @@ function nextSearchMatch(regex, text) {
     return match
   }
 }
+/** 搜索按行匹配；替换复用同一行视图，使 ^/$、CRLF 与搜索语义一致并原样保留行分隔符。 */
+function linesWithEol(text) {
+  const lines = []
+  let start = 0
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== '\n') continue
+    let contentEnd = index
+    if (contentEnd > start && text[contentEnd - 1] === '\r') contentEnd -= 1
+    lines.push({ start, contentEnd, content: text.slice(start, contentEnd), eol: text.slice(contentEnd, index + 1) })
+    start = index + 1
+  }
+  lines.push({ start, contentEnd: text.length, content: text.slice(start), eol: '' })
+  return lines
+}
 /** VS Code 式「保留大小写」：全大写/全小写/首字母大写分别跟随匹配项。 */
 function applyPreserveCase(matched, replacement) {
   const text = String(matched ?? '')
@@ -642,6 +656,34 @@ async function listProjectCandidates(root, project, maxScanned, keepPreview = fa
     }
   }
   return { files, truncated, viaGit: false, scanned }
+}
+
+/**
+ * 同一文件的并发写必须串行：revision 校验到 rename 之间有 await 窗口，
+ * 两条请求同时通过校验会互相覆盖（后完成 rename 的那条用旧内容胜出）。
+ * 队列键用 realpath 规范化真实路径：`foo.txt` / `./foo.txt` / 大小写别名 / 指向同一文件的软链
+ * 在大小写不敏感文件系统上落到同一键，不同文件仍各有独立队列。
+ * 模块级共享给回合撤销复用，避免撤销与编辑器保存互相覆盖。
+ */
+const writeQueues = new Map()
+const queueWrite = (key, task) => {
+  const previous = writeQueues.get(key) ?? Promise.resolve()
+  const run = previous.then(task, task)
+  const tail = run.then(() => undefined, () => undefined)
+  writeQueues.set(key, tail)
+  void tail.then(() => {
+    if (writeQueues.get(key) === tail) writeQueues.delete(key)
+  })
+  return run
+}
+const canonicalWriteKey = async (root, rawPath) => {
+  const absolute = await resolveProjectPath(root, rawPath)
+  return await realpath(absolute).catch(() => absolute)
+}
+export async function withWriteLock(root, rawPath, task) {
+  /* 撤销/恢复会操作已删除或不存在的目标：解析不到真实路径时退回词法路径作队列键。 */
+  const key = await canonicalWriteKey(root, rawPath).catch(() => resolve(root, rawPath))
+  return queueWrite(key, task)
 }
 
 export function register(router, env) {
@@ -918,28 +960,6 @@ export function register(router, env) {
     return { content: buffer.toString('utf8'), absolutePath: target, name: basename(target), size: buffer.length }
   })
 
-  /**
-   * 同一文件的并发写必须串行：revision 校验到 rename 之间有 await 窗口，
-   * 两条请求同时通过校验会互相覆盖（后完成 rename 的那条用旧内容胜出）。
-   * 队列键用 realpath 规范化真实路径：`foo.txt` / `./foo.txt` / 大小写别名 / 指向同一文件的软链
-   * 在大小写不敏感文件系统上落到同一键，不同文件仍各有独立队列。
-   */
-  const writeQueues = new Map()
-  const queueWrite = (key, task) => {
-    const previous = writeQueues.get(key) ?? Promise.resolve()
-    const run = previous.then(task, task)
-    const tail = run.then(() => undefined, () => undefined)
-    writeQueues.set(key, tail)
-    void tail.then(() => {
-      if (writeQueues.get(key) === tail) writeQueues.delete(key)
-    })
-    return run
-  }
-  const canonicalWriteKey = async (root, rawPath) => {
-    const absolute = await resolveProjectPath(root, rawPath)
-    return await realpath(absolute).catch(() => absolute)
-  }
-
   async function writeProjectFile(root, body) {
     dropQuickFiles(root)
     if (typeof body.content !== 'string') throw badRequest('content must be a string')
@@ -962,7 +982,7 @@ export function register(router, env) {
     /* 超限文件按前缀展示，整文件写入会把原文截断成前缀，必须先拒绝 */
     if (tooLarge) throw new ApiError('too-large', `文件过大（文本保存上限 ${TEXT_LIMIT} 字节）`, 409)
     /* 源文件不是 UTF-8（GBK/UTF-16/二进制）时拒绝写入：放行等于用一堆 U+FFFD 覆盖原文 */
-    if (buffer.length > 0 && isUtf8(buffer) !== true) {
+    if (buffer.length > 0 && (buffer.includes(0) || isUtf8(buffer) !== true)) {
       throw new ApiError('not-utf8', '源文件不是 UTF-8 编码，保存会损坏内容，已阻止写入', 409)
     }
     /* 软链写穿到真实目标（保留链接本身），并沿用原文件权限位：直接 rename 临时文件
@@ -985,8 +1005,7 @@ export function register(router, env) {
 
   router.method('fs.write', async (body) => {
     const root = await projectOf(env, body)
-    const key = await canonicalWriteKey(root, body.path)
-    return queueWrite(key, () => writeProjectFile(root, body))
+    return withWriteLock(root, body.path, () => writeProjectFile(root, body))
   })
 
   router.method('fs.create', async (body) => {
@@ -1478,38 +1497,28 @@ export function register(router, env) {
           return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
         }
         const text = buffer.toString('utf8')
-        regex.lastIndex = 0
+        const lineInfo = linesWithEol(text)[targetLine - 1]
         let found = null
-        let cursor = 0
-        let line = 1
-        let lineStart = 0
-        let match
-        while ((match = nextSearchMatch(regex, text)) !== null) {
-          const index = match.index
-          if (index > cursor) {
-            const chunk = text.slice(cursor, index)
-            const newlines = chunk.split('\n').length - 1
-            line += newlines
-            const lastNewline = chunk.lastIndexOf('\n')
-            if (lastNewline !== -1) lineStart = cursor + lastNewline + 1
-            cursor = index
-          }
-          const column = index - lineStart + 1
-          if (line === targetLine && column === targetColumn) {
+        if (lineInfo !== undefined) {
+          regex.lastIndex = 0
+          let match
+          while ((match = nextSearchMatch(regex, lineInfo.content)) !== null) {
+            const column = match.index + 1
+            if (column > targetColumn) break
+            if (column !== targetColumn) continue
             const rel = relativePath(root, absolute)
-            if (dismissed.has(`${rel}:${line}:${column}`)) {
+            if (dismissed.has(`${rel}:${targetLine}:${column}`)) {
               return { replacedFiles: [], replacedCount: 0, failed: [], scanned: 1, truncated: false, stale: true }
             }
-            found = { index, value: match[0] }
+            found = { index: match.index, value: match[0], groups: match.slice(1) }
             break
           }
-          if (line > targetLine || (line === targetLine && column > targetColumn)) break
         }
         if (found === null) {
           return { replacedFiles: [], replacedCount: 0, failed: [], scanned: 1, truncated: false, stale: true }
         }
-        const replacedValue = expandReplacement(found.value, Array.isArray(match) ? match.slice(1) : [])
-        const updated = `${text.slice(0, found.index)}${replacedValue}${text.slice(found.index + found.value.length)}`
+        const replacedValue = expandReplacement(found.value, found.groups)
+        const updated = `${text.slice(0, lineInfo.start)}${lineInfo.content.slice(0, found.index)}${replacedValue}${lineInfo.content.slice(found.index + found.value.length)}${text.slice(lineInfo.contentEnd)}`
         try {
           await writeTextAtomic(root, absolute, updated)
         } catch {
@@ -1563,39 +1572,31 @@ export function register(router, env) {
         }
         if (buffer.includes(0) || isUtf8(buffer) !== true) return { kind: 'skip' }
         const text = buffer.toString('utf8')
-        regex.lastIndex = 0
+        const lines = linesWithEol(text)
         const parts = []
-        let last = 0
-        let cursor = 0
-        let line = 1
-        let lineStart = 0
         let replacedInFile = 0
-        let match
         try {
-          /* 两种批量路径统一逐条走：零宽候选由 nextSearchMatch 跳过，替换数与实际写入一致 */
-          while ((match = nextSearchMatch(regex, text)) !== null) {
-            const index = match.index
-            if (dismissed.size > 0) {
-              if (index > cursor) {
-                const chunk = text.slice(cursor, index)
-                line += chunk.split('\n').length - 1
-                const newline = chunk.lastIndexOf('\n')
-                if (newline !== -1) lineStart = cursor + newline + 1
-                cursor = index
-              }
-              const column = index - lineStart + 1
-              if (dismissed.has(`${rel}:${line}:${column}`)) continue
+          /* 按行替换并原样拼回分隔符：^/$ 与搜索一致；零宽候选由 nextSearchMatch 跳过 */
+          for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+            const lineInfo = lines[lineIndex]
+            regex.lastIndex = 0
+            let lineLast = 0
+            let match
+            while ((match = nextSearchMatch(regex, lineInfo.content)) !== null) {
+              const index = match.index
+              if (dismissed.has(`${rel}:${lineIndex + 1}:${index + 1}`)) continue
+              parts.push(lineInfo.content.slice(lineLast, index), expandReplacement(match[0], match.slice(1)))
+              lineLast = index + match[0].length
+              replacedInFile += 1
             }
-            parts.push(text.slice(last, index), expandReplacement(match[0], match.slice(1)))
-            last = index + match[0].length
-            replacedInFile += 1
+            parts.push(lineInfo.content.slice(lineLast), lineInfo.eol)
           }
         } catch (error) {
           return { kind: 'failed' }
         }
         if (replacedInFile === 0) return { kind: 'skip' }
         if (replacedCount + replacedInFile > maxReplacements) return { kind: 'truncated' }
-        const updated = parts.join('') + text.slice(last)
+        const updated = parts.join('')
         if (updated === text) return { kind: 'skip' }
         try {
           await writeTextAtomic(root, absolute, updated)

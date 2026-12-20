@@ -5,11 +5,12 @@
  */
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { ApiError, badRequest } from './context.js'
+import { withWriteLock } from './fs.js'
 
 const run = promisify(execFile)
 const MAX_BUFFER = 32 * 1024 * 1024
@@ -21,6 +22,14 @@ const SKIP_DIRS = new Set([
   '.venv', 'venv', '__pycache__', 'Pods', 'DerivedData', '.gradle', '.mvn', 'vendor', '.idea', '.vscode',
 ])
 const locks = new Map()
+/* 快照写块、撤销读块与跨根 GC 共享这一把全局锁：只锁单个根挡不住别的根触发 GC。 */
+let blobLock = Promise.resolve()
+
+function withBlobLock(fn) {
+  const result = blobLock.catch(() => undefined).then(fn)
+  blobLock = result.catch(() => undefined)
+  return result
+}
 
 function turnsRoot() {
   return resolve(join(homedir(), '.dsh', 'ide-code', 'turns'))
@@ -77,8 +86,8 @@ async function assertRestorePath(abs, realRoot) {
     if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
     throw error
   })
-  if (targetInfo !== null && !targetInfo.isFile()) {
-    throw new ApiError('turn-restore-failed', `目标不是普通文件或为符号链接：${abs}`, 500)
+  if (targetInfo !== null && !targetInfo.isFile() && !targetInfo.isSymbolicLink()) {
+    throw new ApiError('turn-restore-failed', `目标不是普通文件或符号链接：${abs}`, 500)
   }
 }
 
@@ -141,6 +150,8 @@ async function ensureBlob(hash, buffer) {
   const target = join(dir, hash)
   try {
     await stat(target)
+    /* 复用旧块也要刷新 mtime，否则它在 24h GC 眼里仍是「无人引用的旧块」 */
+    await utimes(target, new Date(), new Date()).catch(() => {})
     return
   } catch {
     /* 首次写入 */
@@ -161,6 +172,10 @@ async function ensureBlob(hash, buffer) {
 }
 
 async function snapshotWorkspace(root) {
+  return withBlobLock(() => snapshotWorkspaceLocked(root))
+}
+
+async function snapshotWorkspaceLocked(root) {
   const paths = await listFiles(root)
   const entries = {}
   let cursor = 0
@@ -176,7 +191,19 @@ async function snapshotWorkspace(root) {
         continue
       }
       const info = await lstat(abs).catch(() => null)
-      if (info === null || !info.isFile()) continue
+      if (info === null) continue
+      if (info.isSymbolicLink()) {
+        let link
+        try {
+          link = await readlink(abs)
+          const targetInfo = await stat(abs).catch(() => null)
+          entries[rel] = { link, linkType: targetInfo?.isDirectory() ? 'dir' : 'file', mode: info.mode & 0o777 }
+        } catch {
+          continue
+        }
+        continue
+      }
+      if (!info.isFile()) continue
       const buffer = await readFile(abs)
       const hash = sha256(buffer)
       await ensureBlob(hash, buffer)
@@ -331,7 +358,7 @@ function diffSnapshots(baseline, final, restoredPaths) {
   for (const path of keys) {
     const before = baseline[path]
     const after = final[path]
-    if (before?.hash === after?.hash && before?.mode === after?.mode) continue
+    if (sameSnapshotEntry(before, after)) continue
     const status = before === undefined ? 'A' : after === undefined ? 'D' : 'M'
     const entry = { path, status }
     if (restored.has(path)) entry.restored = true
@@ -373,7 +400,25 @@ async function prune(root) {
 }
 
 /** 只在回合结束后清理超过 24 小时且没被任何保留回合引用的内容块；刚写入的块留给在途快照。 */
+function sameSnapshotEntry(left, right) {
+  if (left === undefined || left === null || right === undefined || right === null) {
+    return (left === undefined || left === null) && (right === undefined || right === null)
+  }
+  if (left.link !== undefined || right.link !== undefined) {
+    return left.link !== undefined && right.link !== undefined && left.link === right.link && left.linkType === right.linkType
+  }
+  if (left.hash !== right.hash) return false
+  if (process.platform !== 'win32' && typeof left.mode === 'number' && typeof right.mode === 'number') {
+    return left.mode === right.mode
+  }
+  return true
+}
+
 async function garbageCollectOldBlobs() {
+  return withBlobLock(() => garbageCollectOldBlobsLocked())
+}
+
+async function garbageCollectOldBlobsLocked() {
   const dir = blobsDir()
   const roots = join(turnsRoot(), 'roots')
   let rootNames = []
@@ -457,10 +502,17 @@ async function endLocked(root, sessionId, expectedTurnId = '') {
   return { active: false, turn: publicSummary(finished, false) }
 }
 
-async function hashCurrentFile(abs) {
+async function currentSnapshotEntry(abs) {
   const info = await lstat(abs).catch(() => null)
-  if (info === null || !info.isFile()) return null
-  return sha256(await readFile(abs))
+  if (info === null) return null
+  if (info.isSymbolicLink()) {
+    const link = await readlink(abs).catch(() => null)
+    if (link === null) return null
+    const targetInfo = await stat(abs).catch(() => null)
+    return { link, linkType: targetInfo?.isDirectory() ? 'dir' : 'file', mode: info.mode & 0o777 }
+  }
+  if (!info.isFile()) return null
+  return { hash: sha256(await readFile(abs)), mode: info.mode & 0o777 }
 }
 
 async function restoreLocked(root, turnId, rawPath) {
@@ -491,9 +543,9 @@ async function restoreLocked(root, turnId, rawPath) {
   for (const path of targets) {
     const abs = safeJoin(root, path)
     await assertRestorePath(abs, realRoot)
-    const current = await hashCurrentFile(abs)
-    const expected = manifest.final?.[path]?.hash ?? null
-    if (current !== expected) conflicts.push(path)
+    const current = await currentSnapshotEntry(abs)
+    const expected = manifest.final?.[path]
+    if (!sameSnapshotEntry(current ?? undefined, expected ?? undefined)) conflicts.push(path)
   }
   if (conflicts.length > 0) {
     throw new ApiError('turn-conflict', `这些文件在回合结束后又被修改，未撤销：${conflicts.join('、')}`, 409)
@@ -503,14 +555,32 @@ async function restoreLocked(root, turnId, rawPath) {
   try {
     for (const path of targets) {
       const abs = safeJoin(root, path)
-      await assertRestorePath(abs, realRoot)
-      const base = manifest.baseline?.[path]
-      if (base === undefined) {
-        await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
-      } else {
+      const expected = manifest.final?.[path]
+      /* 与 fs.write 共用按路径队列，且拿到锁后重新核对：预检到落盘之间用户新保存的内容绝不能被覆盖。 */
+      await withWriteLock(root, path, async () => {
+        await assertRestorePath(abs, realRoot)
+        const current = await currentSnapshotEntry(abs)
+        if (!sameSnapshotEntry(current ?? undefined, expected ?? undefined)) {
+          throw new ApiError('turn-conflict', `该文件在撤销过程中被修改，未覆盖：${path}`, 409)
+        }
+        const base = manifest.baseline?.[path]
+        if (base === undefined) {
+          await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
+          return
+        }
+        if (base.link !== undefined) {
+          if (typeof base.link !== 'string') throw new ApiError('turn-restore-failed', 'snapshot link is invalid', 500)
+          await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
+          await mkdir(dirname(abs), { recursive: true })
+          const linkType = process.platform === 'win32' && base.linkType === 'dir' ? 'junction' : undefined
+          await symlink(base.link, abs, linkType)
+          return
+        }
         if (typeof base.hash !== 'string' || !/^[a-f0-9]{64}$/.test(base.hash)) throw new ApiError('turn-restore-failed', 'snapshot hash is invalid', 500)
         const buffer = await readFile(join(blobsDir(), base.hash))
         await mkdir(dirname(abs), { recursive: true })
+        /* rename 在 Windows 上不能覆盖符号链接；当前目标若还是软链，先移除链接本身（不跟随目标）。 */
+        if (current?.link !== undefined) await unlink(abs)
         const temp = join(dirname(abs), `.ide-ai-restore-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
         await writeFile(temp, buffer)
         try {
@@ -522,7 +592,7 @@ async function restoreLocked(root, turnId, rawPath) {
         /* 撤销 = 回到回合开始前：内容用 baseline blob，权限也必须恢复 baseline 的 mode（不是 AI 改后的 final）。 */
         const mode = base.mode
         if (process.platform !== 'win32' && typeof mode === 'number') await chmod(abs, mode).catch(() => {})
-      }
+      })
       restored.push(path)
     }
   } catch (error) {
@@ -536,6 +606,9 @@ async function restoreLocked(root, turnId, rawPath) {
       await writeHistoryEntry(root, manifest)
     }
     const partial = restored.length > 0 ? `已恢复：${restored.join('、')}；` : ''
+    if (error instanceof ApiError && error.code === 'turn-conflict') {
+      throw new ApiError('turn-conflict', `${partial}${error.message}`, 409)
+    }
     throw new ApiError('turn-restore-failed', `${partial}${error instanceof Error ? error.message : String(error)}`, 500)
   }
 

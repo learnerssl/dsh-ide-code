@@ -6,7 +6,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync, statSync, utimesSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -156,6 +156,17 @@ try {
   const gitRestore = await call(router, 'ai.turnRestore', { root: gitRoot, turnId: gitEnd.turn.turnId })
   check('git workspace restore restores tracked, removes AI-created untracked, leaves ignored file alone', gitRestore.ok === true && readFileSync(join(gitRoot, 'tracked.txt'), 'utf8') === 'tracked before\n' && !existsSync(join(gitRoot, 'new-untracked.txt')) && readFileSync(join(gitRoot, 'ignored.txt'), 'utf8') === 'ignored after\n')
 
+  symlinkSync('tracked.txt', join(gitRoot, 'tracked-link'))
+  execFileSync('git', ['add', 'tracked-link'], { cwd: gitRoot })
+  execFileSync('git', ['commit', '-q', '-m', 'add tracked symlink'], { cwd: gitRoot })
+  await call(router, 'ai.turnBegin', { root: gitRoot, sessionId: 'session-link' })
+  rmSync(join(gitRoot, 'tracked-link'))
+  writeFileSync(join(gitRoot, 'tracked-link'), 'replaced link with file\n')
+  const linkEnd = await call(router, 'ai.turnEnd', { root: gitRoot, sessionId: 'session-link' })
+  check('git snapshot lists symlink replaced by file as changed', linkEnd.turn?.files.some((item) => item.path === 'tracked-link' && item.status === 'M') === true, JSON.stringify(linkEnd.turn?.files))
+  const linkRestore = await call(router, 'ai.turnRestore', { root: gitRoot, turnId: linkEnd.turn.turnId })
+  check('restore rebuilds baseline symlink instead of leaving a missing path', linkRestore.ok === true && lstatSync(join(gitRoot, 'tracked-link')).isSymbolicLink() && readlinkSync(join(gitRoot, 'tracked-link')) === 'tracked.txt', JSON.stringify(linkRestore))
+
   const switchedBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-c' })
   writeFileSync(join(repo, 'keep.txt'), 'changed by c\n')
   const otherBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-d' })
@@ -211,6 +222,35 @@ try {
   /* 保持 AI 改后的 755：撤销必须把权限恢复到 baseline 的 644，内容 hash 不变不触发冲突 */
   const modeRestore = await call(router, 'ai.turnRestore', { root: modeRepo, turnId: modeEnd.turn.turnId })
   check('restore writes back baseline mode', modeRestore.ok === true && (statSync(join(modeRepo, 'script.sh')).mode & 0o777) === 0o644, JSON.stringify(modeRestore))
+
+  const lateModeRepo = join(temp, 'later mode workspace')
+  mkdirSync(lateModeRepo)
+  await projects.open(lateModeRepo)
+  writeFileSync(join(lateModeRepo, 'late.sh'), 'base\n')
+  await call(router, 'ai.turnBegin', { root: lateModeRepo, sessionId: 'session-late-mode' })
+  writeFileSync(join(lateModeRepo, 'late.sh'), 'ai\n')
+  const lateModeEnd = await call(router, 'ai.turnEnd', { root: lateModeRepo, sessionId: 'session-late-mode' })
+  chmodSync(join(lateModeRepo, 'late.sh'), 0o755)
+  let lateModeError = null
+  try {
+    await call(router, 'ai.turnRestore', { root: lateModeRepo, turnId: lateModeEnd.turn.turnId })
+  } catch (error) {
+    lateModeError = error
+  }
+  check('restore refuses mode-only edits made after turn end', lateModeError?.code === 'turn-conflict' && (statSync(join(lateModeRepo, 'late.sh')).mode & 0o777) === 0o755 && readFileSync(join(lateModeRepo, 'late.sh'), 'utf8') === 'ai\n', JSON.stringify(lateModeError))
+
+  const reusedContent = 'reused old blob content\n'
+  const reusedBlob = join(blobsDir, createHash('sha256').update(reusedContent).digest('hex'))
+  writeFileSync(reusedBlob, reusedContent)
+  const reusedOld = new Date(Date.now() - 25 * 60 * 60 * 1000)
+  utimesSync(reusedBlob, reusedOld, reusedOld)
+  const reuseRepo = join(temp, 'reuse blob workspace')
+  mkdirSync(reuseRepo)
+  writeFileSync(join(reuseRepo, 'reused.txt'), reusedContent)
+  await projects.open(reuseRepo)
+  await call(router, 'ai.turnBegin', { root: reuseRepo, sessionId: 'session-reuse' })
+  check('snapshot refreshes mtime when reusing an existing blob', statSync(reusedBlob).mtimeMs > Date.now() - 60_000, String(statSync(reusedBlob).mtimeMs))
+  await call(router, 'ai.turnEnd', { root: reuseRepo, sessionId: 'session-reuse' })
 
   const poisoned = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-poison' })
   writeFileSync(join(repo, 'poisoned.txt'), 'poisoned\n')

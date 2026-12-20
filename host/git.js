@@ -227,8 +227,12 @@ function parseStatusZ(text) {
     const x = line[0]
     const y = line[1]
     const path = line.slice(3)
-    /* rename/copy 追加一个 NUL 项的旧路径：只跳过，当前 entry 的路径已是新路径。 */
-    if (x === 'R' || x === 'C') index += 1
+    /* rename/copy 追加一个 NUL 项的旧路径：保留 oldPath 供取消暂存一并处理，避免留下已暂存的旧路径删除。 */
+    let oldPath
+    if (x === 'R' || x === 'C') {
+      oldPath = parts[index + 1]
+      index += 1
+    }
     const staged = x !== ' ' && x !== '?'
     const untracked = x === '?' && y === '?'
     let status = 'M'
@@ -238,7 +242,9 @@ function parseStatusZ(text) {
     else if (x === 'R') status = 'R'
     else if (x === 'U' || y === 'U') status = 'U'
     const conflict = isConflictStatus(x, y, untracked)
-    changes.push({ path, status, staged: staged && !untracked && !conflict, untracked, conflict })
+    const entry = { path, status, staged: staged && !untracked && !conflict, untracked, conflict }
+    if (oldPath !== undefined) entry.oldPath = oldPath
+    changes.push(entry)
   }
   return { branch, upstream, hasUpstream: upstream !== '', ahead, behind, changes }
 }
@@ -422,11 +428,18 @@ export function register(router, env) {
     const { root } = await repoContext(env, body)
     const paths = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
     if (paths.length === 0) throw badRequest('paths is required')
-    try {
-      await git(root, ['restore', '--staged', '--', ...paths.map(literal)])
-    } catch {
-      await git(root, ['reset', '-q', 'HEAD', '--', ...paths.map(literal)])
+    const hasHead = await git(root, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false)
+    if (!hasHead) {
+      /* 空仓库还没有 HEAD：restore --staged / reset HEAD 都不可用，改为从索引移除 */
+      await git(root, ['rm', '--cached', '--', ...paths.map(literal)])
+      return { ok: true }
     }
+    const status = parseStatusZ(await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']))
+    const unstage = new Set(paths)
+    for (const change of status.changes) {
+      if (change.staged && change.oldPath !== undefined && unstage.has(change.path)) unstage.add(change.oldPath)
+    }
+    await git(root, ['restore', '--staged', '--', ...[...unstage].map(literal)])
     return { ok: true }
   })
 
@@ -896,6 +909,14 @@ export function register(router, env) {
     if (typeof value !== 'string' || !/^stash@\{\d+\}$/.test(value)) throw badRequest('无效的 stash 引用')
     return value
   }
+  const verifiedStashRef = async (root, body) => {
+    const ref = stashRef(body.ref)
+    const expected = typeof body.hash === 'string' ? body.hash : ''
+    if (!/^[a-f0-9]{40,64}$/i.test(expected)) throw badRequest('缺少 stash 哈希校验')
+    const actual = (await git(root, ['rev-parse', '--verify', ref])).trim()
+    if (actual !== expected) throw new ApiError('stash-stale', '暂存列表已变化，请刷新后再操作', 409)
+    return ref
+  }
 
   router.method('git.stashList', async (body) => {
     const { root } = await repoContext(env, body)
@@ -921,14 +942,14 @@ export function register(router, env) {
 
   router.method('git.stashPop', async (body) => {
     const { root } = await repoContext(env, body)
-    const ref = stashRef(body.ref)
+    const ref = await verifiedStashRef(root, body)
     await git(root, ['stash', 'pop', ref], 60_000)
     return { ok: true }
   })
 
   router.method('git.stashDrop', async (body) => {
     const { root } = await repoContext(env, body)
-    const ref = stashRef(body.ref)
+    const ref = await verifiedStashRef(root, body)
     await git(root, ['stash', 'drop', ref], 60_000)
     return { ok: true }
   })
@@ -964,7 +985,9 @@ export function register(router, env) {
     if (raw === '') throw badRequest('缺少要删除的 worktree 路径')
     const target = resolve(raw)
     if (!isManagedWorktreePath(target)) throw badRequest('只能删除由 IDE 创建的隔离工作区')
-    if (samePath(target, root)) throw badRequest('不能删除当前正在使用的工作区')
+    const currentTop = resolve((await git(root, ['rev-parse', '--show-toplevel']).catch(() => '')).trim() || root)
+    /* 当前项目可能位于该 worktree 的子目录：删除目标若包含当前 worktree 顶层，就必须拒绝。 */
+    if (within(target, currentTop) || samePath(target, currentTop)) throw badRequest('不能删除当前正在使用的工作区')
     const records = parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
     const record = records.find((item) => samePath(item.path, target))
     if (record === undefined) throw badRequest('隔离工作区不存在')
@@ -994,7 +1017,8 @@ export function register(router, env) {
     if (samePath(target, root)) throw badRequest('不能把工作区合回自己')
     const records = parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
     const main = records.find((record) => record.main === true)
-    if (main === undefined || !samePath(main.path, root)) throw badRequest('请先切回主工作区，再合回隔离工作区')
+    const currentTop = resolve((await git(root, ['rev-parse', '--show-toplevel']).catch(() => '')).trim() || root)
+    if (main === undefined || !samePath(main.path, currentTop)) throw badRequest('请先切回主工作区，再合回隔离工作区')
     const record = records.find((item) => samePath(item.path, target))
     if (record === undefined) throw new ApiError('worktree-not-found', '隔离工作区不存在', 404)
     if (!record.managed || record.main || record.bare) throw badRequest('只能合回由 IDE 创建的隔离工作区')

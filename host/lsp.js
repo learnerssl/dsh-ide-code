@@ -186,35 +186,46 @@ class JsonRpcClient {
     this.closed = false
     /* uri → 最近一次 publishDiagnostics 的内容 */
     this.diagnostics = new Map()
+    /* uri → 已同步的文档版本；带 version 的迟到推送据此过滤 */
+    this.documentVersions = new Map()
+    /* uri → 索引期的临时空推送；不写诊断缓存，仅用于等待稳定窗口 */
+    this.provisionalDiagnostics = new Map()
+    this.versionedDiagnostics = false
     /* uri → 收到推送的次数；诊断等待用它识别「本次同步之后的新推送」 */
     this.diagnosticSeq = new Map()
     /* uri → 等待该 uri 下一次推送的 resolve 列表 */
     this.diagnosticWaiters = new Map()
     /* Intelephense 的整库索引状态：indexingEnded 之前查定义会返回空 */
-    this.indexing = true
+    this.indexing = name === 'intelephense'
     this.indexingWaiters = []
     child.stdout.on('data', (chunk) => this.onData(chunk))
     child.stderr?.on('data', (chunk) => {
       this.stderr += String(chunk)
       if (this.stderr.length > 16000) this.stderr = this.stderr.slice(-8000)
     })
+    /* 子进程已关读端但父进程还没收到 exit 时，写入会异步发 EPIPE；不监听会成为 unhandled error */
+    child.stdin?.on('error', (error) => {
+      this.fail(new ApiError('lsp-error', `语言服务输入流错误：${error.message}`, 500))
+    })
     child.on('exit', (code) => {
-      this.closed = true
-      const failure = new ApiError('lsp-exited', `语言服务进程已退出（code ${code}）${this.stderr.slice(-300)}`, 500)
-      for (const entry of this.pending.values()) entry.reject(failure)
-      this.pending.clear()
-      this.flushDiagnosticWaiters()
-      /* 进程退出后再没人发 indexingEnded，索引等待者必须在这里唤醒，否则挂到 8s/30s 超时 */
-      this.finishIndexing()
+      this.fail(new ApiError('lsp-exited', `语言服务进程已退出（code ${code}）${this.stderr.slice(-300)}`, 500))
     })
     child.on('error', (error) => {
-      this.closed = true
-      const failure = new ApiError('lsp-error', `语言服务进程错误：${error.message}`, 500)
-      for (const entry of this.pending.values()) entry.reject(failure)
-      this.pending.clear()
-      this.flushDiagnosticWaiters()
-      this.finishIndexing()
+      this.fail(new ApiError('lsp-error', `语言服务进程错误：${error.message}`, 500))
     })
+  }
+
+  fail(failure) {
+    if (this.closed) return
+    this.closed = true
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(failure)
+    }
+    this.pending.clear()
+    this.flushDiagnosticWaiters()
+    /* 进程退出后再没人发 indexingEnded，索引等待者必须在这里唤醒，否则挂到 8s/30s 超时 */
+    this.finishIndexing()
   }
 
   flushDiagnosticWaiters() {
@@ -306,12 +317,24 @@ class JsonRpcClient {
   receiveDiagnostics(params) {
     const uri = typeof params?.uri === 'string' ? params.uri : ''
     if (uri === '') return
-    /* 记下这次推送发生时索引是否已经建完：索引没建完时 intelephense 会先推一次空数组，
-       之后再也不会补推。所以「空数组 + 索引还没建完」不能当有效缓存，
-       而「空数组 + 索引已建完」就是真的没错误，必须复用（否则干净文件每次诊断都白等 4s）。 */
     const items = Array.isArray(params.diagnostics) ? params.diagnostics : []
-    this.diagnostics.set(uri, { items, at: Date.now() })
-    this.diagnosticSeq.set(uri, (this.diagnosticSeq.get(uri) ?? 0) + 1)
+    const version = Number.isInteger(params?.version) ? params.version : null
+    if (version !== null) {
+      this.versionedDiagnostics = true
+      const current = this.documentVersions.get(uri)
+      if (current !== undefined && version !== current) return
+    } else if (this.versionedDiagnostics === true) {
+      return
+    }
+    const seq = (this.diagnosticSeq.get(uri) ?? 0) + 1
+    this.diagnosticSeq.set(uri, seq)
+    /* 索引没建完时的空数组只是临时状态，不写缓存；索引已建完后的空数组才是真的没错误。 */
+    if (this.indexing === true && items.length === 0) {
+      this.provisionalDiagnostics.set(uri, { seq, at: Date.now() })
+    } else {
+      this.provisionalDiagnostics.delete(uri)
+      this.diagnostics.set(uri, { items, at: Date.now(), version })
+    }
     const waiters = this.diagnosticWaiters.get(uri)
     if (waiters === undefined) return
     this.diagnosticWaiters.delete(uri)
@@ -349,8 +372,8 @@ class JsonRpcClient {
     try {
       const body = JSON.stringify(message)
       this.child.stdin.write(`Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`)
-    } catch {
-      /* broken pipe */
+    } catch (error) {
+      this.fail(new ApiError('lsp-error', `语言服务写入失败：${String(error?.message ?? error)}`, 500))
     }
   }
 
@@ -430,6 +453,14 @@ function terminateSession(session) {
   })()
   terminating.set(session, task)
   return task
+}
+
+/** 无版本服务超时后旧推送无法辨别：摘掉会话并终止进程，后续请求换新会话。 */
+function retireDiagnosticsSession(session) {
+  const key = `${session.server}\u0000${session.root}`
+  if (sessions.get(key) === session) sessions.delete(key)
+  session.rpc.fail(new ApiError('lsp-exited', '语言服务诊断超时，正在重建会话', 500))
+  void terminateSession(session)
 }
 
 async function startSession(root, language, config, isCancelled = () => false) {
@@ -609,20 +640,26 @@ function languageIdOf(language) {
   return language
 }
 
-function syncDocument(session, absolutePath, content, languageId) {
+function syncDocument(session, absolutePath, content, languageId, force = false) {
   const uri = pathToFileURL(absolutePath).href
   const existing = session.documents.get(uri)
   if (existing === undefined) {
     const document = { uri, version: 1, content }
     session.documents.set(uri, document)
+    session.rpc.documentVersions.set(uri, 1)
+    session.rpc.diagnostics.delete(uri)
+    session.rpc.provisionalDiagnostics.delete(uri)
     session.rpc.notify('textDocument/didOpen', {
       textDocument: { uri, languageId, version: 1, text: content },
     })
     return true
   }
-  if (existing.content !== content) {
+  if (existing.content !== content || force === true) {
     existing.version += 1
     existing.content = content
+    session.rpc.documentVersions.set(uri, existing.version)
+    session.rpc.diagnostics.delete(uri)
+    session.rpc.provisionalDiagnostics.delete(uri)
     session.rpc.notify('textDocument/didChange', {
       textDocument: { uri, version: existing.version },
       contentChanges: [{ text: content }],
@@ -672,8 +709,8 @@ async function openDocument(body, env, beforeSync, holdLock = false) {
   try {
     /* 诊断接口必须在下发 didOpen/didChange 之前就把等待者登记好，
        否则推送可能比订阅更早到达而被错过，只能白等到超时。 */
-    if (typeof beforeSync === 'function') await beforeSync(session, uri, content)
-    const changed = syncDocument(session, absolute, content, languageIdOf(language))
+    const force = typeof beforeSync === 'function' ? (await beforeSync(session, uri, content)) === true : false
+    const changed = syncDocument(session, absolute, content, languageIdOf(language), force)
     return { session, root, absolute, uri, content, language, server, changed, release }
   } catch (error) {
     release()
@@ -1651,30 +1688,63 @@ async function diagnostics(body, env) {
   let priorSeq = 0
   const context = await openDocument(body, env, (session, uri) => {
     priorSeq = session.rpc.diagnosticSeq.get(uri) ?? 0
+    const cached = session.rpc.diagnostics.get(uri)
+    const waitingIndex = session.server === 'intelephense' && session.rpc.indexing === true
+    /* 索引期的空推送不进缓存；索引结束后没有可信缓存时，用同内容 didChange 触发补推。 */
+    return waitingIndex !== true && cached === undefined
   }, true)
   try {
     const rpc = context.session.rpc
     const deadline = Date.now() + (context.changed === true ? 4000 : 1200)
     let seenSeq = priorSeq
     let delivered = rpc.diagnostics.get(context.uri) ?? null
+    let trusted = false
     while (Date.now() < deadline) {
       const valid = delivered === null ? [] : validDiagnosticsForContent(delivered.items, context.content)
+      const indexing = context.server === 'intelephense' && rpc.indexing === true
+      const provisional = rpc.provisionalDiagnostics.get(context.uri)
+      const provisionalFresh = provisional !== undefined && provisional.seq > priorSeq
       const fresh = delivered !== null && (context.changed !== true || seenSeq > priorSeq)
-      if (fresh === true && valid.length > 0) break
+      if (fresh === true && valid.length > 0) {
+        trusted = true
+        break
+      }
       const now = Date.now()
       /* 新推送为空（或全是越界噪声）时，在稳定窗口内继续等后续非空推送；
-         窗口过后仍为空就认定是真干净。内容没变且已有非空结果则直接复用。 */
+         索引还没结束或空推送只是临时状态时，窗口过后也不能认定干净。 */
       let waitUntil = deadline
-      if (fresh === true && valid.length === 0) waitUntil = Math.min(waitUntil, delivered.at + DIAGNOSTIC_SETTLE_MS)
-      if (waitUntil <= now) break
+      if (provisionalFresh === true) {
+        waitUntil = Math.min(waitUntil, provisional.at + DIAGNOSTIC_SETTLE_MS)
+      } else if (fresh === true && valid.length === 0 && indexing !== true) {
+        waitUntil = Math.min(waitUntil, delivered.at + DIAGNOSTIC_SETTLE_MS)
+      }
+      if (waitUntil <= now) {
+        if (fresh === true && valid.length === 0 && indexing !== true && provisionalFresh !== true) trusted = true
+        break
+      }
       const woken = await rpc.waitForDiagnostics(context.uri, waitUntil - now, seenSeq)
       if (woken !== true) break
       seenSeq = rpc.diagnosticSeq.get(context.uri) ?? seenSeq
       delivered = rpc.diagnostics.get(context.uri) ?? null
     }
+    const currentSeq = rpc.diagnosticSeq.get(context.uri) ?? seenSeq
+    const current = rpc.diagnostics.get(context.uri) ?? null
     /* 已被更新内容顶掉，或本次同步后没有收到新推送：旧诊断不能套到新内容上。 */
-    const freshEnough = context.changed !== true || seenSeq > priorSeq
-    const raw = freshEnough !== true ? [] : validDiagnosticsForContent(delivered?.items ?? [], context.content)
+    const freshEnough = context.changed !== true || currentSeq > priorSeq
+    const raw = freshEnough !== true ? [] : validDiagnosticsForContent(current?.items ?? [], context.content)
+    if (context.server === 'intelephense') {
+      const indexing = rpc.indexing === true
+      const provisionalFresh = (rpc.provisionalDiagnostics.get(context.uri)?.seq ?? -1) > priorSeq
+      const settled = current !== null && Date.now() >= current.at + DIAGNOSTIC_SETTLE_MS
+      const usable = trusted === true || (freshEnough === true && current !== null && indexing !== true && provisionalFresh !== true && (raw.length > 0 || settled))
+      if (usable !== true) {
+        throw new ApiError('lsp-indexing', '语言服务索引尚未完成或诊断仍在分析，请稍后重试', 503)
+      }
+    }
+    /* 无版本服务首轮超时：旧推送仍在途且无法按 version 过滤，直接重建会话隔离旧代。 */
+    if (context.changed === true && currentSeq <= priorSeq && rpc.versionedDiagnostics !== true) {
+      retireDiagnosticsSession(context.session)
+    }
     const diagnostics = dropAnnotationNoise(diagnosticsOf(context.root, raw), context.content)
     return { diagnostics, language: context.language, server: context.server }
   } finally {
