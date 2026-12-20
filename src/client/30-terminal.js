@@ -1665,7 +1665,7 @@ G.TerminalPane = function TerminalPane(props) {
     }
   }, [])
 
-  /** 把队列里的输入写入当前活动终端；旧 root / 旧代次的项直接丢弃。 */
+  /** 把队列里的输入写入存活终端（活动端已退出时改投其它存活端）；旧 root / 旧代次的项直接丢弃。 */
   const drainPending = () => {
     const queue = pendingInputRef.current
     if (queue.length === 0) return
@@ -1674,14 +1674,24 @@ G.TerminalPane = function TerminalPane(props) {
     pendingInputRef.current = queue.filter((item) => item.root === currentRoot && item.generation === generation)
     const live = pendingInputRef.current
     if (live.length === 0) return
-    const id = activeRef.current
-    const entry = id === null ? undefined : channelsRef.current.get(id)
-    if (entry === undefined || entry.root !== currentRoot || entry.generation !== generation) return
-    if (id !== null && taskTargetRef.current !== null && taskTargetRef.current.channelId === null) {
-      taskTargetRef.current = { ...taskTargetRef.current, channelId: id }
+    const sessions = sessionsRef.current ?? []
+    const isLive = (id, entry) => entry !== undefined && entry.root === currentRoot && entry.generation === generation
+      && sessions.some((session) => session.id === id && session.exited !== true)
+    const activeId = activeRef.current
+    const activeEntry = activeId === null ? undefined : channelsRef.current.get(activeId)
+    let target = isLive(activeId, activeEntry) ? { id: activeId, entry: activeEntry } : null
+    if (target === null) {
+      for (const [id, entry] of channelsRef.current) {
+        if (isLive(id, entry)) { target = { id, entry }; break }
+      }
+    }
+    /* 没有存活端时保留队列：新会话注册 channel 后会再次 drain */
+    if (target === null) return
+    if (taskTargetRef.current !== null && taskTargetRef.current.channelId === null) {
+      taskTargetRef.current = { ...taskTargetRef.current, channelId: target.id }
     }
     pendingInputRef.current = []
-    for (const item of live) entry.channel.send(item.text)
+    for (const item of live) target.entry.channel.send(item.text)
   }
 
   const createSession = useCallback(async (generation = bootRef.current) => {
@@ -1823,7 +1833,8 @@ G.TerminalPane = function TerminalPane(props) {
       drainPending()
       const activeCreation = creatingRef.current
       const busy = activeCreation !== null && activeCreation.root === rootRef.current && activeCreation.generation === bootRef.current
-      if (rootRef.current !== null && sessionsRef.current.length === 0 && !busy && !restoringRef.current) void createSession()
+      const liveCount = sessionsRef.current.filter((item) => item.exited !== true).length
+      if (rootRef.current !== null && liveCount === 0 && !busy && !restoringRef.current) void createSession()
     })
     // drainPending 只依赖 ref，无需列为依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2015,7 +2026,7 @@ G.TerminalPane = function TerminalPane(props) {
     return views
   })()
 
-  const canCreate = root !== null && assets.status !== 'loading' && sessions.length < 8 && creating !== true && restoring !== true
+  const canCreate = root !== null && assets.status !== 'loading' && sessions.filter((item) => item.exited !== true).length < 8 && creating !== true && restoring !== true
 
   return h(
     'div',

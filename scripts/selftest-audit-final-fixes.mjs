@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+/** 深度审查最终修复回归：SSH 等号配置、git 状态缓存失效、终端退出会话、对比标签保存。 */
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseSshConfig } from '../host/ssh.js';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (p) => readFileSync(join(ROOT, p), 'utf8');
+let passed = 0;
+let failed = 0;
+function check(name, condition, detail) {
+  if (condition) { passed += 1; console.log(`  ok   ${name}`); }
+  else { failed += 1; console.error(`  FAIL ${name}${detail === undefined ? '' : ` — ${detail}`}`); }
+}
+
+function matchingBrace(src, open) {
+  let depth = 0;
+  for (let i = open; i < src.length; i += 1) {
+    const c = src[i];
+    const n = src[i + 1];
+    if (c === '/' && n === '/') { i = src.indexOf('\n', i); if (i < 0) break; continue; }
+    if (c === '/' && n === '*') { i = src.indexOf('*/', i + 2); if (i < 0) break; i += 1; continue; }
+    if (c === "'" || c === '"' || c === '`') {
+      const q = c; i += 1;
+      while (i < src.length) { if (src[i] === '\\') { i += 2; continue; } if (src[i] === q) break; i += 1; }
+      continue;
+    }
+    if (c === '{') depth += 1;
+    else if (c === '}' && --depth === 0) return i;
+  }
+  throw new Error('unbalanced brace');
+}
+function extractBody(src, startMarker) {
+  const at = src.indexOf(startMarker);
+  if (at < 0) throw new Error(`missing marker ${startMarker}`);
+  const arrow = src.indexOf('=>', at);
+  const open = src.indexOf('{', arrow);
+  return src.slice(open, matchingBrace(src, open) + 1);
+}
+
+// 1. ssh_config 等号写法
+{
+  const hosts = parseSshConfig('Host=prod\n  HostName=prod.example.com\n  User=deploy\n  Port=2222\n');
+  check('ssh_config 等号分隔的 Host/HostName/User/Port 被解析', hosts.length === 1
+    && hosts[0].alias === 'prod' && hosts[0].host === 'prod.example.com'
+    && hosts[0].user === 'deploy' && hosts[0].port === '2222', JSON.stringify(hosts));
+}
+
+// 2. git 变更后 2s 内的 git.status 不得命中旧缓存
+{
+  const appSrc = read('src/client/90-app.js');
+  const start = appSrc.indexOf('const gitStatusApiRaw = G.api');
+  const end = appSrc.indexOf('function readJson', start);
+  const slice = appSrc.slice(start, end);
+  let rawCalls = 0;
+  const G = { api: async (method) => { rawCalls += 1; return { method, n: rawCalls }; } };
+  const ctx = { G, window: { addEventListener() {} }, Date, JSON, Map };
+  vm.createContext(ctx);
+  vm.runInContext(slice, ctx);
+  const first = await G.api('git.status', { root: '/p' });
+  await G.api('git.commit', { root: '/p', message: 'm' });
+  const second = await G.api('git.status', { root: '/p' });
+  check('git 变更清除 git.status 缓存', rawCalls === 3 && first.n === 1 && second.n === 3, `rawCalls=${rawCalls} second=${second.n}`);
+}
+
+// 3. 已退出终端不能吞掉排队输入；新建按钮不能把退出标签计入 8 个上限
+{
+  const termSrc = read('src/client/30-terminal.js');
+  const sent = [];
+  const ctx = vm.createContext({
+    pendingInputRef: { current: [{ text: 'ssh prod', root: '/p', generation: 1 }] },
+    rootRef: { current: '/p' },
+    bootRef: { current: 1 },
+    activeRef: { current: 'exited' },
+    channelsRef: { current: new Map([['exited', { channel: { send: (t) => sent.push(`exited:${t}`) }, root: '/p', generation: 1 }], ['live', { channel: { send: (t) => sent.push(`live:${t}`) }, root: '/p', generation: 1 }]]) },
+    sessionsRef: { current: [{ id: 'exited', exited: true }, { id: 'live', exited: false }] },
+    taskTargetRef: { current: null },
+  });
+  const drainFn = vm.runInContext(`(() => ${extractBody(termSrc, 'const drainPending = () => {')})`, ctx);
+  drainFn();
+  check('活动终端已退出时输入改投存活终端且不丢队列', sent.length === 1 && sent[0] === 'live:ssh prod' && ctx.pendingInputRef.current.length === 0, JSON.stringify(sent));
+  const canCreateLine = termSrc.match(/const canCreate = .*?\n/)[0];
+  const canCreate = vm.runInNewContext(`${canCreateLine} canCreate`, {
+    root: '/p', assets: { status: 'ready' }, creating: false, restoring: false,
+    sessions: Array.from({ length: 8 }, (_, i) => ({ id: String(i), exited: true })),
+  });
+  check('8 个已退出标签仍可新建终端', canCreate === true, String(canCreate));
+}
+
+// 4. 两文件对比标签（虚拟路径）保存必须走 saveCompareRef，不能走 fs.write(saveFile)
+{
+  const appSrc = read('src/client/90-app.js');
+  const body = extractBody(appSrc, 'const beforeSearchReplace = useCallback(');
+  const saved = [];
+  const fn = vm.runInNewContext(`(async () => ${body})`, {
+    flushBuffersRef: { current() {} },
+    editorBuffersRef: { current: new Map() },
+    tabsRef: { current: [{ path: 'ide-diff:a::b', dirty: true, kind: 'diff', diff: { compare: true } }] },
+    saveFile: async () => { saved.push('saveFile'); return false; },
+    saveCompareRef: { current: async (path) => { saved.push(path); return true; } },
+  });
+  const ok = await fn();
+  check('搜索替换前的脏对比标签走 saveCompareRef 而非 saveFile', ok === true && saved.length === 1 && saved[0] === 'ide-diff:a::b', JSON.stringify(saved));
+  const applyProject = appSrc.slice(appSrc.indexOf('const applyProject = useCallback('), appSrc.indexOf('const openProjectPath = useCallback('));
+  check('切换工作区的脏对比标签也走 saveCompareRef', /saveCompareRef\.current\?\.\(tab\.path\)/.test(applyProject) && /tab\.kind === 'diff' && tab\.diff\?\.compare === true/.test(applyProject));
+}
+
+console.log(`\nRESULT ${passed} passed, ${failed} failed`);
+process.exitCode = failed === 0 ? 0 : 1;

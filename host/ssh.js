@@ -46,7 +46,7 @@ export function parseSshConfig(text) {
   for (const rawLine of text.split('\n')) {
     const line = rawLine.trim()
     if (line === '' || line.startsWith('#')) continue
-    const match = /^(\w+)\s+(.*)$/.exec(line)
+    const match = /^(\w+)\s*[ \t=]\s*(.*)$/.exec(line)
     if (match === null) continue
     const key = match[1].toLowerCase()
     const value = match[2].split('#')[0].trim()

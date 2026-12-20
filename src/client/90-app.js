@@ -82,7 +82,11 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.addEventListener('click', () => G.gitStatusCache.clear(), true)
 }
 G.api = async function api(method, body, signal) {
-  if (method !== 'git.status' || (signal !== undefined && signal !== null)) return gitStatusApiRaw(method, body, signal)
+  if (method !== 'git.status' || (signal !== undefined && signal !== null)) {
+    /* git 写操作后 2s 内的 status 必须重取，否则键盘提交等无点击路径会显示提交前状态 */
+    if (typeof method === 'string' && method.startsWith('git.') && method !== 'git.status') G.gitStatusCache.clear()
+    return gitStatusApiRaw(method, body, signal)
+  }
   const root = typeof body?.root === 'string' ? body.root : ''
   const repo = typeof body?.repo === 'string' && body.repo !== '' ? body.repo : root
   const key = G.gitStatusCache.key(root, repo)
@@ -1149,8 +1153,10 @@ G.IdeApp = function IdeApp(props) {
         if (tab === null || tab === undefined || tab.dirty !== true) continue
         /* 合并标签不自动写盘：草稿已备份，等用户回来确认合并结果 */
         if (tab.kind === 'diff' && tab.diff?.merge === true) continue
+        const isCompare = tab.kind === 'diff' && tab.diff?.compare === true
         try {
-          if ((await saveFileRef.current?.(tab.path)) !== true) return false
+          const ok = isCompare ? await saveCompareRef.current?.(tab.path) : await saveFileRef.current?.(tab.path)
+          if (ok !== true) return false
         } catch {
           return false
         }
@@ -2672,9 +2678,12 @@ G.IdeApp = function IdeApp(props) {
       if (tab !== null && tab !== undefined && tab.dirty === true) pending.add(tab.path)
     }
     for (const path of pending) {
+      const tab = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
+      const isCompare = tab !== null && tab !== undefined && tab.kind === 'diff' && tab.diff?.compare === true
       try {
         /* 保存失败（冲突/写盘错误）必须中止替换，否则后面会拿磁盘旧内容覆盖未保存输入 */
-        if ((await saveFile(path)) !== true) return false
+        const ok = isCompare ? await saveCompareRef.current?.(path) : await saveFile(path)
+        if (ok !== true) return false
       } catch {
         return false
       }
