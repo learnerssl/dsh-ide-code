@@ -285,10 +285,16 @@ function withinRoot(root, target) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
+/** 客户端传入的项目内相对路径可能来自 Windows（反斜杠），进入解析前统一归一为正斜杠。 */
+function normalizePathInput(raw) {
+  return raw.replace(/\\/g, '/')
+}
+
 export async function resolveProjectPath(root, raw, { create = false } = {}) {
   if (typeof raw !== 'string') throw badRequest('path must be a string')
-  if (isAbsolute(raw)) throw new ApiError('path-invalid', '不允许绝对路径', 400)
-  const absolute = resolve(root, raw === '' ? '.' : raw)
+  const normalized = normalizePathInput(raw)
+  if (isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized)) throw new ApiError('path-invalid', '不允许绝对路径', 400)
+  const absolute = resolve(root, normalized === '' ? '.' : normalized)
   if (!withinRoot(root, absolute)) {
     throw new ApiError('path-outside', '路径超出项目范围', 403)
   }
@@ -342,9 +348,10 @@ function draftRecordPath(env, root, path) {
   return join(draftDirectory(env), `${key}.json`)
 }
 function draftPathOf(root, raw) {
-  if (typeof raw !== 'string' || raw === '' || raw.includes('\0') || raw.includes('\\')) return null
-  if (isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) return null
-  const absolute = resolve(root, raw)
+  if (typeof raw !== 'string' || raw === '' || raw.includes('\0')) return null
+  const normalized = normalizePathInput(raw)
+  if (isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized)) return null
+  const absolute = resolve(root, normalized)
   if (!withinRoot(root, absolute) || absolute === root) return null
   const rel = relative(root, absolute).split(sep).join('/')
   if (rel === '' || rel.split('/').some((seg) => seg === '..' || seg === '.')) return null
@@ -962,7 +969,16 @@ export function register(router, env) {
       if (typeof raw !== 'string' || raw === '') continue
       const source = await resolveProjectPath(root, raw)
       if (source === root) throw new ApiError('refuse', '不能复制项目根目录', 400)
-      const base = raw.split('/').filter(Boolean).pop()
+      const sourceInfo = await stat(source)
+      /* 目标目录是源自身或其子孙时，cp -r 会不断把新生成的副本再复制一遍，必须拒绝 */
+      const [realSource, realTargetDir] = await Promise.all([
+        realpath(source).catch(() => source),
+        realpath(targetDir).catch(() => targetDir),
+      ])
+      if (sourceInfo.isDirectory() && (realTargetDir === realSource || realTargetDir.startsWith(realSource + sep))) {
+        throw new ApiError('refuse', '不能把文件夹复制到自身内部', 400)
+      }
+      const base = basename(source)
       let name = base
       let target = join(targetDir, name)
       let suffix = 1
@@ -1342,63 +1358,66 @@ export function register(router, env) {
       } catch {
         return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
       }
-      const info = await stat(absolute).catch(() => undefined)
-      if (info === undefined || !info.isFile() || info.size > fileSizeLimit) {
-        return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
-      }
-      let buffer
-      try {
-        buffer = await readFile(absolute)
-      } catch {
-        return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
-      }
-      /* 二进制与「不是 UTF-8」的文件一律不替换：按 utf8 解码再写回会把 GBK/UTF-16 原文改成乱码 */
-      if (buffer.includes(0) || isUtf8(buffer) !== true) {
-        return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
-      }
-      const text = buffer.toString('utf8')
-      regex.lastIndex = 0
-      let found = null
-      let cursor = 0
-      let line = 1
-      let lineStart = 0
-      let match
-      while ((match = regex.exec(text)) !== null) {
-        if (match[0].length === 0) {
-          regex.lastIndex += 1
-          continue
+      /* 读-改-写整个落在同一规范路径写锁内：等待期间文件可能被并发 write/replace 改过，必须锁内重读 */
+      return queueWrite(await realpath(absolute).catch(() => absolute), async () => {
+        const info = await stat(absolute).catch(() => undefined)
+        if (info === undefined || !info.isFile() || info.size > fileSizeLimit) {
+          return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
         }
-        const index = match.index
-        if (index > cursor) {
-          const chunk = text.slice(cursor, index)
-          const newlines = chunk.split('\n').length - 1
-          line += newlines
-          const lastNewline = chunk.lastIndexOf('\n')
-          if (lastNewline !== -1) lineStart = cursor + lastNewline + 1
-          cursor = index
+        let buffer
+        try {
+          buffer = await readFile(absolute)
+        } catch {
+          return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
         }
-        const column = index - lineStart + 1
-        if (line === targetLine && column === targetColumn) {
-          const rel = relativePath(root, absolute)
-          if (dismissed.has(`${rel}:${line}:${column}`)) {
-            return { replacedFiles: [], replacedCount: 0, failed: [], scanned: 1, truncated: false, stale: true }
+        /* 二进制与「不是 UTF-8」的文件一律不替换：按 utf8 解码再写回会把 GBK/UTF-16 原文改成乱码 */
+        if (buffer.includes(0) || isUtf8(buffer) !== true) {
+          return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
+        }
+        const text = buffer.toString('utf8')
+        regex.lastIndex = 0
+        let found = null
+        let cursor = 0
+        let line = 1
+        let lineStart = 0
+        let match
+        while ((match = regex.exec(text)) !== null) {
+          if (match[0].length === 0) {
+            regex.lastIndex += 1
+            continue
           }
-          found = { index, value: match[0] }
-          break
+          const index = match.index
+          if (index > cursor) {
+            const chunk = text.slice(cursor, index)
+            const newlines = chunk.split('\n').length - 1
+            line += newlines
+            const lastNewline = chunk.lastIndexOf('\n')
+            if (lastNewline !== -1) lineStart = cursor + lastNewline + 1
+            cursor = index
+          }
+          const column = index - lineStart + 1
+          if (line === targetLine && column === targetColumn) {
+            const rel = relativePath(root, absolute)
+            if (dismissed.has(`${rel}:${line}:${column}`)) {
+              return { replacedFiles: [], replacedCount: 0, failed: [], scanned: 1, truncated: false, stale: true }
+            }
+            found = { index, value: match[0] }
+            break
+          }
+          if (line > targetLine || (line === targetLine && column > targetColumn)) break
         }
-        if (line > targetLine || (line === targetLine && column > targetColumn)) break
-      }
-      if (found === null) {
-        return { replacedFiles: [], replacedCount: 0, failed: [], scanned: 1, truncated: false, stale: true }
-      }
-      const replacedValue = expandReplacement(found.value, Array.isArray(match) ? match.slice(1) : [])
-      const updated = `${text.slice(0, found.index)}${replacedValue}${text.slice(found.index + found.value.length)}`
-      try {
-        await writeTextAtomic(root, absolute, updated)
-      } catch {
-        return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
-      }
-      return { replacedFiles: [relativePath(root, absolute)], replacedCount: 1, failed: [], scanned: 1, truncated: false, stale: false }
+        if (found === null) {
+          return { replacedFiles: [], replacedCount: 0, failed: [], scanned: 1, truncated: false, stale: true }
+        }
+        const replacedValue = expandReplacement(found.value, Array.isArray(match) ? match.slice(1) : [])
+        const updated = `${text.slice(0, found.index)}${replacedValue}${text.slice(found.index + found.value.length)}`
+        try {
+          await writeTextAtomic(root, absolute, updated)
+        } catch {
+          return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
+        }
+        return { replacedFiles: [relativePath(root, absolute)], replacedCount: 1, failed: [], scanned: 1, truncated: false, stale: false }
+      })
     }
 
     /* 模式 B：批量替换（全部替换 / 单个文件替换）。 */
@@ -1432,79 +1451,88 @@ export function register(router, env) {
       const absolute = join(root, rel)
       const actual = await resolveRealInside(root, absolute)
       if (actual === undefined) continue
-      const info = await stat(actual).catch(() => undefined)
-      if (info === undefined || !info.isFile() || info.size > fileSizeLimit) continue
-      let buffer
-      try {
-        buffer = await readFile(actual)
-      } catch {
-        failed.push(rel)
-        continue
-      }
-      if (buffer.includes(0) || isUtf8(buffer) !== true) continue
-      const text = buffer.toString('utf8')
-      regex.lastIndex = 0
-      const matches = text.match(regex)
-      if (matches === null || matches.length === 0) continue
-      if (replacedCount + matches.length > maxReplacements) {
+      /* 批量分支与单点分支共用同一把按 realpath 建的写锁：读取、替换、写回必须整体原子，
+         否则并发 write/replace 会在 await 间隙互相覆盖或绕过 revision 校验 */
+      const outcome = await queueWrite(await realpath(actual).catch(() => actual), async () => {
+        const info = await stat(actual).catch(() => undefined)
+        if (info === undefined || !info.isFile() || info.size > fileSizeLimit) return { kind: 'skip' }
+        let buffer
+        try {
+          buffer = await readFile(actual)
+        } catch {
+          return { kind: 'failed' }
+        }
+        if (buffer.includes(0) || isUtf8(buffer) !== true) return { kind: 'skip' }
+        const text = buffer.toString('utf8')
+        regex.lastIndex = 0
+        const matches = text.match(regex)
+        if (matches === null || matches.length === 0) return { kind: 'skip' }
+        if (replacedCount + matches.length > maxReplacements) return { kind: 'truncated' }
+        let updated
+        let replacedInFile = 0
+        try {
+          if (dismissed.size === 0) {
+            updated = text.replace(regex, (matched, ...args) => {
+              /* 正则带命名分组时 replace 回调在 offset/string 后多传一个 groups 对象；
+                 直接按 len-2 截断会把 offset 当成捕获组，$N 越界就写入了 match.index */
+              const tail = args.length > 0 && typeof args[args.length - 1] === 'object' ? 3 : 2
+              return expandReplacement(matched, args.slice(0, Math.max(args.length - tail, 0)))
+            })
+            replacedInFile = matches.length
+          } else {
+            /* 有忽略项时逐条走，按行/列跳过被忽略的匹配 */
+            const parts = []
+            let last = 0
+            let cursor = 0
+            let line = 1
+            let lineStart = 0
+            let match
+            regex.lastIndex = 0
+            while ((match = regex.exec(text)) !== null) {
+              if (match[0].length === 0) {
+                regex.lastIndex += 1
+                continue
+              }
+              const index = match.index
+              if (index > cursor) {
+                const chunk = text.slice(cursor, index)
+                line += chunk.split('\n').length - 1
+                const newline = chunk.lastIndexOf('\n')
+                if (newline !== -1) lineStart = cursor + newline + 1
+                cursor = index
+              }
+              const column = index - lineStart + 1
+              if (!dismissed.has(`${rel}:${line}:${column}`)) {
+                parts.push(text.slice(last, index), expandReplacement(match[0], match.slice(1)))
+                last = index + match[0].length
+                replacedInFile += 1
+              }
+            }
+            updated = replacedInFile === 0 ? text : parts.join('') + text.slice(last)
+          }
+        } catch (error) {
+          return { kind: 'failed' }
+        }
+        if (updated === text) return { kind: 'skip' }
+        if (dismissed.size > 0) {
+          /* 逐条路径按实际替换数计数，截断判断也以实际为准 */
+          if (replacedCount + replacedInFile > maxReplacements) return { kind: 'truncated' }
+        }
+        try {
+          await writeTextAtomic(root, absolute, updated)
+          return { kind: 'replaced', count: dismissed.size > 0 ? replacedInFile : matches.length }
+        } catch {
+          return { kind: 'failed' }
+        }
+      })
+      if (outcome.kind === 'truncated') {
         truncated = true
         break
       }
-      let updated
-      let replacedInFile = 0
-      try {
-        if (dismissed.size === 0) {
-          updated = text.replace(regex, (matched, ...args) => expandReplacement(matched, args.slice(0, Math.max(args.length - 2, 0))))
-          replacedInFile = matches.length
-        } else {
-          /* 有忽略项时逐条走，按行/列跳过被忽略的匹配 */
-          const parts = []
-          let last = 0
-          let cursor = 0
-          let line = 1
-          let lineStart = 0
-          let match
-          regex.lastIndex = 0
-          while ((match = regex.exec(text)) !== null) {
-            if (match[0].length === 0) {
-              regex.lastIndex += 1
-              continue
-            }
-            const index = match.index
-            if (index > cursor) {
-              const chunk = text.slice(cursor, index)
-              line += chunk.split('\n').length - 1
-              const newline = chunk.lastIndexOf('\n')
-              if (newline !== -1) lineStart = cursor + newline + 1
-              cursor = index
-            }
-            const column = index - lineStart + 1
-            if (!dismissed.has(`${rel}:${line}:${column}`)) {
-              parts.push(text.slice(last, index), expandReplacement(match[0], match.slice(1)))
-              last = index + match[0].length
-              replacedInFile += 1
-            }
-          }
-          updated = replacedInFile === 0 ? text : parts.join('') + text.slice(last)
-        }
-      } catch (error) {
-        failed.push(rel)
-        continue
-      }
-      if (updated === text) continue
-      if (dismissed.size > 0) {
-        /* 逐条路径按实际替换数计数，截断判断也以实际为准 */
-        if (replacedCount + replacedInFile > maxReplacements) {
-          truncated = true
-          break
-        }
-      }
-      try {
-        await writeTextAtomic(root, absolute, updated)
+      if (outcome.kind === 'failed') failed.push(rel)
+      if (outcome.kind === 'replaced') {
         replacedFiles.push(rel)
-        replacedCount += dismissed.size > 0 ? replacedInFile : matches.length
-      } catch {
-        failed.push(rel)
+        replacedCount += outcome.count
       }
     }
     return { replacedFiles, replacedCount, failed, scanned: candidates.length, truncated, stale: false }

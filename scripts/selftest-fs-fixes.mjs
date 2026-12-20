@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+/**
+ * fs.js 修复回归：并发写/替换、自复制拒绝、正则越界分组、Windows 风格反斜杠路径。
+ * 不启动 Host，直接调用 fs 模块注册的 handler。
+ * 用法：node scripts/selftest-fs-fixes.mjs
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import * as fs from '../host/fs.js'
+import { ProjectRegistry } from '../host/context.js'
+
+let passed = 0
+let failed = 0
+function check(name, condition, detail) {
+  if (condition) {
+    passed += 1
+    console.log(`  ok   ${name}`)
+  } else {
+    failed += 1
+    console.error(`  FAIL ${name}${detail === undefined ? '' : ` — ${detail}`}`)
+  }
+}
+
+const router = {
+  methods: new Map(),
+  assets: [],
+  disposers: [],
+  method(name, fn) { router.methods.set(name, fn) },
+  asset(prefix, resolver) { router.assets.push({ prefix, resolver }) },
+  onDispose(fn) { router.disposers.push(fn) },
+}
+const sandbox = mkdtempSync(join(tmpdir(), 'ide-fs-fixes-'))
+let root = join(sandbox, 'project')
+mkdirSync(root)
+const env = { ctx: { get: () => undefined }, projects: new ProjectRegistry() }
+env.draftDir = join(sandbox, 'drafts')
+fs.register(router, env)
+
+async function call(name, body = {}) {
+  const fn = router.methods.get(name)
+  if (fn === undefined) throw new Error(`method not registered: ${name}`)
+  return await fn(body, {})
+}
+const writeFile = (rel, content) => {
+  const absolute = join(root, rel)
+  mkdirSync(join(absolute, '..'), { recursive: true })
+  writeFileSync(absolute, content)
+}
+const read = (rel) => readFileSync(join(root, rel), 'utf8')
+const rejectedCode = async (promise) => {
+  try {
+    await promise
+    return 'resolved'
+  } catch (error) {
+    return error?.code ?? String(error)
+  }
+}
+
+try {
+  root = (await env.projects.open(root)).root
+
+  console.log('fs.replace 并发读改写不丢更新')
+  for (let round = 0; round < 6; round += 1) {
+    const rel = `race-batch-${round}.txt`
+    writeFile(rel, 'alpha beta\n')
+    const [first, second] = await Promise.all([
+      call('fs.replace', { root, query: 'alpha', replacement: 'A', paths: [rel] }),
+      call('fs.replace', { root, query: 'beta', replacement: 'B', paths: [rel] }),
+    ])
+    check(`并发批量替换保留双方更新 #${round}`, read(rel) === 'A B\n' && first.replacedCount === 1 && second.replacedCount === 1, JSON.stringify({ content: read(rel), first, second }))
+  }
+  for (let round = 0; round < 6; round += 1) {
+    const rel = `race-single-${round}.txt`
+    writeFile(rel, 'one two\nthree four\n')
+    const [first, second] = await Promise.all([
+      call('fs.replace', { root, query: 'one', replacement: 'ONE', target: { path: rel, line: 1, column: 1 } }),
+      call('fs.replace', { root, query: 'three', replacement: 'THREE', target: { path: rel, line: 2, column: 1 } }),
+    ])
+    check(`并发单点替换保留双方更新 #${round}`, read(rel) === 'ONE two\nTHREE four\n' && first.replacedCount === 1 && second.replacedCount === 1, JSON.stringify({ content: read(rel), first, second }))
+  }
+  for (let round = 0; round < 6; round += 1) {
+    const rel = `race-mixed-${round}.txt`
+    writeFile(rel, 'foo\n')
+    const base = (await call('fs.read', { root, path: rel })).revision
+    const [writeResult, replaceResult] = await Promise.allSettled([
+      call('fs.write', { root, path: rel, content: 'foo baz\n', expectedRevision: base }),
+      call('fs.replace', { root, query: 'foo', replacement: 'bar', paths: [rel] }),
+    ])
+    const content = read(rel)
+    const writeFirst = writeResult.status === 'fulfilled' && replaceResult.status === 'fulfilled' && content === 'bar baz\n'
+    const replaceFirst = writeResult.status === 'rejected' && writeResult.reason?.code === 'revision-conflict' && replaceResult.status === 'fulfilled' && content === 'bar\n'
+    check(`并发 write/replace 串行结果一致 #${round}`, writeFirst || replaceFirst, JSON.stringify({ content, write: writeResult.status === 'fulfilled' ? 'ok' : writeResult.reason?.code, replace: replaceResult.status === 'fulfilled' ? replaceResult.value : replaceResult.reason?.code }))
+  }
+
+  console.log('fs.replace 正则 $N 越界保留字面')
+  const named = { regex: true }
+  const query = '(?<word>foo)'
+  const replacement = '$1-$2-$10'
+  /* 只有 1 个捕获组：$1 展开为 foo，越界的 $2/$10 保留字面 */
+  const expected = 'foo-$2-$10'
+  writeFile('regex-batch.txt', 'foo foo\n')
+  const batch = await call('fs.replace', { root, query, replacement, options: named, paths: ['regex-batch.txt'] })
+  check('批量替换命名分组越界保留字面', batch.replacedCount === 2 && read('regex-batch.txt') === `${expected} ${expected}\n`, JSON.stringify({ content: read('regex-batch.txt'), batch }))
+
+  writeFile('regex-dismissed.txt', 'foo foo\n')
+  const dismissed = await call('fs.replace', { root, query, replacement, options: named, paths: ['regex-dismissed.txt'], dismissed: ['regex-dismissed.txt:1:1'] })
+  check('忽略分支命名分组越界保留字面', dismissed.replacedCount === 1 && read('regex-dismissed.txt') === `foo ${expected}\n`, JSON.stringify({ content: read('regex-dismissed.txt'), dismissed }))
+
+  writeFile('regex-single.txt', 'foo foo\n')
+  const single = await call('fs.replace', { root, query, replacement, options: named, target: { path: 'regex-single.txt', line: 1, column: 5 } })
+  check('单点分支命名分组越界保留字面', single.replacedCount === 1 && read('regex-single.txt') === `foo ${expected}\n`, JSON.stringify({ content: read('regex-single.txt'), single }))
+
+  writeFile('regex-plain.txt', 'abc\n')
+  const plain = await call('fs.replace', { root, query: '(abc)', replacement: '$2', options: named, paths: ['regex-plain.txt'] })
+  check('无命名分组 $2 越界保留字面', plain.replacedCount === 1 && read('regex-plain.txt') === '$2\n', JSON.stringify({ content: read('regex-plain.txt'), plain }))
+
+  console.log('fs.copy 拒绝复制到自身/源内')
+  writeFile('selfdir/note.txt', 'self\n')
+  mkdirSync(join(root, 'selfdir', 'inner'), { recursive: true })
+  const copyIntoSelf = await rejectedCode(call('fs.copy', { root, from: ['selfdir'], to: 'selfdir' }))
+  check('复制目录到自身被拒绝', copyIntoSelf === 'refuse' && !existsSync(join(root, 'selfdir', 'selfdir')), copyIntoSelf)
+  const copyIntoChild = await rejectedCode(call('fs.copy', { root, from: ['selfdir'], to: 'selfdir/inner' }))
+  check('复制目录到源内子目录被拒绝', copyIntoChild === 'refuse' && !existsSync(join(root, 'selfdir', 'inner', 'selfdir')), copyIntoChild)
+  mkdirSync(join(root, 'dest'), { recursive: true })
+  await call('fs.create', { root, path: 'dest\\win-copy', kind: 'dir' })
+  await call('fs.create', { root, path: 'dest\\win-dir', kind: 'dir' })
+  const copyNormal = await call('fs.copy', { root, from: ['selfdir'], to: 'dest' })
+  check('普通目录复制仍可用', copyNormal.copied.length === 1 && copyNormal.copied[0].to === 'dest/selfdir' && read('dest/selfdir/note.txt') === 'self\n', JSON.stringify(copyNormal))
+
+  console.log('Windows 风格反斜杠路径归一')
+  writeFile('win/dir/file.txt', 'slash\n')
+  const windowsRead = await call('fs.read', { root, path: 'win\\dir\\file.txt' })
+  check('fs.read 接受反斜杠相对路径', windowsRead.content === 'slash\n' && windowsRead.path === 'win/dir/file.txt', JSON.stringify({ content: windowsRead.content, path: windowsRead.path }))
+  const windowsCopy = await call('fs.copy', { root, from: ['win\\dir\\file.txt'], to: 'dest\\win-copy' })
+  check('fs.copy 反斜杠来源与目标可用', windowsCopy.copied.length === 1 && windowsCopy.copied[0].to === 'dest/win-copy/file.txt' && read('dest/win-copy/file.txt') === 'slash\n', JSON.stringify(windowsCopy))
+  const windowsDirCopy = await call('fs.copy', { root, from: ['win\\dir'], to: 'dest\\win-dir' })
+  check('fs.copy 反斜杠目录来源可用', windowsDirCopy.copied.length === 1 && windowsDirCopy.copied[0].to === 'dest/win-dir/dir' && read('dest/win-dir/dir/file.txt') === 'slash\n', JSON.stringify(windowsDirCopy))
+  const draftSaved = await call('fs.draftSave', { root, path: 'win\\dir\\draft.txt', content: 'draft\n', revision: 'r1' })
+  const draftList = await call('fs.draftList', { root })
+  const draftRead = await call('fs.draftRead', { root, path: 'win\\dir\\draft.txt' })
+  check('草稿接口归一后存取同一路径', draftSaved.ok === true && draftList.drafts.length === 1 && draftList.drafts[0].path === 'win/dir/draft.txt' && draftRead.draft?.content === 'draft\n', JSON.stringify({ saved: draftSaved, list: draftList, read: draftRead }))
+  await call('fs.draftRemove', { root, path: 'win\\dir\\draft.txt' })
+  check('草稿删除接受反斜杠路径', (await call('fs.draftList', { root })).drafts.length === 0)
+
+  const draftTraversal = await rejectedCode(call('fs.draftSave', { root, path: '..\\outside.txt', content: 'no' }))
+  const readTraversal = await rejectedCode(call('fs.read', { root, path: '..\\outside.txt' }))
+  const draftAbsolute = await rejectedCode(call('fs.draftSave', { root, path: 'C:\\Windows\\x.txt', content: 'no' }))
+  const readAbsolute = await rejectedCode(call('fs.read', { root, path: 'C:\\Windows\\x.txt' }))
+  check('反斜杠越界与 Windows 绝对路径被拒绝', draftTraversal === 'path-invalid' && readTraversal === 'path-outside' && draftAbsolute === 'path-invalid' && readAbsolute === 'path-invalid', JSON.stringify({ draftTraversal, readTraversal, draftAbsolute, readAbsolute }))
+} finally {
+  rmSync(sandbox, { recursive: true, force: true })
+}
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed === 0 ? 0 : 1)
