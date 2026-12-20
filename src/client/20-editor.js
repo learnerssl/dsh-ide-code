@@ -1153,6 +1153,13 @@ function ideRegisterDefinitionInfrastructure(monaco) {
               const position = range.getStartPosition()
               const end = range.getEndPosition()
               const content = model.getValue()
+              const versionId = typeof model.getVersionId === 'function' ? model.getVersionId() : null
+              const snapshotLines = content.split('\n')
+              const snapshotLineLength = (lineNumber) => {
+                const line = snapshotLines[lineNumber - 1] ?? ''
+                return line.endsWith('\r') ? line.length - 1 : line.length
+              }
+              const resource = model.uri
               const markers = (Array.isArray(context?.markers) ? context.markers : []).slice(0, 50).map((marker) => ({
                 line: Math.max(1, Math.trunc(Number(marker?.startLineNumber) || 1)),
                 column: Math.max(1, Math.trunc(Number(marker?.startColumn) || 1)),
@@ -1187,6 +1194,23 @@ function ideRegisterDefinitionInfrastructure(monaco) {
                 }).catch(() => null),
               ])
               if (token !== null && token !== undefined && token.isCancellationRequested === true) return null
+              const isStale = () => {
+                try {
+                  if (typeof model.isDisposed === 'function' && model.isDisposed() === true) return true
+                  if (ideProjectRoot() !== info.root) return true
+                  if (typeof model.getVersionId === 'function' && model.getVersionId() !== versionId) return true
+                  if (model.getValue() !== content) return true
+                  const controller = G.__ideEditorController
+                  if (controller !== null && controller !== undefined && controller.scope === 'file' && typeof controller.getModel === 'function') {
+                    const currentModel = controller.getModel()
+                    if (currentModel !== null && currentModel !== undefined && currentModel !== model) return true
+                  }
+                  return false
+                } catch {
+                  return true
+                }
+              }
+              if (isStale()) return null
               const quickFixKind = monaco.languages.CodeActionKind !== undefined
                 && monaco.languages.CodeActionKind.QuickFix !== undefined
                 ? monaco.languages.CodeActionKind.QuickFix
@@ -1200,7 +1224,6 @@ function ideRegisterDefinitionInfrastructure(monaco) {
                 }
                 return quickFixKind
               }
-              const resource = model.uri
               const actions = []
               const seen = new Set()
               const addAction = (title, kind, resourceEdits, isPreferred) => {
@@ -1225,9 +1248,9 @@ function ideRegisterDefinitionInfrastructure(monaco) {
                     textEdit: {
                       range: new monaco.Range(
                         startLine,
-                        lineEnd ? ideLineLength(model, startLine) + 1 : Math.max(1, Math.trunc(Number(edit?.startColumn) || 1)),
+                        lineEnd ? snapshotLineLength(startLine) + 1 : Math.max(1, Math.trunc(Number(edit?.startColumn) || 1)),
                         endLine,
-                        lineEnd ? ideLineLength(model, endLine) + 1 : Math.max(1, Math.trunc(Number(edit?.endColumn) || 1)),
+                        lineEnd ? snapshotLineLength(endLine) + 1 : Math.max(1, Math.trunc(Number(edit?.endColumn) || 1)),
                       ),
                       text: typeof edit?.text === 'string' ? edit.text : '',
                     },
@@ -1390,6 +1413,110 @@ function ideFormatRequestIsCurrent(model, version, token) {
     return false
   }
   return true
+}
+
+/** 模型是否仍是当前编辑器/标签上的活动模型（跨 await 写回前必须复核）。 */
+function ideModelStillActive(model, editor, version) {
+  if (model === null || model === undefined) return false
+  try {
+    if (typeof model.isDisposed === 'function' && model.isDisposed() === true) return false
+    if (editor !== null && editor !== undefined && typeof editor.getModel === 'function' && editor.getModel() !== model) return false
+    if (version !== undefined && typeof model.getVersionId === 'function' && model.getVersionId() !== version) return false
+    const controller = G.__ideEditorController
+    if (controller !== null && controller !== undefined && controller.scope === 'file' && typeof controller.getModel === 'function') {
+      const activeModel = controller.getModel()
+      if (activeModel !== null && activeModel !== undefined && activeModel !== model) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * TS 依赖预加载刷新已有 model：只刷新预加载自己缓存、且当前未作为标签打开的 model。
+ * 已打开的标签可能带未保存草稿，磁盘内容不能覆盖它。
+ */
+function ideRefreshPreloadModel(existingModel, text, openModels, preloadModels) {
+  try {
+    if (existingModel === null || existingModel === undefined) return false
+    if (openModels !== null && openModels !== undefined && typeof openModels.has === 'function' && openModels.has(existingModel)) return false
+    if (preloadModels !== null && preloadModels !== undefined && typeof preloadModels.has === 'function' && !preloadModels.has(existingModel)) return false
+    if (typeof existingModel.isDisposed === 'function' && existingModel.isDisposed() === true) return false
+    if (existingModel.getValue() === text) return false
+    existingModel.setValue(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * TS/JS 依赖预加载：每个 await 之后都复核项目代次/来源模型有效性，
+ * 项目切换或旧模型被回收后立即停手，不再创建、刷新或登记旧 root 的 Monaco model。
+ */
+async function idePreloadTsDependencies(options) {
+  const { monaco, model, path, root, seen, preloadModels, getOpenModels, isCurrent } = options
+  const stillCurrent = () => {
+    try {
+      return typeof isCurrent === 'function' ? isCurrent() === true : true
+    } catch {
+      return false
+    }
+  }
+  if (!stillCurrent()) return
+  const language = typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''
+  if (language !== 'typescript' && language !== 'javascript') return
+  const version = typeof model.getVersionId === 'function' ? model.getVersionId() : 0
+  const key = `${root}|${path}|${version}`
+  if (seen.has(key) || seen.size > 200) return
+  seen.add(key)
+  let content = ''
+  try {
+    content = model.getValue()
+  } catch {
+    return
+  }
+  const specs = []
+  for (const pattern of [/import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g, /require\(\s*['"]([^'"]+)['"]\s*\)/g]) {
+    let match = null
+    while ((match = pattern.exec(content)) !== null) {
+      if (typeof match[1] === 'string' && match[1].startsWith('.')) specs.push(match[1])
+    }
+  }
+  const baseDir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+  const candidates = (spec) => {
+    const raw = `${baseDir}${baseDir === '' ? '' : '/'}${spec}`
+    const parts = []
+    for (const part of raw.split('/')) {
+      if (part === '' || part === '.') continue
+      if (part === '..') parts.pop()
+      else parts.push(part)
+    }
+    const base = parts.join('/')
+    return [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`, `${base}.mjs`, `${base}.cjs`, `${base}.d.ts`, `${base}/index.ts`, `${base}/index.js`, `${base}/index.tsx`]
+  }
+  for (const spec of [...new Set(specs)].slice(0, 30)) {
+    for (const rel of candidates(spec)) {
+      if (!stillCurrent()) return
+      try {
+        const doc = await G.api('fs.read', { root, path: rel })
+        if (!stillCurrent()) return
+        const uri = ideModelUri(monaco, root, rel)
+        const text = String(doc.content ?? '')
+        const existingModel = monaco.editor.getModel(uri)
+        if (existingModel === null) {
+          preloadModels.add(monaco.editor.createModel(text, ideResolveLanguage(monaco, doc.language), uri))
+        } else {
+          /* 依赖文件在磁盘上改过了：只刷新预加载缓存；已打开的标签可能带未保存草稿，不能覆盖 */
+          ideRefreshPreloadModel(existingModel, text, getOpenModels(), preloadModels)
+        }
+        break
+      } catch {
+        /* 尝试下一个候选 */
+      }
+    }
+  }
 }
 
 function ideRegisterFormattingInfrastructure(monaco) {
@@ -1958,12 +2085,58 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     return match === null ? '' : match[0]
   }
 
-  /** Emmet 展开：光标前有可识别缩写就替换掉，返回 true；否则 false（调用方回退 Tab）。 */
-  async function ideExpandEmmet(monacoInstance, editor, model) {
+  /** 比较 Monaco 选区快照：只比较实际存在的字段，兼容测试里的最小 fake。 */
+  function ideSameSelection(left, right) {
+    if (left === right) return true
+    if (left === null || left === undefined || right === null || right === undefined) return false
+    const emptyLeft = typeof left.isEmpty === 'function' ? left.isEmpty() : undefined
+    const emptyRight = typeof right.isEmpty === 'function' ? right.isEmpty() : undefined
+    if (emptyLeft !== emptyRight) return false
+    for (const field of [
+      'startLineNumber', 'startColumn', 'endLineNumber', 'endColumn',
+      'positionLineNumber', 'positionColumn', 'selectionStartLineNumber', 'selectionStartColumn',
+      'selectionEndLineNumber', 'selectionEndColumn',
+    ]) {
+      if (left[field] === undefined && right[field] === undefined) continue
+      if (left[field] !== right[field]) return false
+    }
+    return true
+  }
+
+  /**
+   * Emmet 展开尝试：返回 'expanded' | 'no-abbreviation' | 'stale'。
+   * 请求跨过 await，返回后必须确认编辑器实例、模型版本/内容、光标与选区都没变；
+   * 过期响应直接丢弃，调用方不能再把原生 Tab 补到已经变化的编辑状态上。
+   */
+  async function ideEmmetAttempt(monacoInstance, editor, model) {
     const position = editor.getPosition ? editor.getPosition() : null
-    if (position === null || position === undefined) return false
+    if (position === null || position === undefined) return 'no-abbreviation'
     const offset = model.getOffsetAt(position)
     const content = model.getValue()
+    const versionId = typeof model.getVersionId === 'function' ? model.getVersionId() : null
+    const selection = typeof editor.getSelection === 'function' ? editor.getSelection() : null
+    const stillCurrent = () => {
+      try {
+        if (typeof model.isDisposed === 'function' && model.isDisposed() === true) return false
+        if (typeof editor.getModel === 'function' && editor.getModel() !== model) return false
+        if (typeof model.getVersionId === 'function' && model.getVersionId() !== versionId) return false
+        if (model.getValue() !== content) return false
+        const currentPosition = typeof editor.getPosition === 'function' ? editor.getPosition() : null
+        if (currentPosition === null || currentPosition === undefined) return false
+        if (currentPosition.lineNumber !== position.lineNumber || currentPosition.column !== position.column) return false
+        if (model.getOffsetAt(currentPosition) !== offset) return false
+        const currentSelection = typeof editor.getSelection === 'function' ? editor.getSelection() : null
+        if (!ideSameSelection(selection, currentSelection)) return false
+        const controller = G.__ideEditorController
+        if (controller !== null && controller !== undefined && controller.scope === 'file' && typeof controller.getModel === 'function') {
+          const activeModel = controller.getModel()
+          if (activeModel !== null && activeModel !== undefined && activeModel !== model) return false
+        }
+        return true
+      } catch {
+        return false
+      }
+    }
     let result = null
     try {
       result = await G.api('emmet.expand', {
@@ -1972,13 +2145,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         offset,
       })
     } catch {
-      return false
+      return stillCurrent() ? 'no-abbreviation' : 'stale'
     }
+    if (!stillCurrent()) return 'stale'
     const expanded = result !== null && result !== undefined && typeof result.content === 'string' ? result.content : null
-    if (expanded === null) return false
+    if (expanded === null) return 'no-abbreviation'
     const start = Number(result.start)
     const end = Number(result.end)
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > content.length) return false
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > content.length) return 'no-abbreviation'
     const options = editor.getOptions ? editor.getOptions() : null
     const insertSpaces = (() => {
       try {
@@ -2005,7 +2179,12 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     model.pushEditOperations([], [{ range, text }], () => null)
     const caret = model.getPositionAt(start + text.length)
     if (typeof editor.setPosition === 'function') editor.setPosition(caret)
-    return true
+    return 'expanded'
+  }
+
+  /** Emmet 展开：光标前有可识别缩写就替换掉，返回 true；否则 false（调用方回退 Tab）。 */
+  async function ideExpandEmmet(monacoInstance, editor, model) {
+    return (await ideEmmetAttempt(monacoInstance, editor, model)) === 'expanded'
   }
 
   /** 绑定 Tab：html/css 等语言里，光标前有 Emmet 缩写就展开，否则交回原生 Tab 缩进。
@@ -2030,10 +2209,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           editor.trigger('ide-emmet', 'tab', null)
           return
         }
-        void ideExpandEmmet(monacoInstance, editor, model).then((expanded) => {
-          if (!expanded) editor.trigger('ide-emmet', 'tab', null)
+        void ideEmmetAttempt(monacoInstance, editor, model).then((status) => {
+          if (status === 'no-abbreviation') editor.trigger('ide-emmet', 'tab', null)
         }).catch(() => {
-          editor.trigger('ide-emmet', 'tab', null)
+          /* 过期/异常路径不把 Tab 落到未知状态 */
         })
       }, '!suggestWidgetVisible')
     } catch {
@@ -2352,6 +2531,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     const tsPreloadRef = useRef(null) /* 后台预加载 import 依赖（JS/TS） */
     /* 预加载出来、但没有对应标签的依赖 model：只在编辑器卸载时统一回收，否则每开一个文件都留一份 */
     const tsPreloadModelsRef = useRef(new Set())
+    /* 预加载按项目代次隔离：切 root / 销毁编辑器后，旧的在途请求不得继续写缓存或创建 model */
+    const tsPreloadSeenRef = useRef(new Set())
+    const tsPreloadGenerationRef = useRef(0)
     const modelPathRef = useRef(null) /* 当前挂在 editor 上的 tab path */
     const suppressChangeRef = useRef(false) /* 程序化 setValue 时抑制 onChange 回环 */
     const propsRef = useRef(props)
@@ -2441,6 +2623,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     }, [])
 
     const disposeAllModels = useCallback(() => {
+      tsPreloadGenerationRef.current += 1
+      tsPreloadSeenRef.current = new Set()
       for (const path of [...modelsRef.current.keys()]) disposeModelAt(path)
       for (const model of [...tsPreloadModelsRef.current]) {
         tsPreloadModelsRef.current.delete(model)
@@ -2774,7 +2958,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           end: dialog.end,
           abbreviation: abbr,
         })
-        if (!ideFormatRequestIsCurrent(model, version, null)) return
+        if (!ideFormatRequestIsCurrent(model, version, null) || !ideModelStillActive(model, editor, version)) return
         const expanded = typeof result?.content === 'string' ? result.content : ''
         if (expanded === '') throw new Error('Emmet 没有产出内容')
         const indent = ideLineIndentAt(model, dialog.start)
@@ -2859,6 +3043,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       setMonacoError('')
 
       const disposeEditor = () => {
+        tsPreloadGenerationRef.current += 1
+        tsPreloadRef.current = null
         if (definitionCleanup !== null) {
           try {
             definitionCleanup()
@@ -2939,6 +3125,13 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               try {
               G.__ideEditorController = {
                 scope: 'file',
+                getModel: () => {
+                  try {
+                    return instance.getModel()
+                  } catch {
+                    return null
+                  }
+                },
                 comment: () => {
                   try {
                     instance.trigger('ide-shortcut', 'editor.action.commentLine', null)
@@ -2994,58 +3187,29 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                   }
                   /* JS/TS：把当前文件的 import 依赖按需加载成 Monaco model，让 TS 语言服务
                      能解析跨文件定义；否则 Monaco 只认识已经打开过的标签。 */
-                  const tsPreloadState = { seen: new Set() }
                   const preloadTsDependencies = async (model, path, root) => {
-                    const language = typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''
-                    if (language !== 'typescript' && language !== 'javascript') return
-                    const version = typeof model.getVersionId === 'function' ? model.getVersionId() : 0
-                    const key = `${path}|${version}`
-                    if (tsPreloadState.seen.has(key) || tsPreloadState.seen.size > 200) return
-                    tsPreloadState.seen.add(key)
-                    let content = ''
-                    try {
-                      content = model.getValue()
-                    } catch {
-                      return
-                    }
-                    const specs = []
-                    for (const pattern of [/import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g, /require\(\s*['"]([^'"]+)['"]\s*\)/g]) {
-                      let match = null
-                      while ((match = pattern.exec(content)) !== null) {
-                        if (typeof match[1] === 'string' && match[1].startsWith('.')) specs.push(match[1])
+                    const generation = tsPreloadGenerationRef.current
+                    const isCurrent = () => {
+                      try {
+                        if (tsPreloadGenerationRef.current !== generation) return false
+                        if (modelsRootRef.current !== root) return false
+                        if (modelsRef.current.get(path) !== model) return false
+                        if (typeof model.isDisposed === 'function' && model.isDisposed() === true) return false
+                        return true
+                      } catch {
+                        return false
                       }
                     }
-                    const baseDir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
-                    const candidates = (spec) => {
-                      const raw = `${baseDir}${baseDir === '' ? '' : '/'}${spec}`
-                      const parts = []
-                      for (const part of raw.split('/')) {
-                        if (part === '' || part === '.') continue
-                        if (part === '..') parts.pop()
-                        else parts.push(part)
-                      }
-                      const base = parts.join('/')
-                      return [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`, `${base}.mjs`, `${base}.cjs`, `${base}.d.ts`, `${base}/index.ts`, `${base}/index.js`, `${base}/index.tsx`]
-                    }
-                    for (const spec of [...new Set(specs)].slice(0, 30)) {
-                      for (const rel of candidates(spec)) {
-                        try {
-                          const doc = await G.api('fs.read', { root, path: rel })
-                          const uri = ideModelUri(monaco, root, rel)
-                          const text = String(doc.content ?? '')
-                          const existingModel = monaco.editor.getModel(uri)
-                          if (existingModel === null) {
-                            tsPreloadModelsRef.current.add(monaco.editor.createModel(text, ideResolveLanguage(monaco, doc.language), uri))
-                          } else if (existingModel.getValue() !== text) {
-                            /* 依赖文件在磁盘上改过了：不刷新 content 的话「跳转定义」会带出旧代码 */
-                            existingModel.setValue(text)
-                          }
-                          break
-                        } catch {
-                          /* 尝试下一个候选 */
-                        }
-                      }
-                    }
+                    await idePreloadTsDependencies({
+                      monaco,
+                      model,
+                      path,
+                      root,
+                      seen: tsPreloadSeenRef.current,
+                      preloadModels: tsPreloadModelsRef.current,
+                      getOpenModels: () => new Set(modelsRef.current.values()),
+                      isCurrent,
+                    })
                   }
                   tsPreloadRef.current = preloadTsDependencies
                   const queryDefinitions = (position, word, model, path, root) => {
@@ -3293,6 +3457,17 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                        - JS/TS：TypeScript LanguageService（含 parseInt 等系统 lib）；
                        - Python：pyright lsp.definition。 */
                     const clickLanguage = typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''
+                    const clickVersion = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
+                    const clickContent = typeof model.getValue === 'function' ? model.getValue() : ''
+                    const abandonIfStale = () => {
+                      const current = ideModelStillActive(model, instance, clickVersion)
+                        && modelPathRef.current === path
+                        && modelsRootRef.current === root
+                        && (typeof model.getValue !== 'function' || model.getValue() === clickContent)
+                      if (current) return false
+                      clearHoverDecoration()
+                      return true
+                    }
                     if (clickLanguage === 'javascript' || clickLanguage === 'typescript') {
                       try {
                         const resolved = await G.api('code.tsDefinition', {
@@ -3302,6 +3477,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                           column: position.column,
                           content: model.getValue(),
                         })
+                        if (abandonIfStale()) return
                         const matches = resolved !== null && resolved !== undefined && Array.isArray(resolved.matches) ? resolved.matches : []
                         const internal = matches.find((item) => item !== null && item !== undefined && item.external !== true && typeof item.path === 'string' && item.path !== '')
                         if (internal !== undefined) {
@@ -3334,6 +3510,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                           content: model.getValue(),
                           word,
                         })
+                        if (abandonIfStale()) return
                         const matches = resolved !== null && resolved !== undefined && Array.isArray(resolved.matches) ? resolved.matches : []
                         const internal = matches.find((item) => item !== null && item !== undefined && item.external !== true && typeof item.path === 'string' && item.path !== '')
                         if (internal !== undefined) {
@@ -3369,6 +3546,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                        queryDefinitions + decideDefinition 作者已写好却从未被调用（死代码），此处接上。 */
                     try {
                       const resolved = await queryDefinitions(position, word, model, path, root)
+                      if (abandonIfStale()) return
                       const decision = decideDefinition(resolved)
                       const rawMatches = resolved !== null && resolved !== undefined && Array.isArray(resolved.matches) ? resolved.matches : []
                       /* 埋点：Cmd+点击没反应时，靠这条区分「没解析到」和「解析到了但没跳」。 */
@@ -3961,8 +4139,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           if (targetTab.language === 'typescript' || targetTab.language === 'javascript') {
             const modelForPreload = targetModel
             const pathForPreload = targetTab.path
+            const preloadGeneration = tsPreloadGenerationRef.current
             window.setTimeout(() => {
               try {
+                if (tsPreloadGenerationRef.current !== preloadGeneration) return
+                if (modelsRootRef.current !== root) return
                 if (tsPreloadRef.current !== null) void tsPreloadRef.current(modelForPreload, pathForPreload, root)
               } catch {
                 /* ignore */
@@ -4723,6 +4904,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     lspLanguages: IDE_LSP_LANGUAGES,
     formatTarget: ideFormatTarget,
     formatRequestIsCurrent: ideFormatRequestIsCurrent,
+    modelStillActive: ideModelStillActive,
+    refreshPreloadModel: ideRefreshPreloadModel,
+    preloadTsDependencies: idePreloadTsDependencies,
     registerFormattingInfrastructure: ideRegisterFormattingInfrastructure,
     lineHistoryRange: ideLineHistoryRange,
     formatModel: ideFormatModel,
@@ -4731,6 +4915,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     indentEmmet: ideIndentEmmet,
     lineIndentAt: ideLineIndentAt,
     expandEmmet: ideExpandEmmet,
+    bindEmmet: ideBindEmmet,
     resetProviders: ideResetProviders,
     providerSlots: ideProviderSlots,
     embeddedLanguages: IDE_EMBEDDED_LANGUAGES,

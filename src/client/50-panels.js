@@ -109,6 +109,64 @@ G.explorerBuildRows = function explorerBuildRows(dirs, expanded, t) {
 }
 
 /* ── 资源管理器 ────────────────────────────────────────────────────────── */
+/** 菜单项：只返回可操作项；供资源管理器右键菜单的初始聚焦与方向键导航复用。 */
+G.explorerMenuItems = function explorerMenuItems(container) {
+  if (container === null || container === undefined || typeof container.querySelectorAll !== 'function') return []
+  return Array.from(container.querySelectorAll('[role="menuitem"]:not([disabled])')).filter((node) => node !== null && node !== undefined && node.hidden !== true)
+}
+
+/** 右键菜单方向键/Home/End 导航，循环移动并跳过 disabled 项。 */
+G.explorerMenuMove = function explorerMenuMove(container, event) {
+  if (event === null || event === undefined) return false
+  const items = G.explorerMenuItems(container)
+  if (items.length === 0) return false
+  const doc = container.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+  const index = items.indexOf(doc?.activeElement)
+  let next = -1
+  if (event.key === 'ArrowDown') next = index < 0 ? 0 : (index + 1) % items.length
+  else if (event.key === 'ArrowUp') next = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length
+  else if (event.key === 'Home') next = 0
+  else if (event.key === 'End') next = items.length - 1
+  else return false
+  if (typeof event.preventDefault === 'function') event.preventDefault()
+  if (typeof event.stopPropagation === 'function') event.stopPropagation()
+  if (typeof items[next]?.focus === 'function') items[next].focus()
+  return true
+}
+
+/** 资源管理器右键菜单：打开聚焦首项，方向键移动，Esc 关闭，关闭后焦点归还触发控件。 */
+G.useExplorerMenuFocus = function useExplorerMenuFocus(menu, menuRef, triggerRef, onClose) {
+  useEffect(() => {
+    if (menu === null || menu === undefined) return undefined
+    const node = menuRef?.current ?? null
+    const doc = node?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+    const previous = triggerRef?.current ?? doc?.activeElement ?? null
+    let timer = null
+    if (node !== null) {
+      timer = window.setTimeout(() => {
+        const items = G.explorerMenuItems(menuRef?.current)
+        if (items.length > 0 && typeof items[0].focus === 'function') items[0].focus()
+      }, 0)
+    }
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        if (typeof event.stopPropagation === 'function') event.stopPropagation()
+        onClose?.()
+        return
+      }
+      G.explorerMenuMove(menuRef?.current, event)
+    }
+    if (node !== null && typeof node.addEventListener === 'function') node.addEventListener('keydown', onKey)
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      if (node !== null && typeof node.removeEventListener === 'function') node.removeEventListener('keydown', onKey)
+      if (previous !== null && previous !== undefined && typeof previous.focus === 'function'
+        && (typeof doc?.contains !== 'function' || doc.contains(previous))) previous.focus()
+    }
+  }, [menu])
+}
+
 G.Explorer = function Explorer(props) {
   const t = G.useT()
   const root = props.root
@@ -124,6 +182,8 @@ G.Explorer = function Explorer(props) {
   const [notice, setNotice] = useState('')
   const containerRef = useRef(null)
   const bodyRef = useRef(null)
+  const menuRef = useRef(null)
+  const menuTriggerRef = useRef(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportH, setViewportH] = useState(560)
   /* 切工作区时旧请求可能后到：只认发起请求那一刻的 root，否则会把旧项目文件回填成「幽灵条目」 */
@@ -133,6 +193,11 @@ G.Explorer = function Explorer(props) {
     rootRef.current = root
     rootGenerationRef.current += 1
   }
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const selectionRootRef = useRef(root)
   const flatRows = useMemo(() => G.explorerBuildRows(dirs, expanded, t), [dirs, expanded, t])
   const entryRows = useMemo(() => flatRows.filter((row) => row.type === 'entry'), [flatRows])
@@ -257,6 +322,8 @@ G.Explorer = function Explorer(props) {
     }
   }, [menu])
 
+  G.useExplorerMenuFocus(menu, menuRef, menuTriggerRef, () => setMenu(null))
+
   const toggleDir = (path) => {
     setSelected({ path, kind: 'dir' })
     setExpanded((current) => {
@@ -342,6 +409,9 @@ G.Explorer = function Explorer(props) {
 
   /** 把资源管理器里拖拽的条目移动到目标目录（根目录传 ''）。 */
   const moveEntries = async (paths, targetDir) => {
+    const requestedRoot = root
+    const generation = rootGenerationRef.current
+    const isCurrent = () => mountedRef.current && rootRef.current === requestedRoot && rootGenerationRef.current === generation
     const list = (Array.isArray(paths) ? paths : []).filter((path) => typeof path === 'string' && path !== '')
     const movable = list.filter((path) => {
       if (path === targetDir) return false
@@ -358,13 +428,15 @@ G.Explorer = function Explorer(props) {
       const nextPath = targetDir === '' ? base : `${targetDir}/${base}`
       if (nextPath === path) continue
       try {
-        await G.api('fs.rename', { root, path, nextPath })
+        await G.api('fs.rename', { root: requestedRoot, path, nextPath })
+        if (!isCurrent()) return
         moved += 1
         last = { path: nextPath, kind: kindByPathRef.current.get(path) ?? 'file' }
         /* [本地补丁] 上游没回传移动前的路径，App 侧的标签/编辑缓冲是按 path 索引的，
            不通知就会留下一堆指向旧路径的死标签。 */
         props.onMoved?.(path, nextPath)
       } catch (error) {
+        if (!isCurrent()) return
         failed.push(`${path}：${G.errorText(error)}`)
       }
     }
@@ -502,6 +574,7 @@ G.Explorer = function Explorer(props) {
     })
     kindByPathRef.current.set(entry.path, entry.kind)
     const pos = clampMenuPosition(event.clientX, event.clientY, 240, 320)
+    menuTriggerRef.current = event.currentTarget ?? null
     setMenu({ x: pos.x, y: pos.y, path: entry.path, kind: entry.kind, entries })
   }
 
@@ -785,6 +858,7 @@ G.Explorer = function Explorer(props) {
           event.stopPropagation()
           setMulti([])
           setSelected(null)
+          menuTriggerRef.current = containerRef.current
           setMenu({ x: event.clientX, y: event.clientY, path: '', kind: 'dir', entries: [], blank: true })
         },
       },
@@ -812,7 +886,10 @@ G.Explorer = function Explorer(props) {
             return G.portal(h(
               'div',
               {
+                ref: menuRef,
                 className: 'ide-menu',
+                role: 'menu',
+                tabIndex: -1,
                 style: { left: menu.x, top: menu.y, position: 'fixed', minWidth: 180 },
                 onMouseDown: (event) => event.stopPropagation(),
               },
@@ -835,7 +912,10 @@ G.Explorer = function Explorer(props) {
           return G.portal(h(
             'div',
             {
+              ref: menuRef,
               className: 'ide-menu',
+              role: 'menu',
+              tabIndex: -1,
               style: { left: menu.x, top: menu.y, position: 'fixed' },
               onMouseDown: (event) => event.stopPropagation(),
             },
@@ -891,6 +971,8 @@ G.MenuItem = function MenuItem(props) {
     {
       type: 'button',
       className: 'ide-menu-item',
+      role: 'menuitem',
+      tabIndex: -1,
       'data-danger': props.danger ? '' : undefined,
       disabled: props.disabled === true,
       onMouseDown: (event) => event.stopPropagation(),
@@ -1491,6 +1573,14 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const seqRef = useRef(0)
+  const rootRef = useRef(root)
+  rootRef.current = root
+  const lastRootRef = useRef(root)
+  const rootVersionRef = useRef(0)
+  if (lastRootRef.current !== root) {
+    lastRootRef.current = root
+    rootVersionRef.current += 1
+  }
   const refresh = useCallback(async () => {
     if (root === '') {
       setState(null)
@@ -1500,17 +1590,19 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
     seqRef.current = seq
     try {
       const value = await G.api('ai.turnState', { root })
-      if (seq !== seqRef.current) return
+      if (seq !== seqRef.current || rootRef.current !== root) return
       setState(value ?? null)
       setError('')
     } catch (err) {
-      if (seq === seqRef.current) setError(G.errorText(err))
+      if (seq === seqRef.current && rootRef.current === root) setError(G.errorText(err))
     }
   }, [root])
   useEffect(() => {
+    seqRef.current += 1
     setState(null)
     setSelectedId('')
     setError('')
+    setPending(false)
     void refresh()
   }, [refresh])
   useEffect(() => {
@@ -1524,6 +1616,9 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
   const last = !active ? (history.find((item) => item.turnId === selectedId) ?? history[0] ?? null) : null
   const restore = async (turn, path) => {
     if (turn === null || turn === undefined || typeof turn.turnId !== 'string') return
+    const requestedRoot = root
+    const version = rootVersionRef.current
+    const isCurrent = () => rootRef.current === requestedRoot && rootVersionRef.current === version
     const files = Array.isArray(turn.files) ? turn.files : []
     const pendingFiles = files.filter((item) => item.restored !== true)
     if (pendingFiles.length === 0) return
@@ -1534,13 +1629,15 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
     setPending(true)
     setError('')
     try {
-      await G.api('ai.turnRestore', { root, turnId: turn.turnId, ...(typeof path === 'string' && path !== '' ? { path } : {}) })
+      await G.api('ai.turnRestore', { root: requestedRoot, turnId: turn.turnId, ...(typeof path === 'string' && path !== '' ? { path } : {}) })
+      if (!isCurrent()) return
       await refresh()
+      if (!isCurrent()) return
       props.onRestored?.()
     } catch (err) {
-      setError(G.errorText(err))
+      if (isCurrent()) setError(G.errorText(err))
     } finally {
-      setPending(false)
+      if (isCurrent()) setPending(false)
     }
   }
   const hint = active
@@ -2594,13 +2691,18 @@ G.GitChangeRow = function GitChangeRow(props) {
 G.SshPanel = function SshPanel(props) {
   const t = G.useT()
   const [state, setState] = useState({ status: 'loading', hosts: [], error: '', configPath: '', available: true, binary: '' })
+  const seqRef = useRef(0)
 
   const refresh = useCallback(async () => {
+    const seq = seqRef.current + 1
+    seqRef.current = seq
     setState((current) => ({ ...current, status: 'loading', error: '' }))
     try {
       const value = await G.api('ssh.hosts', {})
+      if (seq !== seqRef.current) return
       setState({ status: 'ready', hosts: value.hosts ?? [], error: '', configPath: value.configPath ?? '', available: value.available !== false, binary: value.binary ?? '' })
     } catch (error) {
+      if (seq !== seqRef.current) return
       setState({ status: 'error', hosts: [], error: G.errorText(error), configPath: '', available: true, binary: '' })
     }
   }, [])

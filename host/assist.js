@@ -238,23 +238,133 @@ function matchingBrace(code, openIndex) {
  * 只收**文件级 import**：落在 class/trait/interface/enum 体里的 `use X;` 是 trait 组合，
  * 不是 import，绝不能作为「未使用」的候选。
  */
+function skipPhpSpaces(code, index) {
+  let cursor = index
+  while (cursor < code.length && /\s/.test(code[cursor])) cursor += 1
+  return cursor
+}
+
+/** 解析从 `use` 之后开始的单条 import 语句，返回全部别名项与分号后的偏移。 */
+function parseUseStatementAt(code, from) {
+  let cursor = skipPhpSpaces(code, from)
+  const isKeyword = (word) => code.startsWith(word, cursor) && !/[\w\\]/.test(code[cursor + word.length] ?? '')
+  let kind = 'class'
+  if (isKeyword('function')) {
+    kind = 'function'
+    cursor = skipPhpSpaces(code, cursor + 'function'.length)
+  } else if (isKeyword('const')) {
+    kind = 'const'
+    cursor = skipPhpSpaces(code, cursor + 'const'.length)
+  }
+  const readName = () => {
+    const start = cursor
+    if (code[cursor] === '\\') cursor += 1
+    const nameStart = cursor
+    while (cursor < code.length && /[A-Za-z0-9_\\]/.test(code[cursor])) cursor += 1
+    if (cursor === nameStart) return null
+    return code.slice(start, cursor)
+  }
+  const readAlias = () => {
+    if (!isKeyword('as')) return undefined
+    cursor = skipPhpSpaces(code, cursor + 2)
+    const alias = readName()
+    return alias === null ? null : alias.replace(/^\\/, '')
+  }
+  const items = []
+  while (cursor < code.length) {
+    cursor = skipPhpSpaces(code, cursor)
+    let itemKind = kind
+    if (isKeyword('function')) {
+      itemKind = 'function'
+      cursor = skipPhpSpaces(code, cursor + 'function'.length)
+    } else if (isKeyword('const')) {
+      itemKind = 'const'
+      cursor = skipPhpSpaces(code, cursor + 'const'.length)
+    }
+    const name = readName()
+    if (name === null) return null
+    cursor = skipPhpSpaces(code, cursor)
+    if (code[cursor] === '{' && name.endsWith('\\')) {
+      cursor += 1
+      for (;;) {
+        cursor = skipPhpSpaces(code, cursor)
+        if (code[cursor] === '}') {
+          cursor += 1
+          break
+        }
+        let groupKind = itemKind
+        if (isKeyword('function')) {
+          groupKind = 'function'
+          cursor = skipPhpSpaces(code, cursor + 'function'.length)
+        } else if (isKeyword('const')) {
+          groupKind = 'const'
+          cursor = skipPhpSpaces(code, cursor + 'const'.length)
+        }
+        const part = readName()
+        if (part === null) return null
+        cursor = skipPhpSpaces(code, cursor)
+        const alias = readAlias()
+        if (alias === null) return null
+        items.push({ name: `${name}${part}`, alias, kind: groupKind })
+        cursor = skipPhpSpaces(code, cursor)
+        if (code[cursor] === ',') {
+          cursor += 1
+          continue
+        }
+        if (code[cursor] === '}') {
+          cursor += 1
+          break
+        }
+        return null
+      }
+      cursor = skipPhpSpaces(code, cursor)
+      if (code[cursor] !== ';') return null
+      const end = cursor + 1
+      return { items, end }
+    }
+    const alias = readAlias()
+    if (alias === null) return null
+    items.push({ name, alias, kind: itemKind })
+    cursor = skipPhpSpaces(code, cursor)
+    if (code[cursor] === ',') {
+      cursor += 1
+      continue
+    }
+    if (code[cursor] === ';') return { items, end: cursor + 1 }
+    return null
+  }
+  return null
+}
+
 function parseUseStatements(text) {
   const code = maskNonCode(text)
   const starts = lineStartsOf(text)
   const bodies = classBodyRanges(text)
   const out = []
-  const re = /(?<![\w$\\])use[ \t]+(?:function[ \t]+|const[ \t]+)?([A-Za-z_][\w\\]*)(?:[ \t]+as[ \t]+([A-Za-z_]\w*))?[ \t]*;/g
+  const re = /(?<![\w$\\])use[ \t]+/g
   let match
   while ((match = re.exec(code)) !== null) {
-    if (bodies.some(([open, close]) => match.index > open && match.index < close)) continue
-    const segments = match[1].split('\\').filter((part) => part !== '')
-    if (segments.length === 0) continue
-    const lineIndex = lineOfOffset(starts, match.index)
+    const statementStart = match.index
+    if (bodies.some(([open, close]) => statementStart > open && statementStart < close)) continue
+    const statement = parseUseStatementAt(code, match.index + match[0].length)
+    if (statement === null) continue
+    re.lastIndex = statement.end
+    const lineIndex = lineOfOffset(starts, statementStart)
     const lineStart = starts[lineIndex]
     /* 独占一行的 use 连缩进一起删；`<?php use X;` 这种行只删语句本身 */
-    const startOffset = text.slice(lineStart, match.index).trim() === '' ? lineStart : match.index
-    const alias = match[2] !== undefined ? match[2] : segments[segments.length - 1]
-    out.push({ fqcn: match[1], alias, line: lineIndex + 1, startOffset, endOffset: match.index + match[0].length })
+    const startOffset = text.slice(lineStart, statementStart).trim() === '' ? lineStart : statementStart
+    for (const item of statement.items) {
+      const segments = item.name.replace(/^\\/, '').split('\\').filter((part) => part !== '')
+      if (segments.length === 0) continue
+      out.push({
+        fqcn: item.name.replace(/^\\/, ''),
+        alias: item.alias !== undefined ? item.alias : segments[segments.length - 1],
+        kind: item.kind,
+        line: lineIndex + 1,
+        startOffset,
+        endOffset: statement.end,
+      })
+    }
   }
   return out
 }
@@ -276,25 +386,77 @@ function wordAt(content, line, column) {
 
 /* ── 三类快速修复 ── */
 
-function unusedUseStatements(content) {
-  const flags = commentedLines(content)
-  const lines = content.split('\n')
-  const unused = []
-  for (const statement of parseUseStatements(content)) {
-    const aliasPattern = new RegExp(`(?<![\\w\\\\])${statement.alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`)
-    let used = false
-    for (let index = 0; index < lines.length; index += 1) {
-      /* 跳过 use 语句自己所在的行；注释里出现也算「用过」（注解即使用的 Swoft/Laravel 写法） */
-      if (index + 1 === statement.line) continue
-      if (flags[index] === true) {
-        if (aliasPattern.test(lines[index])) { used = true; break }
+/** 只抹掉 PHP 段内代码后的行尾 `//`/`#` 注释；保留字符串、块注释/注解与整行注释作为使用证据。 */
+function maskInlineComments(content) {
+  const chars = content.split('')
+  const blank = (from, to) => {
+    for (let index = from; index < to && index < chars.length; index += 1) {
+      if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' '
+    }
+  }
+  for (const [from, to] of phpRangesOf(content)) {
+    let index = from
+    while (index < to) {
+      const ch = content[index]
+      const next = content[index + 1]
+      if (ch === '"' || ch === "'") {
+        index = skipPhpString(content, index, to)
         continue
       }
-      /* 去掉行内注释再判断，避免 `// 用 User 处理` 这种把 alias 保住 */
-      const code = lines[index].replace(/\/\/.*$/, '').replace(/#.*$/, '')
-      if (aliasPattern.test(code)) { used = true; break }
+      if (ch === '<' && content.startsWith('<<<', index)) {
+        const stop = skipHeredoc(content, index, to)
+        if (stop !== -1) {
+          index = stop
+          continue
+        }
+      }
+      if (ch === '/' && next === '*') {
+        const end = content.indexOf('*/', index + 2)
+        index = end === -1 || end + 2 > to ? to : end + 2
+        continue
+      }
+      if ((ch === '/' && next === '/') || (ch === '#' && next !== '[')) {
+        const lineStart = content.lastIndexOf('\n', index - 1) + 1
+        const before = content.slice(lineStart, index)
+        const end = content.indexOf('\n', index + (ch === '/' ? 2 : 1))
+        const stop = end === -1 || end > to ? to : end
+        if (before.trim() !== '') blank(index, stop)
+        index = stop
+        continue
+      }
+      index += 1
     }
-    if (!used) unused.push(statement)
+  }
+  return chars.join('')
+}
+
+function unusedUseStatements(content) {
+  const statements = parseUseStatements(content)
+  if (statements.length === 0) return []
+  const evidence = maskInlineComments(content).split('')
+  for (const statement of statements) {
+    for (let index = statement.startOffset; index < statement.endOffset; index += 1) {
+      if (evidence[index] !== '\n' && evidence[index] !== '\r') evidence[index] = ' '
+    }
+  }
+  const usage = evidence.join('')
+  const groups = new Map()
+  for (const statement of statements) {
+    const alias = statement.alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const flags = statement.kind === 'const' ? '' : 'i'
+    const used = new RegExp(`(?<![\\w\\\\])${alias}(?![\\w])`, flags).test(usage)
+    const key = `${statement.startOffset}:${statement.endOffset}`
+    let group = groups.get(key)
+    if (group === undefined) {
+      group = { statement, count: 0, unused: 0 }
+      groups.set(key, group)
+    }
+    group.count += 1
+    if (!used) group.unused += 1
+  }
+  const unused = []
+  for (const group of groups.values()) {
+    if (group.unused > 0 && group.unused === group.count) unused.push(group.statement)
   }
   return unused
 }
@@ -331,8 +493,8 @@ async function addMissingUseActions(body, content) {
   const word = wordAt(content, Number(body?.line), Number(body?.column))
   if (word === '' || !/^[A-Z][A-Za-z0-9_]*$/.test(word)) return []
   const project = body.__project
-  const imported = new Set(parseUseStatements(content).map((item) => item.alias))
-  if (imported.has(word)) return []
+  const imported = parseUseStatements(content).some((item) => item.kind === 'class' && item.alias.toLowerCase() === word.toLowerCase())
+  if (imported) return []
   const index = await classIndex(project.root)
   const found = index.get(word)
   if (found === undefined) return []

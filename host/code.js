@@ -466,6 +466,16 @@ function insideProject(root, target) {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
 }
 
+/** 会话中的路径提示归一：只有 Windows 把反斜杠/`/C:/` 当分隔符，POSIX 反斜杠是合法文件名字符。 */
+export function normalizeReferencePath(value, isWindows = process.platform === 'win32') {
+  let hint = String(value ?? '')
+  if (isWindows) {
+    hint = hint.replace(/\\/g, '/')
+    if (/^\/[A-Za-z]:\//.test(hint)) hint = hint.slice(1)
+  }
+  return hint
+}
+
 /**
  * 会话里的文件引用（`tasks.js:165`、`engine/x/service.js`）解析成项目内相对路径。
  * 支持完整相对路径、以 / 结尾的部分路径、纯 basename；多个同名时优先当前文件同目录、层级更浅的。
@@ -474,6 +484,7 @@ export async function resolvePath(body, env) {
   const project = env.projects.ensure(typeof body.root === 'string' ? body.root : '')
   const root = project.root
   const realRoot = await realpath(root).catch(() => root)
+  const isWindows = process.platform === 'win32'
   let hint = String(body.path ?? '').trim()
   if (hint === '') return { path: null, matches: [] }
   /* 会话里的文件引用在 Windows 上可能是 file:///C:/... 或反斜杠绝对路径；
@@ -482,8 +493,8 @@ export async function resolvePath(body, env) {
     hint = hint.replace(/^file:\/\//i, '')
     try { hint = decodeURIComponent(hint) } catch { /* ignore */ }
   }
-  hint = hint.replace(/\\/g, '/').trim()
-  if (/^\/[A-Za-z]:\//.test(hint)) hint = hint.slice(1)
+  /* 反斜杠只在 Windows 当分隔符；POSIX 下它是合法文件名字符，与 fs.normalizePathInput 一致。 */
+  hint = normalizeReferencePath(hint, isWindows).trim()
   if (hint.startsWith('./')) hint = hint.slice(2)
   if (hint === '') return { path: null, matches: [] }
   if (isAbsolute(hint)) {
@@ -493,6 +504,16 @@ export async function resolvePath(body, env) {
   }
   hint = hint.replace(/^\/+/, '')
   if (hint === '' || hint.split('/').some((segment) => segment === '..')) return { path: null, matches: [] }
+  /* 显式路径先直接探测：不受 gitignore、排除目录、扩展名过滤与扫描上限影响。 */
+  const direct = resolve(root, hint)
+  if (insideProject(root, direct)) {
+    const actual = await realpath(direct).catch(() => undefined)
+    const info = actual === undefined ? undefined : await stat(actual).catch(() => undefined)
+    if (actual !== undefined && insideProject(realRoot, actual) && info !== undefined && info.isFile()) {
+      const rel = relative(root, direct).split(sep).join('/')
+      if (rel !== '') return { path: rel, matches: [rel] }
+    }
+  }
   const listedCandidates = await listCandidates(root, null)
   /* 只保留解析后仍在根内的真实文件；根外 symlink 不作为可跳转/引用路径返回 */
   const candidates = []
@@ -500,7 +521,7 @@ export async function resolvePath(body, env) {
     const actual = await realpath(join(root, candidate)).catch(() => undefined)
     if (actual !== undefined && insideProject(realRoot, actual)) candidates.push(candidate)
   }
-  const activePath = String(body.activePath ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+  const activePath = normalizeReferencePath(body.activePath, isWindows).replace(/^\/+/, '')
   const activeDir = activePath.includes('/') ? activePath.slice(0, activePath.lastIndexOf('/')) : ''
   let pool = candidates.filter((candidate) => candidate === hint)
   if (pool.length === 0) pool = candidates.filter((candidate) => candidate.endsWith(`/${hint}`) || candidate.split('/').pop() === hint)

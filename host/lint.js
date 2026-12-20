@@ -195,16 +195,66 @@ async function diagnoseWithTsc(body, env, content) {
 
 const FLAT_CONFIG_FILES = ['eslint.config.js', 'eslint.config.cjs', 'eslint.config.mjs']
 const LEGACY_CONFIG_FILES = ['.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.json', '.eslintrc.yml', '.eslintrc.yaml']
+const CONFIG_DEPENDENCY_EXTENSIONS = ['.js', '.mjs', '.cjs', '.json']
 const eslintCache = new Map()
+
+function configSpecifiers(text) {
+  const specifiers = []
+  for (const pattern of [
+    /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g,
+    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  ]) {
+    for (const match of text.matchAll(pattern)) specifiers.push(match[1])
+  }
+  return specifiers
+}
+
+function resolveConfigDependency(fromFile, specifier) {
+  /* 配置里的 import/require 用 / 或 Windows 的 \ 都按本机路径解析 */
+  const normalized = specifier.replace(/\\/g, '/')
+  if (!normalized.startsWith('.') && !isAbsolute(normalized)) return null
+  const base = resolve(dirname(fromFile), normalized)
+  const candidates = [base]
+  for (const ext of CONFIG_DEPENDENCY_EXTENSIONS) candidates.push(base + ext)
+  for (const ext of CONFIG_DEPENDENCY_EXTENSIONS) candidates.push(join(base, `index${ext}`))
+  for (const candidate of candidates) {
+    try {
+      if (statSync(candidate).isFile()) return candidate
+    } catch {
+      /* 继续尝试下一个候选；全部缺失时返回 base，由签名层记录 missing */
+    }
+  }
+  return base
+}
 
 function configSignature(root) {
   const parts = []
+  const seen = new Set()
+  const queue = []
   for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, 'package.json']) {
-    const file = join(root, name)
+    const file = resolve(root, name)
+    if (existsSync(file)) queue.push(file)
+  }
+  while (queue.length > 0) {
+    const file = queue.shift()
+    if (seen.has(file)) continue
+    seen.add(file)
+    let info
+    let content
     try {
-      parts.push(`${name}:${statSync(file).mtimeMs}`)
-    } catch {
-      /* ignore */
+      info = statSync(file)
+      if (!info.isFile()) throw Object.assign(new Error('not a file'), { code: 'EISDIR' })
+      content = readFileSync(file)
+    } catch (error) {
+      /* missing/不可读也要进签名：文件随后出现或恢复时签名必须变化，且不能吞掉真实配置错误 */
+      parts.push(`${file}:unreadable:${error?.code ?? 'error'}`)
+      continue
+    }
+    parts.push(`${file}:${info.mtimeMs}:${content.length}:${createHash('sha1').update(content).digest('hex')}`)
+    if (!/\.(?:js|mjs|cjs)$/i.test(file)) continue
+    for (const specifier of configSpecifiers(content.toString('utf8'))) {
+      const dependency = resolveConfigDependency(file, specifier)
+      if (dependency !== null) queue.push(dependency)
     }
   }
   return parts.join('|')

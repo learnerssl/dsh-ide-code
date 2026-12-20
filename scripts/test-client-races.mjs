@@ -798,8 +798,8 @@ function check(name, condition, detail) {
   ] };
   const statPaths = [];
   const ctx = vm.createContext({
-    project: { root: '/projA' }, tabs: state.tabs,
-    G: { api: async (method, params) => {
+    project: { root: '/projA' }, tabs: state.tabs, tabsRef: { current: state.tabs }, sessionGenerationRef: { current: 1 },
+    G: { projectRoot: '/projA', api: async (method, params) => {
       if (method !== 'fs.stat') throw new Error(method);
       statPaths.push(params.path);
       if (params.path === 'src/a.ts') return {};
@@ -903,6 +903,428 @@ function check(name, condition, detail) {
   check('splitter 拖拽安装监听与帧', listeners.mousemove.size === 1 && G.__ideSplitterDragging === true && cancelled.length === 0, JSON.stringify({ listeners: [...listeners.mousemove].length, dragging: G.__ideSplitterDragging }));
   h.unmount();
   check('splitter 卸载移除监听/取消帧/复位标记', listeners.mousemove.size === 0 && listeners.mouseup.size === 0 && listeners.blur.size === 0 && G.__ideSplitterDragging === false && cancelled.length === 1, JSON.stringify({ sizes: [listeners.mousemove.size, listeners.mouseup.size, listeners.blur.size], cancelled, dragging: G.__ideSplitterDragging }));
+}
+
+// 17. pruneMissingTabs: 旧根/旧代次的迟到 fs.stat 不能清理新根标签或新标签缓冲；同路径新标签也不受旧标签 identity 影响
+{
+  const code = extractCallback(appSrc, 'const pruneMissingTabs = useCallback(');
+  const make = () => {
+    const state = { tabs: [{ path: 'src/a.ts', identity: 1 }], activePath: 'src/a.ts', dropped: [], setTabsCalls: 0 };
+    const pending = [];
+    const G = {
+      projectRoot: '/projA',
+      api: (method, params) => new Promise((resolve, reject) => pending.push({ method, params, resolve, reject })),
+    };
+    const ctx = vm.createContext({
+      project: { root: '/projA' }, tabs: state.tabs, tabsRef: { current: state.tabs }, sessionGenerationRef: { current: 1 },
+      G, dropEditorBuffer: (path) => state.dropped.push(path), showBanner: () => {},
+      setTabs: (value) => { state.setTabsCalls += 1; state.tabs = typeof value === 'function' ? value(state.tabs) : value; ctx.tabsRef.current = state.tabs; },
+      setActivePath: (value) => { state.activePath = typeof value === 'function' ? value(state.activePath) : value; },
+    });
+    return { ctx, state, pending, fn: vm.runInNewContext(`(${code})`, ctx) };
+  };
+  const missing = () => Object.assign(new Error('missing'), { code: 'not-found' });
+
+  const staleRoot = make();
+  const p1 = staleRoot.fn();
+  staleRoot.ctx.G.projectRoot = '/projB';
+  staleRoot.ctx.sessionGenerationRef.current = 2;
+  staleRoot.state.tabs = [{ path: 'src/a.ts', identity: 2 }];
+  staleRoot.ctx.tabs = staleRoot.state.tabs;
+  staleRoot.ctx.tabsRef.current = staleRoot.state.tabs;
+  staleRoot.pending[0].reject(missing());
+  await p1;
+  check('prune 切根后旧响应不删新根标签/缓冲/activePath', staleRoot.state.setTabsCalls === 0 && staleRoot.state.tabs.length === 1 && staleRoot.state.tabs[0].identity === 2 && staleRoot.state.dropped.length === 0 && staleRoot.state.activePath === 'src/a.ts', JSON.stringify(staleRoot.state));
+
+  const sameRoot = make();
+  const p2 = sameRoot.fn();
+  sameRoot.state.tabs = [{ path: 'src/a.ts', identity: 2 }];
+  /* 模拟 React 尚未提交新标签：闭包 tabs 与 tabsRef 都仍是旧 identity 1，只有 setTabs 的 updater 能看到新标签 */
+  sameRoot.pending[0].reject(missing());
+  await p2;
+  check('prune 同根只清理发起时 identity 的标签，保留同路径新标签', sameRoot.state.tabs.length === 1 && sameRoot.state.tabs[0].identity === 2 && sameRoot.state.dropped.length === 0 && sameRoot.state.activePath === 'src/a.ts', JSON.stringify(sameRoot.state));
+}
+
+// 18. refreshGit: 切根后新根可立即发起请求；旧请求的 reject/finally 不清新根状态或 in-flight owner
+{
+  const code = extractCallback(appSrc, 'const refreshGit = useCallback(');
+  const state = { status: null, refreshTokens: 0, gitTokens: 0, statusWrites: 0 };
+  const pending = [];
+  const G = {
+    projectRoot: '/projA',
+    api: (method, params) => new Promise((resolve, reject) => pending.push({ method, params, resolve, reject })),
+  };
+  const ctx = vm.createContext({
+    project: { root: '/projA', isGit: true }, G, sessionGenerationRef: { current: 1 },
+    gitInFlightRef: { current: null }, gitSignatureRef: { current: '' },
+    uiRef: { current: { sidebarOpen: false, view: 'explorer' } }, gitSelfTokenRef: { current: false },
+    setGitStatus: (value) => { state.status = value; state.statusWrites += 1; },
+    setRefreshToken: () => { state.refreshTokens += 1; }, setGitRefreshToken: () => { state.gitTokens += 1; },
+  });
+  const refreshGit = vm.runInNewContext(`(${code})`, ctx);
+  const statusA = refreshGit();
+  ctx.G.projectRoot = '/projB';
+  ctx.sessionGenerationRef.current = 2;
+  ctx.project = { root: '/projB', isGit: true };
+  const statusB = refreshGit();
+  check('refreshGit 切根后立即为新根发起 git.status', pending.length === 2 && pending[0].params.root === '/projA' && pending[1].params.root === '/projB', JSON.stringify(pending.map((p) => p.params.root)));
+  pending[1].resolve({ branch: 'B', changes: [] });
+  await statusB;
+  pending[0].reject(new Error('old root failed'));
+  await statusA;
+  check('refreshGit 旧根失败不清新根状态', state.status?.branch === 'B', JSON.stringify(state.status));
+
+  ctx.G.projectRoot = '/projC';
+  ctx.sessionGenerationRef.current = 3;
+  ctx.project = { root: '/projC', isGit: true };
+  const statusB2 = refreshGit();
+  ctx.G.projectRoot = '/projD';
+  ctx.sessionGenerationRef.current = 4;
+  ctx.project = { root: '/projD', isGit: true };
+  const statusC = refreshGit();
+  pending[2].reject(new Error('B failed late'));
+  await statusB2;
+  check('refreshGit 旧根 finally 不清新根 in-flight owner', ctx.gitInFlightRef.current?.root === '/projD', JSON.stringify(ctx.gitInFlightRef.current));
+  pending[3].resolve({ branch: 'D', changes: [] });
+  await statusC;
+  check('refreshGit 新根请求完成后写入新根状态', state.status?.branch === 'D', JSON.stringify(state.status));
+}
+
+// 19. deleteEntry: 旧根 fs.trash 返回不得清理新根同名标签、缓冲、activePath 或刷新当前根
+{
+  const code = extractCallback(appSrc, 'const deleteEntry = useCallback(');
+  const state = { tabs: [{ path: 'src/a.ts', identity: 1 }], activePath: 'src/a.ts', dropped: [], refreshGitCalls: 0, refreshTokens: 0, banners: [], changed: 0 };
+  const pending = [];
+  const G = {
+    projectRoot: '/projA',
+    api: (method, params) => new Promise((resolve, reject) => pending.push({ method, params, resolve, reject })),
+    bufferPathsToDrop: (tabs, removedPath) => tabs.filter((tab) => tab.path === removedPath || tab.path.startsWith(`${removedPath}/`)).map((tab) => tab.path),
+  };
+  const ctx = vm.createContext({
+    project: { root: '/projA' }, G, sessionGenerationRef: { current: 1 }, tabsRef: { current: state.tabs },
+    dropEditorBuffer: (path) => state.dropped.push(path),
+    setTabs: (value) => { state.tabs = typeof value === 'function' ? value(state.tabs) : value; ctx.tabsRef.current = state.tabs; },
+    setActivePath: (value) => { state.activePath = typeof value === 'function' ? value(state.activePath) : value; },
+    setBanner: (value) => state.banners.push(value), setRefreshToken: () => { state.refreshTokens += 1; }, setGitRefreshToken: () => { state.refreshTokens += 1; },
+    refreshGit: () => { state.refreshGitCalls += 1; }, props: { onChanged: () => { state.changed += 1; } },
+  });
+  const deleteEntry = vm.runInNewContext(`(${code})`, ctx);
+  const task = deleteEntry('src/a.ts');
+  ctx.G.projectRoot = '/projB';
+  ctx.sessionGenerationRef.current = 2;
+  state.tabs = [{ path: 'src/a.ts', identity: 2 }];
+  ctx.tabsRef.current = state.tabs;
+  pending[0].resolve({ path: 'src/a.ts' });
+  await task;
+  check('deleteEntry 旧根返回不清新根标签/缓冲/activePath/刷新', state.tabs.length === 1 && state.tabs[0].identity === 2 && state.dropped.length === 0 && state.activePath === 'src/a.ts' && state.refreshGitCalls === 0 && state.refreshTokens === 0 && state.changed === 0 && state.banners.length === 0, JSON.stringify(state));
+}
+
+// 20. submitModal: 旧根的文件操作返回后不得移动/清理/打开新根标签或刷新当前根
+{
+  const code = extractCallback(appSrc, 'const submitModal = useCallback(');
+  const make = (modal) => {
+    const state = { tabs: [{ path: 'src/a.ts', identity: 1 }], dropped: [], moved: 0, treeChanged: 0, opened: [], modalPending: [] };
+    const pending = [];
+    const G = {
+      projectRoot: '/projA',
+      api: (method, params) => new Promise((resolve, reject) => pending.push({ method, params, resolve, reject })),
+      joinPath: (a, b) => [a, b].filter(Boolean).join('/'),
+      dirname: (p) => String(p).split('/').slice(0, -1).join('/'),
+      bufferPathsToDrop: (tabs, removedPath) => tabs.filter((tab) => tab.path === removedPath || tab.path.startsWith(`${removedPath}/`)).map((tab) => tab.path),
+    };
+    const ctx = vm.createContext({
+      modal, project: { root: '/projA' }, activePath: 'src/a.ts', G, sessionGenerationRef: { current: 1 }, tabsRef: { current: state.tabs },
+      t: (key) => key, dirname: (p) => String(p).split('/').slice(0, -1).join('/'),
+      setModalPending: (value) => state.modalPending.push(value), setModalError: () => {}, setModal: () => {},
+      afterTreeChange: () => { state.treeChanged += 1; }, moveOpenPaths: () => { state.moved += 1; },
+      dropEditorBuffer: (path) => state.dropped.push(path),
+      setTabs: (value) => { state.tabs = typeof value === 'function' ? value(state.tabs) : value; ctx.tabsRef.current = state.tabs; },
+      setActivePath: () => {}, openFile: (path) => { state.opened.push(path); },
+      openProjectPath: async () => {}, applyProject: async () => true, closeTab: () => {},
+    });
+    return { ctx, state, pending, fn: vm.runInNewContext(`(${code})`, ctx) };
+  };
+  const rename = make({ type: 'rename', path: 'src/a.ts' });
+  const renameTask = rename.fn('b.ts');
+  rename.ctx.G.projectRoot = '/projB';
+  rename.ctx.sessionGenerationRef.current = 2;
+  rename.state.tabs = [{ path: 'src/a.ts', identity: 2 }];
+  rename.ctx.tabsRef.current = rename.state.tabs;
+  rename.pending[0].resolve({});
+  await renameTask;
+  check('submitModal rename 旧根返回不移动新根标签/缓冲或刷新', rename.state.tabs[0].path === 'src/a.ts' && rename.state.moved === 0 && rename.state.treeChanged === 0 && rename.state.dropped.length === 0, JSON.stringify(rename.state));
+
+  const create = make({ type: 'newFile', dir: 'src' });
+  const createTask = create.fn('new.ts');
+  create.ctx.G.projectRoot = '/projB';
+  create.ctx.sessionGenerationRef.current = 2;
+  create.pending[0].resolve({});
+  await createTask;
+  check('submitModal newFile 旧根返回不在新根 openFile/刷新', create.state.opened.length === 0 && create.state.treeChanged === 0, JSON.stringify(create.state));
+
+  const del = make({ type: 'delete', path: 'src/a.ts' });
+  const delTask = del.fn('');
+  del.ctx.G.projectRoot = '/projB';
+  del.ctx.sessionGenerationRef.current = 2;
+  del.state.tabs = [{ path: 'src/a.ts', identity: 2 }];
+  del.ctx.tabsRef.current = del.state.tabs;
+  del.pending[0].resolve({});
+  await delTask;
+  check('submitModal delete 旧根返回不清新根标签/缓冲或刷新', del.state.tabs.length === 1 && del.state.tabs[0].identity === 2 && del.state.dropped.length === 0 && del.state.treeChanged === 0, JSON.stringify(del.state));
+}
+
+// 21. AiTurnsPanel: 旧根 restore 返回不刷新旧根、不写新面板、不调 onRestored、不清新根的 pending
+{
+  const env = mountComponent(sliceComponent(panelsSrc, 'AiTurnsPanel', 'GitRepoDetail'), 'AiTurnsPanel');
+  const pending = [];
+  env.G.api = (method, params) => new Promise((resolve, reject) => pending.push({ method, params, resolve, reject }));
+  env.ctx.window.confirm = () => true;
+  let restored = 0;
+  const turnState = (turnId, path) => ({ active: [], history: [{ turnId, startedAt: '2026-01-01T00:00:00Z', status: 'done', files: [{ path, status: 'M', restored: false }] }] });
+  let props = { root: '/projA', onRestored: () => { restored += 1; } };
+  env.mount(props);
+  check('AiTurnsPanel 首次请求旧根 turnState', pending.length === 1 && pending[0].params.root === '/projA');
+  pending[0].resolve(turnState('tA', 'src/a.ts'));
+  await tick(); env.h.flush();
+  let tree = env.h.update(props);
+  find(tree, (n) => n.type === 'Button' && textOf(n) === 'ai.restoreAll').props.onClick();
+  const restoreCall = pending.find((p) => p.method === 'ai.turnRestore');
+  check('AiTurnsPanel 修复触发旧根 turnRestore', restoreCall?.params.root === '/projA' && restoreCall?.params.turnId === 'tA');
+  props = { ...props, root: '/projB' };
+  env.h.update(props);
+  const stateB = pending.filter((p) => p.method === 'ai.turnState' && p.params.root === '/projB').at(-1);
+  check('AiTurnsPanel 切根后为新根请求 turnState', stateB !== undefined);
+  stateB.resolve(turnState('tB', 'src/b.ts'));
+  await tick(); env.h.flush();
+  find(env.h.update(props), (n) => n.type === 'Button' && textOf(n) === 'ai.restoreAll').props.onClick();
+  const stateBCount = pending.filter((p) => p.method === 'ai.turnState' && p.params.root === '/projB').length;
+  restoreCall.resolve({});
+  await tick(); await tick(); env.h.flush();
+  tree = env.h.update(props);
+  check('AiTurnsPanel 旧根 restore 返回不写旧根状态/不调 onRestored', restored === 0 && pending.filter((p) => p.method === 'ai.turnState' && p.params.root === '/projA').length === 1 && pending.filter((p) => p.method === 'ai.turnState' && p.params.root === '/projB').length === stateBCount, JSON.stringify({ restored, calls: pending.map((p) => `${p.method}:${p.params.root}`) }));
+  const restoreBButton = find(tree, (n) => n.type === 'Button' && textOf(n) === 'ai.restoreAll');
+  check('AiTurnsPanel 旧根 restore finally 不清新根 pending', restoreBButton?.props.disabled === true, JSON.stringify(restoreBButton?.props));
+  check('AiTurnsPanel 新面板仍显示 B 的回合', textOf(tree).includes('src/b.ts') && !textOf(tree).includes('src/a.ts'), textOf(tree));
+  const restoreB = pending.filter((p) => p.method === 'ai.turnRestore' && p.params.root === '/projB').at(-1);
+  if (restoreB) restoreB.resolve({});
+  await tick(); await tick(); env.h.flush();
+}
+
+// 22. SshPanel: 旧 ssh.hosts 响应（成功或失败）不得覆盖最新请求结果
+{
+  const env = mountComponent(sliceComponent(panelsSrc, 'SshPanel', 'ProblemsPanel'), 'SshPanel');
+  const pending = [];
+  env.G.api = (method) => new Promise((resolve, reject) => pending.push({ method, resolve, reject }));
+  const props = { refreshToken: 0, onConnect() {} };
+  env.mount(props);
+  check('SshPanel 首次请求 ssh.hosts', pending.length === 1 && pending[0].method === 'ssh.hosts');
+  let tree = env.h.update(props);
+  find(tree, (n) => n.type === 'IconButton' && n.props.title === 'ssh.refresh').props.onClick();
+  check('SshPanel 手动刷新发起第二个 ssh.hosts', pending.length === 2);
+  pending[1].resolve({ hosts: [{ alias: 'hostB', host: 'b.example' }], available: true });
+  await tick(); env.h.flush();
+  tree = env.h.update(props);
+  check('SshPanel 新响应先返回显示新主机', textOf(tree).includes('hostB'), textOf(tree));
+  pending[0].reject(new Error('old ssh failure'));
+  await tick(); env.h.flush();
+  tree = env.h.update(props);
+  check('SshPanel 旧响应失败不覆盖新主机/不显示旧错误', textOf(tree).includes('hostB') && !textOf(tree).includes('old ssh failure'), textOf(tree));
+}
+
+// 23. Explorer moveEntries: 切根后旧 fs.rename 返回不调用 onMoved/onChanged，不改新根状态
+{
+  const env = mountComponent(sliceComponent(panelsSrc, 'Explorer', 'SearchPanel'), 'Explorer');
+  env.G.useProblems = () => ({});
+  env.G.explorerBuildRows = () => [{ key: 'src/a.ts', type: 'entry', entry: { path: 'src/a.ts', name: 'a.ts', kind: 'file' }, depth: 0, isDir: false, isExpanded: false }];
+  env.G.explorerVirtualRange = (total) => (total > 0 ? { start: 0, end: 1 } : { start: 0, end: 0 });
+  env.G.createKeyedRefreshQueue = (fetchDir) => (...args) => fetchDir(...args);
+  env.G.useExplorerMenuFocus = () => {};
+  class ElementMock {
+    constructor(attrs) { this.attrs = attrs; }
+    closest(sel) { return sel === '[data-edrv-path]' && this.attrs ? this : null; }
+    getAttribute(name) { return this.attrs?.[name] ?? null; }
+  }
+  env.ctx.Element = ElementMock;
+  env.ctx.document = { addEventListener() {}, removeEventListener() {} };
+  env.ctx.IDE_EXPLORER_MOVE_TYPE = 'application/x-ide-explorer-move';
+  const pending = [];
+  env.G.api = (method, params) => new Promise((resolve, reject) => {
+    if (method === 'fs.rename') pending.push({ method, params, resolve, reject });
+    else resolve({ entries: [] });
+  });
+  let moved = 0;
+  let changed = 0;
+  let props = { root: '/projA', activePath: null, refreshToken: 0, gitStatuses: {}, onMoved: () => { moved += 1; }, onChanged: () => { changed += 1; } };
+  env.mount(props);
+  await tick(); env.h.flush();
+  let tree = env.h.update(props);
+  const rowNode = find(tree, (n) => n.type === 'button' && n.props.className === 'ide-tree-row');
+  check('Explorer 渲染拖动源行', rowNode !== undefined);
+  rowNode.props.onDragStart({ dataTransfer: { effectAllowed: '', setData() {} } });
+  tree = env.h.update(props);
+  tree.props.onDrop({
+    dataTransfer: { types: ['application/x-ide-explorer-move'] },
+    target: new ElementMock({ 'data-edrv-path': 'dest', 'data-kind': 'dir' }),
+    preventDefault() {}, stopPropagation() {},
+  });
+  check('Explorer 拖放发起 fs.rename', pending.length === 1 && pending[0].params.root === '/projA' && pending[0].params.nextPath === 'dest/a.ts', JSON.stringify(pending[0]?.params));
+  props = { ...props, root: '/projB' };
+  env.h.update(props);
+  pending[0].resolve({});
+  await tick(); await tick(); env.h.flush();
+  env.h.update(props);
+  check('Explorer 切根后旧 rename 返回不调用 onMoved/onChanged', moved === 0 && changed === 0, JSON.stringify({ moved, changed }));
+}
+
+// 24. useModalFocus: 打开后聚焦 dialog 内首项、Tab/Shift+Tab 循环、关闭后归还触发控件
+{
+  const code = extractBracedFunction(appSrc, appSrc.indexOf('G.useModalFocus = function useModalFocus('));
+  let focusedName = '';
+  let doc = null;
+  const makeNode = (name) => ({ name, hidden: false, focus() { focusedName = name; doc.activeElement = this; } });
+  const trigger = makeNode('trigger');
+  const first = makeNode('first');
+  const last = makeNode('last');
+  const nodes = [first, last];
+  doc = { activeElement: trigger, contains(node) { return node === trigger || nodes.includes(node); } };
+  const keyListeners = [];
+  const dialog = {
+    ownerDocument: doc,
+    contains(node) { return nodes.includes(node); },
+    querySelectorAll() { return nodes; },
+    addEventListener(type, fn) { if (type === 'keydown') keyListeners.push(fn); },
+    removeEventListener(type, fn) { const at = keyListeners.indexOf(fn); if (at >= 0) keyListeners.splice(at, 1); },
+  };
+  const host = { querySelector(selector) { return selector === '.ide-modal' ? dialog : null; } };
+  const G = {};
+  G.modalFocusableElements = (container) => container === dialog ? nodes.filter((node) => node.hidden !== true) : [];
+  G.trapModalTab = (container, event) => {
+    if (event === null || event === undefined || event.key !== 'Tab') return false;
+    const items = G.modalFocusableElements(container);
+    if (items.length === 0) { event.preventDefault(); return true; }
+    const index = items.indexOf(doc.activeElement);
+    const backwards = event.shiftKey === true;
+    const next = backwards ? (index <= 0 ? items.length - 1 : index - 1) : (index === -1 || index === items.length - 1 ? 0 : index + 1);
+    event.preventDefault();
+    items[next].focus();
+    return true;
+  };
+  const timers = [];
+  const windowStub = {
+    setTimeout(fn) { timers.push({ fn, cancelled: false }); return timers.length; },
+    clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cancelled = true; },
+  };
+  const h = createMiniReact();
+  const ctx = vm.createContext({ G, React: h.React, ...h.React, window: windowStub, document: doc, console });
+  vm.runInContext(code, ctx);
+  const containerRef = { current: host };
+  h.mount((props) => { G.useModalFocus(props.active, containerRef, { selector: '.ide-modal' }); return null; }, { active: false });
+  h.update({ active: true });
+  check('弹窗焦点打开后挂载 Tab 监听并延迟聚焦', keyListeners.length === 1 && timers.length === 1 && focusedName === '', JSON.stringify({ listeners: keyListeners.length, timers: timers.length, focusedName }));
+  timers[0].fn();
+  check('弹窗焦点打开后位于 dialog 内首项', focusedName === 'first' && dialog.contains(doc.activeElement), focusedName);
+  let prevented = 0;
+  keyListeners[0]({ key: 'Tab', preventDefault() { prevented += 1; } });
+  check('弹窗焦点 Tab 从首项移到下一项', focusedName === 'last' && prevented === 1, focusedName);
+  keyListeners[0]({ key: 'Tab', preventDefault() { prevented += 1; } });
+  check('弹窗焦点末项 Tab 循环回首项', focusedName === 'first' && prevented === 2, focusedName);
+  keyListeners[0]({ key: 'Tab', shiftKey: true, preventDefault() { prevented += 1; } });
+  check('弹窗焦点首项 Shift+Tab 循环回末项', focusedName === 'last' && prevented === 3, focusedName);
+  h.update({ active: false });
+  check('弹窗焦点关闭后归还触发控件并移除监听', focusedName === 'trigger' && timers[0].cancelled && keyListeners.length === 0, JSON.stringify({ focusedName, timers, listeners: keyListeners.length }));
+}
+
+// 25. Explorer 右键菜单：打开聚焦首项、方向键/Home/End 跳过 disabled、Esc 关闭并归还焦点
+{
+  const code = [
+    extractBracedFunction(panelsSrc, panelsSrc.indexOf('G.explorerMenuItems = function explorerMenuItems(')),
+    extractBracedFunction(panelsSrc, panelsSrc.indexOf('G.explorerMenuMove = function explorerMenuMove(')),
+    extractBracedFunction(panelsSrc, panelsSrc.indexOf('G.useExplorerMenuFocus = function useExplorerMenuFocus(')),
+  ].join('\n');
+  let focusedName = '';
+  let doc = null;
+  const makeItem = (name, disabled) => ({ name, disabled: disabled === true, hidden: false, focus() { focusedName = name; doc.activeElement = this; } });
+  const trigger = makeItem('trigger', false);
+  const item1 = makeItem('item1', false);
+  const item2 = makeItem('item2', false);
+  const disabled = makeItem('disabled', true);
+  const item3 = makeItem('item3', false);
+  const items = [item1, item2, disabled, item3];
+  const menuListeners = [];
+  const menuNode = {
+    ownerDocument: null,
+    querySelectorAll(selector) {
+      return selector.includes(':not([disabled])') ? items.filter((item) => !item.disabled) : items;
+    },
+    addEventListener(type, fn) { if (type === 'keydown') menuListeners.push(fn); },
+    removeEventListener(type, fn) { const at = menuListeners.indexOf(fn); if (at >= 0) menuListeners.splice(at, 1); },
+  };
+  doc = { activeElement: trigger, contains(node) { return node === trigger || items.includes(node); } };
+  menuNode.ownerDocument = doc;
+  const timers = [];
+  const windowStub = {
+    setTimeout(fn) { timers.push({ fn, cancelled: false }); return timers.length; },
+    clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cancelled = true; },
+  };
+  const h = createMiniReact();
+  const G = {};
+  const ctx = vm.createContext({ G, React: h.React, ...h.React, window: windowStub, document: doc, console });
+  vm.runInContext(code, ctx);
+  const menuRef = { current: null };
+  const triggerRef = { current: trigger };
+  let setMenuExternal = null;
+  let closeCalls = 0;
+  const Comp = () => {
+    const [menu, setMenu] = h.React.useState(null);
+    setMenuExternal = setMenu;
+    G.useExplorerMenuFocus(menu, menuRef, triggerRef, () => { closeCalls += 1; setMenu(null); });
+    return null;
+  };
+  h.mount(Comp);
+  menuRef.current = menuNode;
+  setMenuExternal({});
+  h.flush();
+  check('Explorer 右键菜单打开后挂载键盘监听并延迟聚焦', menuListeners.length === 1 && timers.length === 1 && focusedName === '', JSON.stringify({ listeners: menuListeners.length, timers: timers.length, focusedName }));
+  timers[0].fn();
+  check('Explorer 右键菜单初始聚焦首个可用菜单项', focusedName === 'item1', focusedName);
+  let prevented = 0;
+  let stopped = 0;
+  const press = (key) => {
+    const event = { key, preventDefault() { prevented += 1; }, stopPropagation() { stopped += 1; } };
+    for (const fn of [...menuListeners]) fn(event);
+  };
+  press('ArrowDown');
+  check('Explorer 右键菜单 ArrowDown 移到下一可用项', focusedName === 'item2', focusedName);
+  press('ArrowDown');
+  check('Explorer 右键菜单方向键跳过 disabled 项', focusedName === 'item3', focusedName);
+  press('ArrowDown');
+  check('Explorer 右键菜单 ArrowDown 循环回首项', focusedName === 'item1', focusedName);
+  press('ArrowUp');
+  check('Explorer 右键菜单 ArrowUp 循环到末项', focusedName === 'item3', focusedName);
+  press('Home');
+  check('Explorer 右键菜单 Home 移到首项', focusedName === 'item1', focusedName);
+  press('End');
+  check('Explorer 右键菜单 End 移到末项', focusedName === 'item3', focusedName);
+  const before = { prevented, stopped };
+  press('Escape');
+  h.flush();
+  check('Explorer 右键菜单 Esc 关闭并归还触发控件焦点', closeCalls === 1 && focusedName === 'trigger' && prevented === before.prevented + 1 && stopped === before.stopped + 1 && menuListeners.length === 0 && timers[0].cancelled, JSON.stringify({ closeCalls, focusedName, prevented, stopped, listeners: menuListeners.length, timers }));
+}
+
+// 26. 焦点 helper 接线回归：四个弹窗接入通用 hook，Explorer 两处菜单均有 menu/menuitem 语义
+{
+  const modalWired = appSrc.includes("G.useModalFocus(modal !== null, modalHostRef, { selector: '.ide-modal' })")
+    && appSrc.includes('G.useModalFocus(workspaceDialog !== null, workspaceDialogRef)')
+    && appSrc.includes('G.useModalFocus(sessionsOpen === true, sessionsDialogRef)')
+    && appSrc.includes('G.useModalFocus(aiTurnsOpen === true, aiTurnsDialogRef)')
+    && appSrc.includes("ref: workspaceDialogRef")
+    && appSrc.includes("ref: aiTurnsDialogRef")
+    && appSrc.includes("ref: sessionsDialogRef");
+  check('会话/AI回合/通用modal/workspace 四个弹窗接入焦点管理', modalWired);
+  const menuWired = panelsSrc.includes('G.useExplorerMenuFocus(menu, menuRef, menuTriggerRef, () => setMenu(null))')
+    && (panelsSrc.match(/role: 'menu'/g) ?? []).length >= 2
+    && panelsSrc.includes("role: 'menuitem'");
+  check('Explorer 右键菜单接入焦点/方向键并带 menu/menuitem 语义', menuWired);
 }
 
 const failed = results.filter((r) => !r.pass);

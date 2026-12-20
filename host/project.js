@@ -5,6 +5,7 @@ import { mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
 import { debugLog } from './dev.js'
+import { assertNoWindowsReservedSegment } from './fs.js'
 
 /** 工作区注册表路径与打开路径可能大小写/分隔符不同；仅 Windows 按不区分大小写的同一路径比较。 */
 function sameWorkspacePath(left, right) {
@@ -46,6 +47,7 @@ export function register(router, env) {
     if (/[\x00-\x1f<>:"|?*]/.test(body.name) || /[. ]$/.test(body.name)) throw badRequest('项目名包含非法字符')
     const name = body.name.trim()
     if (name.includes('/') || name.includes('\\') || name === '.' || name === '..') throw badRequest('项目名包含非法字符')
+    assertNoWindowsReservedSegment(name)
     if (typeof body.parent !== 'string' || !isAbsolute(body.parent)) throw badRequest('parent must be an absolute path')
     const { canonical: parentCanonical } = await describeDirectory(body.parent)
     const target = resolve(parentCanonical, name)

@@ -199,8 +199,17 @@ export function normalizeMessages(raw) {
     if (role === '') continue
     let text = textOf(item.content).trim()
     if (text === '') continue
-    if (text.length > MESSAGE_CHAR_LIMIT) text = `${text.slice(0, MESSAGE_CHAR_LIMIT)}\n…（消息过长，已截断）`
     messages.push({ role, text })
+  }
+  /* splitMessages 把末条 user 当作本次问题：它用 QUESTION_LIMIT，其余历史消息仍用 MESSAGE_CHAR_LIMIT。 */
+  const lastIndex = messages.length - 1
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]
+    const isQuestion = index === lastIndex && message.role === 'user'
+    const limit = isQuestion ? QUESTION_LIMIT : MESSAGE_CHAR_LIMIT
+    if (message.text.length > limit) {
+      message.text = `${message.text.slice(0, limit)}\n…（${isQuestion ? '问题' : '消息'}过长，已截断）`
+    }
   }
   return messages
 }
@@ -293,9 +302,8 @@ function splitMessages(messages) {
   if (messages.length === 0) return { history: [], question: '' }
   const last = messages[messages.length - 1]
   if (last.role !== 'user') return { history: messages, question: '' }
-  let question = last.text
-  if (question.length > QUESTION_LIMIT) question = `${question.slice(0, QUESTION_LIMIT)}\n…（问题过长，已截断）`
-  return { history: messages.slice(0, -1), question }
+  /* 截断已在 normalizeMessages 按 QUESTION_LIMIT / MESSAGE_CHAR_LIMIT 完成。 */
+  return { history: messages.slice(0, -1), question: last.text }
 }
 
 /**

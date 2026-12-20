@@ -82,6 +82,26 @@ function literal(path) {
   return `:(literal)${path}`
 }
 
+/** API 路径 → git 仓库根相对路径：工作区是仓库子目录时补上工作区前缀；嵌套仓库前缀为空。 */
+function toGitPath(ctx, apiPath) {
+  if (!isGitPath(apiPath)) return undefined
+  return ctx.prefix === '' ? apiPath : `${ctx.prefix}/${apiPath}`
+}
+
+/** git 仓库根相对路径 → API 路径：工作区外的路径返回 undefined，调用方必须丢弃。 */
+function toApiPath(ctx, gitPath) {
+  if (ctx.prefix === '') return gitPath
+  const head = `${ctx.prefix}/`
+  if (!gitPath.startsWith(head)) return undefined
+  const apiPath = gitPath.slice(head.length)
+  return isGitPath(apiPath) ? apiPath : undefined
+}
+
+/** 无 path 的整仓操作限定在工作区内；前缀为空时保持原来的 `.`。 */
+function scopePathspec(ctx) {
+  return ctx.prefix === '' ? '.' : literal(ctx.prefix)
+}
+
 async function git(root, args, timeout = 30_000) {
   try {
     const { stdout } = await run('git', ['-C', root, ...args], {
@@ -369,35 +389,67 @@ async function findGitRepos(root) {
 async function repoContext(env, body) {
   const project = await projectOf(env, body)
   const base = project.root
-  let root = base
   const requested = typeof body?.repo === 'string' ? body.repo.trim() : ''
+  let candidate = base
   if (requested !== '') {
-    const candidate = resolve(isAbsolute(requested) ? requested : join(base, requested))
+    candidate = resolve(isAbsolute(requested) ? requested : join(base, requested))
     if (!within(base, candidate)) throw badRequest('repo 不在当前工作区内')
-    const toplevel = (await git(candidate, ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
-    root = toplevel !== '' ? resolve(toplevel) : candidate
-    if (!within(base, root)) throw badRequest('repo 不在当前工作区内')
   }
-  const inside = (await git(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')).trim() === 'true'
-  if (inside && root === base) project.isGit = true
-  return { project, root, isGit: inside }
+  const toplevel = (await git(candidate, ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
+  const root = toplevel !== '' ? resolve(toplevel) : candidate
+  const inside = toplevel !== '' && (await git(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')).trim() === 'true'
+  let apiBase = candidate
+  let prefix = ''
+  if (inside) {
+    if (within(base, root)) {
+      /* 仓库根在工作区内（工作区根仓库或嵌套仓库）：对外仍是仓库根相对路径。 */
+      apiBase = root
+    } else if (within(root, base)) {
+      /* 工作区只是仓库子目录：对外统一为工作区根相对路径，git 命令内部用仓库根相对路径。 */
+      apiBase = base
+      prefix = relative(root, base).split(sep).join('/')
+      if (!isGitPath(prefix)) throw badRequest('repo 不在当前工作区内')
+    } else {
+      throw badRequest('repo 不在当前工作区内')
+    }
+  }
+  if (inside && apiBase === base) project.isGit = true
+  return { project, root, apiBase, prefix, isGit: inside }
 }
 
 export function register(router, env) {
   /* 列出工作区内所有 Git 仓库（含子目录里的仓库），供左侧面板逐个操作。 */
   router.method('git.repos', async (body) => {
-    const { root } = await repoContext(env, body)
-    const repos = await findGitRepos(root)
-    return { root: root, repos }
+    const ctx = await repoContext(env, body)
+    const repos = await findGitRepos(ctx.apiBase)
+    if (ctx.isGit && !repos.some((item) => item.isRoot)) {
+      repos.unshift({ path: ctx.apiBase, rel: '', name: basename(ctx.apiBase), isRoot: true })
+    }
+    return { root: ctx.root, repos }
   })
 
   router.method('git.status', async (body) => {
     const ctx = await repoContext(env, body)
     if (!ctx.isGit) return { isGit: false, branch: '', changes: [], ahead: 0, behind: 0 }
-    const raw = await git(ctx.root, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all'])
-    const parsed = parseStatusZ(raw)
+    const scope = ctx.prefix === '' ? [] : ['--', literal(ctx.prefix)]
+    const mapParsed = (parsed) => ({
+      ...parsed,
+      changes: parsed.changes.flatMap((change) => {
+        const path = toApiPath(ctx, change.path)
+        if (path === undefined) return []
+        const mapped = { ...change, path }
+        if (change.oldPath !== undefined) {
+          const oldPath = toApiPath(ctx, change.oldPath)
+          if (oldPath === undefined) delete mapped.oldPath
+          else mapped.oldPath = oldPath
+        }
+        return [mapped]
+      }),
+    })
+    const raw = await git(ctx.root, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all', ...scope])
+    const parsed = mapParsed(parseStatusZ(raw))
     if (parsed.changes.length > 0 || parsed.branch !== '') return { isGit: true, ...parsed }
-    return { isGit: true, ...parseStatus(await git(ctx.root, ['status', '--porcelain=v1', '--branch', '--untracked-files=all'])) }
+    return { isGit: true, ...mapParsed(parseStatus(await git(ctx.root, ['status', '--porcelain=v1', '--branch', '--untracked-files=all', ...scope]))) }
   })
 
   /* 主动 fetch：git.status 的 behind 只反映本地已知的 remote-tracking ref，
@@ -408,50 +460,62 @@ export function register(router, env) {
     try {
       const remotes = (await git(ctx.root, ['remote']).catch(() => '')).trim()
         .split('\n').map((line) => line.trim()).filter(Boolean)
-      const args = remotes.length > 0 ? ['fetch', '--prune', '--quiet', remotes[0]] : ['fetch', '--prune', '--quiet']
-      await git(ctx.root, args, 60_000)
-      return { ok: true, remote: remotes[0] ?? '' }
+      if (remotes.length === 0) {
+        await git(ctx.root, ['fetch', '--prune', '--quiet'], 60_000)
+      } else {
+        /* 每个 remote 串行拉取，任一失败立即以 {ok:false, reason} 返回；remote 字段保留首项兼容旧前端。 */
+        for (const remote of remotes) await git(ctx.root, ['fetch', '--prune', '--quiet', remote], 60_000)
+      }
+      return { ok: true, remote: remotes[0] ?? '', remotes }
     } catch (error) {
       return { ok: false, reason: String(error?.message ?? error).slice(0, 800) }
     }
   })
 
   router.method('git.stage', async (body) => {
-    const { root } = await repoContext(env, body)
-    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
+    const ctx = await repoContext(env, body)
+    const paths = Array.isArray(body.paths) ? body.paths.map((item) => toGitPath(ctx, item)).filter((item) => item !== undefined) : []
     if (paths.length === 0) throw badRequest('paths is required')
-    await git(root, ['add', '--', ...paths.map(literal)])
+    await git(ctx.root, ['add', '--', ...paths.map(literal)])
     return { ok: true }
   })
 
   router.method('git.unstage', async (body) => {
-    const { root } = await repoContext(env, body)
-    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
+    const ctx = await repoContext(env, body)
+    const paths = Array.isArray(body.paths) ? body.paths.map((item) => toGitPath(ctx, item)).filter((item) => item !== undefined) : []
     if (paths.length === 0) throw badRequest('paths is required')
-    const hasHead = await git(root, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false)
+    const hasHead = await git(ctx.root, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false)
     if (!hasHead) {
       /* 空仓库还没有 HEAD：restore --staged / reset HEAD 都不可用，改为从索引移除 */
-      await git(root, ['rm', '--cached', '--', ...paths.map(literal)])
+      await git(ctx.root, ['rm', '--cached', '--', ...paths.map(literal)])
       return { ok: true }
     }
-    const status = parseStatusZ(await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']))
+    const status = parseStatusZ(await git(ctx.root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']))
     const unstage = new Set(paths)
     for (const change of status.changes) {
       if (change.staged && change.oldPath !== undefined && unstage.has(change.path)) unstage.add(change.oldPath)
     }
-    await git(root, ['restore', '--staged', '--', ...[...unstage].map(literal)])
+    await git(ctx.root, ['restore', '--staged', '--', ...[...unstage].map(literal)])
     return { ok: true }
   })
 
   router.method('git.commit', async (body) => {
-    const { root } = await repoContext(env, body)
+    const ctx = await repoContext(env, body)
     if (typeof body.message !== 'string' || body.message.trim() === '') throw badRequest('提交信息不能为空')
     // 先检查暂存区：git commit 在没有暂存内容时只会把提示写到 stdout，直接透传会变成无意义的 "Command failed"
-    const staged = await git(root, ['diff', '--cached', '--name-only'])
-    if (staged.trim() === '') {
-      throw new ApiError('nothing-staged', '没有已暂存的改动：请先在「未暂存」里点 + 暂存，或点击「全部暂存」后再提交', 400)
+    const stagedRaw = await git(ctx.root, ['diff', '--cached', '--name-only', '--no-renames', '-z'])
+    const stagedPaths = stagedRaw.split('\0').filter((item) => item !== '')
+    if (ctx.prefix !== '') {
+      /* 工作区只是仓库子目录：git commit 会提交整个 index，先拒绝混入工作区外的暂存改动，避免越界提交。 */
+      const outside = stagedPaths.filter((gitPath) => toApiPath(ctx, gitPath) === undefined)
+      if (outside.length > 0) throw badRequest('暂存区包含当前工作区之外的改动，请先取消暂存后再提交')
     }
-    const stdout = await git(root, ['commit', '-m', body.message])
+    if (stagedPaths.length === 0) {
+      /* merge 进行中允许解决冲突后工作树/索引与第一父完全一致（暂存区 diff 为空）时完成 merge commit。 */
+      const mergeHead = (await git(ctx.root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')).trim()
+      if (mergeHead === '') throw new ApiError('nothing-staged', '没有已暂存的改动：请先在「未暂存」里点 + 暂存，或点击「全部暂存」后再提交', 400)
+    }
+    const stdout = await git(ctx.root, ['commit', '-m', body.message])
     return { ok: true, output: stdout.trim().slice(0, 4000) }
   })
 
@@ -489,14 +553,15 @@ export function register(router, env) {
 
   /** 读取某文件在指定版本下的文本内容（供编辑器 diff 使用）。 */
   router.method('git.show', async (body, context = {}) => {
-    const { root } = await repoContext(env, body)
+    const ctx = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
-    if (!isGitPath(path)) throw badRequest('path is invalid')
+    const gitPath = toGitPath(ctx, path)
+    if (gitPath === undefined) throw badRequest('path is invalid')
     const rev = body.rev === 'head' ? 'HEAD:' : ':'
     let text = ''
     let missing = false
     try {
-      text = await git(root, ['show', `${rev}${path}`], 30_000)
+      text = await git(ctx.root, ['show', `${rev}${gitPath}`], 30_000)
     } catch {
       missing = true
       text = ''
@@ -510,24 +575,26 @@ export function register(router, env) {
 
   /** 撤销指定文件的未暂存改动；未跟踪的新文件没有 HEAD 版本，直接删除文件。 */
   router.method('git.discard', async (body) => {
-    const { root } = await repoContext(env, body)
-    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
-    if (paths.length === 0) throw badRequest('paths is required')
+    const ctx = await repoContext(env, body)
+    const requested = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
+    if (requested.length === 0) throw badRequest('paths is required')
     const removed = []
     const tracked = []
-    for (const path of paths) {
-      const isTracked = (await git(root, ['ls-files', '--error-unmatch', '--', literal(path)]).catch(() => '')).trim() !== ''
+    for (const path of requested) {
+      const gitPath = toGitPath(ctx, path)
+      if (gitPath === undefined) throw badRequest('path is invalid')
+      const isTracked = (await git(ctx.root, ['ls-files', '--error-unmatch', '--', literal(gitPath)]).catch(() => '')).trim() !== ''
       if (isTracked) {
-        tracked.push(path)
+        tracked.push(gitPath)
         continue
       }
       /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进系统回收站而不是直接删除，
          误点「还原」以后还能从系统回收站找回 */
-      const target = resolve(root, path)
-      if (target === root || !within(root, target)) throw badRequest('path is invalid')
+      const target = resolve(ctx.apiBase, path)
+      if (target === ctx.apiBase || !within(ctx.apiBase, target)) throw badRequest('path is invalid')
       /* 纯词法检查拦不住「项目内指向项目外的目录软链」：移入回收站前校验解析软链后的真实目标，
          外部真实文件绝不能被移走 */
-      const realRoot = await realpath(root).catch(() => root)
+      const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
       const realTarget = await realpath(target).catch(() => undefined)
       if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) throw badRequest('path is invalid')
       await moveToTrash(target)
@@ -535,9 +602,9 @@ export function register(router, env) {
     }
     if (tracked.length > 0) {
       try {
-        await git(root, ['restore', '--worktree', '--', ...tracked.map(literal)], 60_000)
+        await git(ctx.root, ['restore', '--worktree', '--', ...tracked.map(literal)], 60_000)
       } catch {
-        await git(root, ['checkout', '--', ...tracked.map(literal)], 60_000)
+        await git(ctx.root, ['checkout', '--', ...tracked.map(literal)], 60_000)
       }
     }
     return { ok: true, removed }
@@ -566,37 +633,39 @@ export function register(router, env) {
 
   /** 撤销所有改动：先取消暂存，再删除未跟踪的新文件（含刚取消暂存的新文件），有 HEAD 时还原已跟踪文件。 */
   router.method('git.discardAll', async (body) => {
-    const { root } = await repoContext(env, body)
-    const hasHead = (await git(root, ['rev-parse', '--verify', '-q', 'HEAD']).catch(() => '')).trim() !== ''
-    const staged = await git(root, ['diff', '--cached', '--name-only']).catch(() => '')
+    const ctx = await repoContext(env, body)
+    const scope = scopePathspec(ctx)
+    const hasHead = (await git(ctx.root, ['rev-parse', '--verify', '-q', 'HEAD']).catch(() => '')).trim() !== ''
+    const staged = await git(ctx.root, ['diff', '--cached', '--name-only', '--', scope]).catch(() => '')
     if (staged.trim() !== '') {
       if (hasHead) {
         try {
-          await git(root, ['restore', '--staged', '--', '.'], 60_000)
+          await git(ctx.root, ['restore', '--staged', '--', scope], 60_000)
         } catch {
-          await git(root, ['reset', '-q', 'HEAD', '--', '.'], 60_000)
+          await git(ctx.root, ['reset', '-q', 'HEAD', '--', scope], 60_000)
         }
       } else {
         /* 尚无 HEAD 的新仓库没有可对比树，改用从索引移除（文件保留在工作区） */
-        await git(root, ['rm', '--cached', '-r', '-q', '--', '.'], 60_000)
+        await git(ctx.root, ['rm', '--cached', '-r', '-q', '--', scope], 60_000)
       }
     }
     const removed = []
-    const untracked = (await git(root, ['ls-files', '--others', '--exclude-standard', '-z']).catch(() => '')).split('\u0000')
-    for (const path of untracked) {
-      if (!isGitPath(path)) continue
-      const target = resolve(root, path)
-      if (target === root || !within(root, target)) continue
+    const untracked = (await git(ctx.root, ['ls-files', '--others', '--exclude-standard', '-z', '--', scope]).catch(() => '')).split('\u0000')
+    for (const gitPath of untracked) {
+      const path = toApiPath(ctx, gitPath)
+      if (path === undefined) continue
+      const target = resolve(ctx.apiBase, path)
+      if (target === ctx.apiBase || !within(ctx.apiBase, target)) continue
       /* 与 git.discard 同一道软链检查：项目内指向外部目录的软链不能被移进回收站 */
-      const realRoot = await realpath(root).catch(() => root)
+      const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
       const realTarget = await realpath(target).catch(() => undefined)
       if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) continue
       await moveToTrash(target)
       removed.push(path)
     }
     if (hasHead) {
-      await git(root, ['restore', '--worktree', '--', '.'], 60_000).catch(async () => {
-        await git(root, ['checkout', '--', '.'], 60_000)
+      await git(ctx.root, ['restore', '--worktree', '--', scope], 60_000).catch(async () => {
+        await git(ctx.root, ['checkout', '--', scope], 60_000)
       })
     }
     return { ok: true, removed }
@@ -609,10 +678,16 @@ export function register(router, env) {
   }
 
   router.method('git.diff', async (body) => {
-    const { root } = await repoContext(env, body)
+    const ctx = await repoContext(env, body)
     const args = diffArgs(body.staged === true)
-    if (isGitPath(body.path)) args.push('--', literal(body.path))
-    const bytes = await gitSpawn(root, args, Buffer.alloc(0))
+    if (isGitPath(body.path)) {
+      const gitPath = toGitPath(ctx, body.path)
+      if (gitPath === undefined) throw badRequest('path is invalid')
+      args.push('--', literal(gitPath))
+    } else if (ctx.prefix !== '') {
+      args.push('--', literal(ctx.prefix))
+    }
+    const bytes = await gitSpawn(ctx.root, args, Buffer.alloc(0))
     const parsed = parseGitPatchHunks(bytes)
     return {
       patch: bytes.toString('utf8'),
@@ -622,14 +697,15 @@ export function register(router, env) {
 
   /** 按 hunk 暂存（staged=false，索引←工作树）或取消暂存（staged=true，索引←HEAD 方向反向应用）。 */
   router.method('git.stageHunk', async (body) => {
-    const { root } = await repoContext(env, body)
+    const ctx = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
-    if (!isGitPath(path)) throw badRequest('path is invalid')
+    const gitPath = toGitPath(ctx, path)
+    if (gitPath === undefined) throw badRequest('path is invalid')
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
     const staged = body.staged === true
-    const args = [...diffArgs(staged), '--', literal(path)]
-    const bytes = await gitSpawn(root, args, Buffer.alloc(0))
+    const args = [...diffArgs(staged), '--', literal(gitPath)]
+    const bytes = await gitSpawn(ctx.root, args, Buffer.alloc(0))
     const parsed = parseGitPatchHunks(bytes)
     const hunk = parsed.hunks[index]
     /* 两个指纹字段都必须由调用方带回；缺一个也按陈旧处理，避免旧客户端绕过校验 */
@@ -638,7 +714,7 @@ export function register(router, env) {
     }
     if (hunk.patch.length === 0) throw badRequest('hunk is invalid')
     const patch = Buffer.concat([parsed.preamble, hunk.patch])
-    await gitSpawn(root, ['apply', '--cached', ...(staged ? ['--reverse'] : []), '--whitespace=nowarn', '-'], patch)
+    await gitSpawn(ctx.root, ['apply', '--cached', ...(staged ? ['--reverse'] : []), '--whitespace=nowarn', '-'], patch)
     return { ok: true, staged, path, index, remaining: parsed.hunks.length - 1 }
   })
 
@@ -647,12 +723,13 @@ export function register(router, env) {
    * 已暂存的内容只能走 stageHunk(staged=true) 撤回索引，不会被这里连带撤销。
    */
   router.method('git.discardHunk', async (body) => {
-    const { root } = await repoContext(env, body)
+    const ctx = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
-    if (!isGitPath(path)) throw badRequest('path is invalid')
+    const gitPath = toGitPath(ctx, path)
+    if (gitPath === undefined) throw badRequest('path is invalid')
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
-    const bytes = await gitSpawn(root, [...diffArgs(false), '--', literal(path)], Buffer.alloc(0))
+    const bytes = await gitSpawn(ctx.root, [...diffArgs(false), '--', literal(gitPath)], Buffer.alloc(0))
     const parsed = parseGitPatchHunks(bytes)
     const hunk = parsed.hunks[index]
     /* 与 stageHunk 同源的陈旧校验：按钮出现后文件又被改动，绝不按旧行号改工作树 */
@@ -661,25 +738,28 @@ export function register(router, env) {
     }
     if (hunk.patch.length === 0) throw badRequest('hunk is invalid')
     const patch = Buffer.concat([parsed.preamble, hunk.patch])
-    await gitSpawn(root, ['apply', '--reverse', '--whitespace=nowarn', '-'], patch)
+    await gitSpawn(ctx.root, ['apply', '--reverse', '--whitespace=nowarn', '-'], patch)
     return { ok: true, path, index, remaining: parsed.hunks.length - 1 }
   })
 
   /** 某次提交的详情：提交信息 + 改动文件列表（name-status）。 */
   router.method('git.commitFiles', async (body) => {
-    const { root } = await repoContext(env, body)
+    const ctx = await repoContext(env, body)
     const hash = typeof body.hash === 'string' ? body.hash.trim() : ''
     if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw badRequest('hash is invalid')
-    const metaText = await git(root, ['show', '-s', '--format=%H%x1f%h%x1f%an%x1f%ar%x1f%P%x1f%s', hash], 60_000)
+    const metaText = await git(ctx.root, ['show', '-s', '--format=%H%x1f%h%x1f%an%x1f%ar%x1f%P%x1f%s', hash], 60_000)
     const meta = metaText.trim().split('\u001f')
-    /* -z 输出不转义非 ASCII 路径：每项 `status\0path\0`（--no-renames 保证固定两项）。 */
-    const filesText = await git(root, ['show', '--name-status', '-z', '--format=', '--no-renames', hash], 60_000)
+    /* -z 输出不转义非 ASCII 路径：每项 `status\0path\0`（--no-renames 保证固定两项）。
+       --first-parent 让 merge commit 相对第一父列改动；普通/根提交加该选项也输出同样结果。 */
+    const filesText = await git(ctx.root, ['show', '--name-status', '-z', '--format=', '--no-renames', '--first-parent', hash], 60_000)
     const parts = filesText.split('\u0000')
     const files = []
     for (let index = 0; index + 1 < parts.length; index += 2) {
       const status = parts[index]
-      const path = parts[index + 1]
-      if (!status || !path) continue
+      const gitPath = parts[index + 1]
+      if (!status || !gitPath) continue
+      const path = toApiPath(ctx, gitPath)
+      if (path === undefined) continue
       files.push({ status: status[0] ?? 'M', path })
     }
     return {
@@ -697,16 +777,17 @@ export function register(router, env) {
 
   /** 读取某文件在指定提交（或其父提交）中的文本内容，供提交 diff 使用。 */
   router.method('git.fileVersion', async (body) => {
-    const { root } = await repoContext(env, body)
+    const ctx = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
     const hash = typeof body.hash === 'string' ? body.hash.trim() : ''
-    if (!isGitPath(path)) throw badRequest('path is invalid')
+    const gitPath = toGitPath(ctx, path)
+    if (gitPath === undefined) throw badRequest('path is invalid')
     if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw badRequest('hash is invalid')
-    const ref = `${hash}${body.parent === true ? '^' : ''}:${path}`
+    const ref = `${hash}${body.parent === true ? '^' : ''}:${gitPath}`
     let text = ''
     let missing = false
     try {
-      text = await git(root, ['show', ref], 60_000)
+      text = await git(ctx.root, ['show', ref], 60_000)
     } catch {
       missing = true
       text = ''
@@ -756,10 +837,23 @@ export function register(router, env) {
     if (wsPath === '') throw badRequest('path is required')
     const abs = resolve(join(project.root, wsPath))
     if (abs === project.root || !within(project.root, abs)) throw badRequest('path 不在当前工作区内')
-    const toplevel = (await git(dirname(abs), ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
-    const root = toplevel !== '' && within(project.root, resolve(toplevel)) ? resolve(toplevel) : project.root
+    const toplevelText = (await git(dirname(abs), ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
+    const toplevel = toplevelText !== '' ? resolve(toplevelText) : ''
+    let root = project.root
+    let repo = project.root
+    let apiPath = relative(project.root, abs).split(sep).join('/')
+    if (toplevel !== '' && within(project.root, toplevel)) {
+      /* 仓库根在工作区内（工作区根仓库或嵌套仓库）：对外 path/repo 仍是仓库根相对。 */
+      root = toplevel
+      repo = toplevel
+      apiPath = relative(toplevel, abs).split(sep).join('/')
+    } else if (toplevel !== '' && within(toplevel, project.root)) {
+      /* 工作区是仓库子目录：git log 用仓库根相对路径，对外返回工作区相对 path + 工作区根 repo。 */
+      root = toplevel
+      repo = project.root
+    }
     const gitPath = relative(root, abs).split(sep).join('/')
-    if (gitPath === '' || gitPath.startsWith('../')) return { commits: [], error: 'path 不在该仓库内' }
+    if (gitPath === '' || gitPath.startsWith('../') || isAbsolute(gitPath)) return { commits: [], error: 'path 不在该仓库内' }
     const start = Number.isInteger(body.start) && body.start > 0 ? body.start : 1
     const end = Number.isInteger(body.end) && body.end >= start ? body.end : start
     const limit = Number.isInteger(body.limit) && body.limit > 0 ? Math.min(body.limit, 100) : 30
@@ -773,7 +867,7 @@ export function register(router, env) {
     } catch (error) {
       return { commits: [], error: error instanceof Error ? error.message : String(error) }
     }
-    return { commits: parseLineHistory(text), path: gitPath, repo: root }
+    return { commits: parseLineHistory(text), path: apiPath, repo }
   })
 
   router.method('git.branches', async (body) => {
@@ -929,14 +1023,18 @@ export function register(router, env) {
   })
 
   router.method('git.stashPush', async (body) => {
-    const { root } = await repoContext(env, body)
-    /* 与 git stash 默认一致：只收已跟踪文件，未跟踪文件留在工作区。 */
-    const dirty = (await git(root, ['status', '--porcelain', '--untracked-files=no'])).trim()
+    const ctx = await repoContext(env, body)
+    /* 与 git stash 默认一致：只收已跟踪文件，未跟踪文件留在工作区；子目录工作区只收前缀内改动。 */
+    const dirtyArgs = ['status', '--porcelain', '--untracked-files=no']
+    const scoped = ctx.prefix !== ''
+    if (scoped) dirtyArgs.push('--', literal(ctx.prefix))
+    const dirty = (await git(ctx.root, dirtyArgs)).trim()
     if (dirty === '') return { ok: true, stashed: false }
     const message = typeof body.message === 'string' ? body.message.trim() : ''
     const args = ['stash', 'push']
     if (message !== '') args.push('-m', message)
-    await git(root, args, 60_000)
+    if (scoped) args.push('--', literal(ctx.prefix))
+    await git(ctx.root, args, 60_000)
     return { ok: true, stashed: true }
   })
 

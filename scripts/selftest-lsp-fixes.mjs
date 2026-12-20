@@ -6,9 +6,11 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { PassThrough, Writable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -385,6 +387,81 @@ await test('根目录有 .sql 文件时探测到 sql（无需 sqls 配置）', a
   writeFileSync(join(sqlRoot, 'query.sql'), 'select 1;\n', 'utf8')
   const detected = await lsp.detectedWorkspaceLanguages(sqlRoot)
   assert.ok(detected.includes('sql'), JSON.stringify(detected))
+})
+
+console.log('JsonRpcClient request 超时')
+await test('超时后向 stdin 发送 $/cancelRequest，清理 pending 并保留原 timeout 错误', async () => {
+  const writes = []
+  const child = new EventEmitter()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.stdin = new Writable({
+    write(chunk, _encoding, callback) {
+      writes.push(Buffer.from(chunk))
+      callback()
+    },
+  })
+  child.kill = () => {}
+  const rpc = new lsp.JsonRpcClient(child, lspRoot, 'stub')
+  const result = await rpc.request('textDocument/hover', { textDocument: { uri: 'file:///a.py' } }, 30).then(
+    () => null,
+    (error) => error,
+  )
+  assert.equal(result?.code, 'lsp-timeout', `expected timeout error, got ${result?.code ?? 'resolved'}`)
+  assert.match(result.message, /响应超时（textDocument\/hover）/)
+  const raw = Buffer.concat(writes)
+  const messages = []
+  let offset = 0
+  for (;;) {
+    const headerEnd = raw.indexOf('\r\n\r\n', offset)
+    if (headerEnd < 0) break
+    const lengthMatch = /content-length:\s*(\d+)/i.exec(raw.subarray(offset, headerEnd).toString('utf8'))
+    if (lengthMatch === null) { offset = headerEnd + 4; continue }
+    const start = headerEnd + 4
+    const end = start + Number(lengthMatch[1])
+    if (raw.length < end) break
+    messages.push(JSON.parse(raw.subarray(start, end).toString('utf8')))
+    offset = end
+  }
+  const request = messages.find((message) => message.method === 'textDocument/hover')
+  const cancel = messages.find((message) => message.method === '$/cancelRequest')
+  assert.ok(request !== undefined, `missing request frame: ${raw.toString('utf8')}`)
+  assert.ok(cancel !== undefined, `missing $/cancelRequest after timeout: ${raw.toString('utf8')}`)
+  assert.deepEqual(cancel.params, { id: request.id })
+  assert.equal(cancel.id, undefined, '$/cancelRequest 必须是通知，不带顶层 id')
+  assert.equal(rpc.pending.has(request.id), false, '超时后 pending 不应残留原 id')
+})
+
+await test('超时取消写入同步失败不掩盖原 timeout 错误', async () => {
+  let writes = 0
+  const unhandled = []
+  const onUnhandled = (error) => { unhandled.push(error) }
+  process.on('unhandledRejection', onUnhandled)
+  process.on('uncaughtException', onUnhandled)
+  try {
+    const child = new EventEmitter()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.stdin = new Writable({
+      write(_chunk, _encoding, callback) {
+        writes += 1
+        if (writes > 1) throw new Error('stub stdin write failed')
+        callback()
+      },
+    })
+    child.kill = () => {}
+    const rpc = new lsp.JsonRpcClient(child, lspRoot, 'stub-failing-write')
+    const result = await rpc.request('textDocument/hover', {}, 30).then(
+      () => null,
+      (error) => error,
+    )
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 30))
+    assert.equal(result?.code, 'lsp-timeout', `timeout must not be masked by cancel write failure: ${result?.code ?? 'resolved'} ${result?.message ?? ''}`)
+    assert.equal(unhandled.length, 0, unhandled.map((error) => error?.message ?? String(error)).join('; '))
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled)
+    process.removeListener('uncaughtException', onUnhandled)
+  }
 })
 
 try {

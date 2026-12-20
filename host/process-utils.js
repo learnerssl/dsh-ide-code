@@ -19,22 +19,22 @@ function isFile(file) {
   }
 }
 
-function pathExts() {
-  if (process.platform !== 'win32') return ['']
-  const raw = process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM'
+function pathExts(platform = process.platform, env = process.env) {
+  if (platform !== 'win32') return ['']
+  const raw = env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM'
   return raw.split(';').filter(Boolean)
 }
 
-function dirsWith(root) {
+function dirsWith(root, platform = process.platform, env = process.env) {
   const dirs = []
   if (typeof root === 'string' && root !== '') dirs.push(join(root, 'node_modules', '.bin'))
   dirs.push(join(dirname(dirname(fileURLToPath(import.meta.url))), 'node_modules', '.bin'))
-  const pathValue = process.env.PATH ?? process.env.Path ?? ''
+  const pathValue = env.PATH ?? env.Path ?? ''
   for (const part of pathValue.split(delimiter)) if (part !== '') dirs.push(part)
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     dirs.push('/opt/homebrew/bin', '/usr/local/bin', join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin'))
-  } else if (process.platform === 'win32') {
-    dirs.push(join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin'), join(process.env.LOCALAPPDATA ?? homedir(), 'Programs'))
+  } else if (platform === 'win32') {
+    dirs.push(join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin'), join(env.LOCALAPPDATA ?? homedir(), 'Programs'))
   }
   /* dotnet tool install -g 的默认全局目录：macOS/Windows GUI 进程的 PATH 常没有它 */
   dirs.push(join(homedir(), '.dotnet', 'tools'))
@@ -42,25 +42,33 @@ function dirsWith(root) {
 }
 
 /** 解析命令为可执行文件绝对路径；找不到返回 ''。 */
-export function resolveExecutable(command, root = '') {
+export function resolveExecutable(command, root = '', options = {}) {
+  const platform = options.platform ?? process.platform
+  const env = options.env ?? process.env
   const value = String(command ?? '').trim()
   if (value === '') return ''
-  const exts = pathExts()
+  const exts = pathExts(platform, env)
   const hasSep = value.includes('/') || value.includes('\\')
   if (isAbsolute(value) || hasSep) {
     /* 带分隔符但非绝对（./bin/lsp、tools\fmt.exe）按 root 解析；root 为空用当前目录。 */
     const baseValue = isAbsolute(value)
       ? value
-      : resolve(typeof root === 'string' && root !== '' ? root : process.cwd(), value.replace(/\\/g, '/'))
-    const bases = [baseValue]
-    if (process.platform === 'win32' && extname(baseValue) === '') for (const ext of exts) bases.push(`${baseValue}${ext}`)
+      : resolve(typeof root === 'string' && root !== '' ? root : (options.cwd ?? process.cwd()), value.replace(/\\/g, '/'))
+    const bases = []
+    if (platform === 'win32' && extname(baseValue) === '') {
+      /* 带分隔符的 bare 名称同样先按 PATHEXT 探测；npm/pnpm 的无扩展名 sh 垫片不能抢在 .exe/.cmd 前面。 */
+      for (const ext of exts) bases.push(`${baseValue}${ext}`)
+      bases.push(baseValue)
+    } else {
+      bases.push(baseValue)
+    }
     for (const base of bases) if (isFile(base)) return base
     return ''
   }
-  const dirs = dirsWith(root)
+  const dirs = dirsWith(root, platform, env)
   for (const dir of dirs) {
     const literal = join(dir, value)
-    if (process.platform === 'win32' && extname(value) === '') {
+    if (platform === 'win32' && extname(value) === '') {
       /* npm/pnpm 的全局 bin 常同时放无扩展名 sh 垫片与 .cmd；Windows 应先按 PATHEXT 找可执行包装。 */
       for (const ext of exts) {
         const file = join(dir, `${value}${ext}`)

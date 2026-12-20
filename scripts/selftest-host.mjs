@@ -1554,6 +1554,29 @@ try {
   check('emmet 不把已闭合标签的尾部当缩写', divCloseTab.content === null, JSON.stringify(divCloseTab))
   const attrTab = await call(router, 'emmet.expand', { language: 'html', content: '<div class="a"\n', offset: 14 })
   check('emmet 不在未闭合标签内部展开', attrTab.content === null, JSON.stringify(attrTab))
+  /* 回归：javascript/typescript 不能一律按 jsx/tsx 解析，普通代码里的点式成员访问
+     会被 emmet 当成带 class 的标签直接改坏。 */
+  const jsConsoleLog = await call(router, 'emmet.expand', { language: 'javascript', content: 'console.log', offset: 11 })
+  check('emmet 不展开 JS 的 console.log', jsConsoleLog.content === null, JSON.stringify(jsConsoleLog))
+  const tsFooBar = await call(router, 'emmet.expand', { language: 'typescript', content: 'foo.bar', offset: 7 })
+  check('emmet 不展开 TS 的 foo.bar', tsFooBar.content === null, JSON.stringify(tsFooBar))
+  const jsObjProp = await call(router, 'emmet.expand', { language: 'javascript', content: 'obj.prop', offset: 8 })
+  check('emmet 不展开 JS 的 obj.prop', jsObjProp.content === null, JSON.stringify(jsObjProp))
+  /* 明确 JSX 子节点位置仍按真实 JSX 能力展开（不是一刀切砍掉 JS/TS 的 Emmet）。 */
+  const jsxChild = 'const el = <div>\n  div\n</div>\n'
+  const jsxChildOffset = jsxChild.indexOf('div\n</div>') + 3
+  const jsxExpanded = await call(router, 'emmet.expand', { language: 'javascript', content: jsxChild, offset: jsxChildOffset })
+  check('emmet 仍在 JSX 子节点展开 div', jsxExpanded.content === '<div></div>', JSON.stringify(jsxExpanded))
+  const tsxExpanded = await call(router, 'emmet.expand', { language: 'typescript', content: jsxChild, offset: jsxChildOffset })
+  check('emmet 仍在 TSX 子节点展开 div', tsxExpanded.content === '<div></div>', JSON.stringify(tsxExpanded))
+  const wrapPlainJs = await call(router, 'emmet.wrap', {
+    language: 'javascript',
+    content: 'foo.bar',
+    start: 0,
+    end: 7,
+    abbreviation: 'div',
+  }).catch((error) => error)
+  check('emmet.wrap 拒绝普通 JS 代码当 JSX 包裹', wrapPlainJs?.code === 'not-jsx-context', String(wrapPlainJs?.code))
 
   console.log('emmet 内嵌块（.php 里的 <style> / <script>）')
   const viewSource = [

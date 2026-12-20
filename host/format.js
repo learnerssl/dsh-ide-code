@@ -147,12 +147,15 @@ function readComposerPhpVersion(composerPath) {
     const manifest = JSON.parse(readFileSync(composerPath, 'utf8'))
     const requirement = manifest?.require?.php
     if (typeof requirement !== 'string') return DEFAULT_PHP_VERSION
-    /* ">7.1" / "^8.1" / ">=7.4" / "7.2.*" / "~8.0" —— 只取主次版本号，取不到就回落默认值 */
-    const match = /(\d+)\.(\d+)/.exec(requirement)
-    if (match === null) return DEFAULT_PHP_VERSION
-    const version = Number(`${match[1]}.${match[2]}`)
-    if (!Number.isFinite(version)) return DEFAULT_PHP_VERSION
-    return String(Math.min(Math.max(version, MIN_PHP_VERSION), 8.5))
+    /* ">7.1" / "^8.1" / ">=7.4" / "7.2.*" / "~8.0" —— 取主次版本号；
+       OR 约束（`^8.4 || ^7.4`）必须取各分支里最低的支持版本，否则旧项目会被按 8.4 改写。 */
+    const versions = requirement.split(/\s*\|\|?\s*/).map((part) => {
+      const match = /(\d+)\.(\d+)/.exec(part)
+      return match === null ? NaN : Number(`${match[1]}.${match[2]}`)
+    }).filter((value) => Number.isFinite(value))
+    if (versions.length === 0) return DEFAULT_PHP_VERSION
+    const version = Math.min(...versions)
+    return Math.min(Math.max(version, MIN_PHP_VERSION), 8.5).toFixed(1)
   } catch {
     return DEFAULT_PHP_VERSION
   }

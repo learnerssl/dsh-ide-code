@@ -626,6 +626,43 @@ G.createNavigationHistory = function createNavigationHistory(limit) {
   }
 }
 
+/* 弹窗焦点：打开时移入对话框、Tab 循环（复用 core 的 helper），关闭时还给触发控件。
+   通用 G.Modal 自带初始输入框聚焦，这里若发现焦点已在 dialog 内就不抢走。 */
+G.useModalFocus = function useModalFocus(active, containerRef, options) {
+  const restoreFocusRef = useRef(null)
+  useEffect(() => {
+    if (active !== true) return undefined
+    const selector = options?.selector ?? ''
+    const root = containerRef?.current ?? null
+    const dialog = root === null
+      ? null
+      : selector === ''
+        ? root
+        : (typeof root.querySelector === 'function' ? root.querySelector(selector) : null)
+    const doc = dialog?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+    restoreFocusRef.current = doc?.activeElement ?? null
+    let timer = null
+    const onKey = (event) => { G.trapModalTab(dialog, event) }
+    if (dialog !== null && typeof dialog.addEventListener === 'function') dialog.addEventListener('keydown', onKey)
+    if (dialog !== null) {
+      timer = window.setTimeout(() => {
+        const nodes = G.modalFocusableElements(dialog)
+        const current = doc?.activeElement ?? null
+        const inside = current !== null && typeof dialog.contains === 'function' && dialog.contains(current)
+        if (nodes.length > 0 && !inside && typeof nodes[0].focus === 'function') nodes[0].focus()
+      }, 0)
+    }
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      if (dialog !== null && typeof dialog.removeEventListener === 'function') dialog.removeEventListener('keydown', onKey)
+      const restore = restoreFocusRef.current
+      restoreFocusRef.current = null
+      if (restore !== null && restore !== undefined && typeof restore.focus === 'function'
+        && (typeof doc?.contains !== 'function' || doc.contains(restore))) restore.focus()
+    }
+  }, [active, containerRef, options?.selector])
+}
+
 G.IdeApp = function IdeApp(props) {
   const t = G.useT()
   const theme = G.useTheme()
@@ -825,7 +862,8 @@ G.IdeApp = function IdeApp(props) {
   const [sshRefreshToken, setSshRefreshToken] = useState(0)
   const [gitStatus, setGitStatus] = useState(null)
   const gitSignatureRef = useRef('')
-  const gitInFlightRef = useRef(false)
+  /* 发起 git.status 时的根与代次；根切换后旧请求不得清掉新根的 owner/状态。 */
+  const gitInFlightRef = useRef(null)
   /* refreshGit 自己推进 gitRefreshToken 时置位，让下面的 effect 跳过一次重取，避免同一次状态变化双发 git.status。 */
   const gitSelfTokenRef = useRef(false)
   const uiRef = useRef(ui)
@@ -837,6 +875,10 @@ G.IdeApp = function IdeApp(props) {
   const [shortcutsTab, setShortcutsTab] = useState('keys')
   const shortcutsDialogRef = useRef(null)
   const shortcutsReturnFocusRef = useRef(null)
+  const modalHostRef = useRef(null)
+  const workspaceDialogRef = useRef(null)
+  const sessionsDialogRef = useRef(null)
+  const aiTurnsDialogRef = useRef(null)
   const [aiTurnsOpen, setAiTurnsOpen] = useState(false)
   const [lspGuide, setLspGuide] = useState(null)
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => (typeof G.onboarding?.dismissed === 'function' ? G.onboarding.dismissed() : false))
@@ -1256,17 +1298,25 @@ G.IdeApp = function IdeApp(props) {
   /* ── Git 状态（状态栏 / 资源管理器徽标） ────────────────────────────── */
   const refreshGit = useCallback(async () => {
     if (project === null || project.isGit !== true) {
-      setGitStatus(null)
-      gitSignatureRef.current = ''
+      if (project === null || G.projectRoot === project.root) {
+        gitInFlightRef.current = null
+        setGitStatus(null)
+        gitSignatureRef.current = ''
+      }
       return
     }
-    if (gitInFlightRef.current) return
-    gitInFlightRef.current = true
     const root = project.root
+    if (G.projectRoot !== root) return
+    const generation = sessionGenerationRef.current
+    if (gitInFlightRef.current !== null
+      && gitInFlightRef.current.root === root
+      && gitInFlightRef.current.generation === generation) return
+    const owner = { root, generation }
+    gitInFlightRef.current = owner
     try {
       const value = await G.api('git.status', { root })
       /* 在途期间切了项目就丢弃：否则状态栏会显示上一个仓库的分支与改动 */
-      if (G.projectRoot !== root) return
+      if (G.projectRoot !== root || sessionGenerationRef.current !== generation || gitInFlightRef.current !== owner) return
       /* Git 面板打开时它是状态源（子仓状态由 onStatus 写入，路径带子仓前缀），轮询不要再覆盖，
          否则状态栏/徽标会在根仓与子仓之间跳变。签名变化仍会推进 token 让面板自行重取。 */
       const gitPanelActive = (uiRef.current?.sidebarOpen === true && uiRef.current?.view === 'git')
@@ -1286,9 +1336,9 @@ G.IdeApp = function IdeApp(props) {
         setGitRefreshToken((token) => token + 1)
       }
     } catch {
-      setGitStatus(null)
+      if (G.projectRoot === root && sessionGenerationRef.current === generation && gitInFlightRef.current === owner) setGitStatus(null)
     } finally {
-      gitInFlightRef.current = false
+      if (gitInFlightRef.current === owner) gitInFlightRef.current = null
     }
   }, [project])
 
@@ -3066,8 +3116,12 @@ G.IdeApp = function IdeApp(props) {
   /* ── 删除（无确认弹窗，移入系统回收站，从系统回收站恢复） ────────────── */
   const deleteEntry = useCallback(async (path) => {
     if (project === null || typeof path !== 'string' || path === '') return
+    const requestedRoot = project.root
+    const generation = sessionGenerationRef.current
+    const isCurrent = () => G.projectRoot === requestedRoot && sessionGenerationRef.current === generation
     try {
-      const result = await G.api('fs.trash', { root: project.root, path })
+      const result = await G.api('fs.trash', { root: requestedRoot, path })
+      if (!isCurrent()) return
       setBanner('')
       // 文件/目录已删除：关闭对应编辑标签（目录则关闭其下所有文件）
       const removedPath = typeof result?.path === 'string' ? result.path : path
@@ -3084,6 +3138,7 @@ G.IdeApp = function IdeApp(props) {
       void refreshGit()
       props?.onChanged?.()
     } catch (error) {
+      if (!isCurrent()) return
       setBanner(G.errorText(error))
     }
   }, [project, refreshGit])
@@ -3759,6 +3814,8 @@ G.IdeApp = function IdeApp(props) {
   /* ── 已删除文件的标签自动关闭 ──────────────────────────────────────── */
   const pruneMissingTabs = useCallback(async () => {
     if (project === null || typeof project.root !== 'string') return
+    const requestedRoot = project.root
+    const generation = sessionGenerationRef.current
     const candidates = tabs.filter((tab) => tab !== null && typeof tab.path === 'string'
       && tab.external !== true
       && !tab.path.startsWith('~')
@@ -3771,19 +3828,30 @@ G.IdeApp = function IdeApp(props) {
     const missing = []
     await Promise.all(candidates.map(async (tab) => {
       try {
-        await G.api('fs.stat', { root: project.root, path: tab.path })
+        await G.api('fs.stat', { root: requestedRoot, path: tab.path })
       } catch (error) {
         const code = error !== null && typeof error === 'object' ? error.code ?? error.status : undefined
         const message = error !== null && typeof error === 'object' ? String(error.message ?? '') : ''
-        if (code === 'not-found' || code === 404 || /not-found|不存在|ENOENT/.test(message)) missing.push(tab.path)
+        if (code === 'not-found' || code === 404 || /not-found|不存在|ENOENT/.test(message)) missing.push({ path: tab.path, identity: tab.identity })
       }
     }))
+    if (G.projectRoot !== requestedRoot || sessionGenerationRef.current !== generation) return
     if (missing.length === 0) return
-    const missingSet = new Set(missing)
-    /* 文件消失时缓冲区一起作废（同路径再现时不能把旧内容贴回去） */
-    for (const path of missing) dropEditorBuffer(path)
-    setTabs((current) => current.filter((tab) => tab !== null && !missingSet.has(tab.path)))
-    setActivePath((current) => (current !== null && missingSet.has(current) ? null : current))
+    const isMissingTab = (tab) => tab !== null && tab !== undefined && missing.some((item) => item.path === tab.path && item.identity === tab.identity)
+    setTabs((current) => {
+      const next = current.filter((tab) => !isMissingTab(tab))
+      tabsRef.current = next
+      const remainingPaths = new Set(next.map((tab) => tab.path))
+      /* 文件消失时缓冲区一起作废；按最新状态里的标签 identity 判断，别伤到同路径新标签。 */
+      for (const item of missing) {
+        if (!remainingPaths.has(item.path)) dropEditorBuffer(item.path)
+      }
+      return next
+    })
+    setActivePath((current) => {
+      if (current === null || current === undefined) return current
+      return (tabsRef.current ?? []).some((tab) => tab.path === current) ? current : null
+    })
   }, [project, tabs, showBanner])
   const pruneMissingTabsRef = useRef(null)
   pruneMissingTabsRef.current = pruneMissingTabs
@@ -3808,6 +3876,9 @@ G.IdeApp = function IdeApp(props) {
 
   const submitModal = useCallback(async (value) => {
     if (modal === null) return
+    const requestRoot = project?.root ?? null
+    const requestGeneration = sessionGenerationRef.current
+    const isStale = () => G.projectRoot !== requestRoot || sessionGenerationRef.current !== requestGeneration
     setModalPending(true)
     setModalError('')
     try {
@@ -3828,19 +3899,22 @@ G.IdeApp = function IdeApp(props) {
         if (project === null) throw new Error(t('explorer.openProjectFirst'))
         if (value.trim() === '') throw new Error(t('explorer.fileName'))
         const target = G.joinPath(modal.dir ?? '', value.trim())
-        await G.api('fs.create', { root: project.root, path: target, kind: modal.type === 'newFolder' ? 'dir' : 'file' })
+        await G.api('fs.create', { root: requestRoot, path: target, kind: modal.type === 'newFolder' ? 'dir' : 'file' })
+        if (isStale()) return
         afterTreeChange()
         if (modal.type === 'newFile') void openFile(target)
       } else if (modal.type === 'rename') {
         if (project === null) throw new Error(t('explorer.openProjectFirst'))
         if (value.trim() === '') throw new Error(t('explorer.rename'))
         const target = G.joinPath(G.dirname(modal.path), value.trim())
-        await G.api('fs.rename', { root: project.root, path: modal.path, nextPath: target })
+        await G.api('fs.rename', { root: requestRoot, path: modal.path, nextPath: target })
+        if (isStale()) return
         afterTreeChange()
         moveOpenPaths(modal.path, target)
       } else if (modal.type === 'delete') {
         if (project === null) throw new Error(t('explorer.openProjectFirst'))
-        await G.api('fs.delete', { root: project.root, path: modal.path })
+        await G.api('fs.delete', { root: requestRoot, path: modal.path })
+        if (isStale()) return
         /* 目录删除：连带清掉子孙标签、缓冲与 activePath，避免标签指向不存在路径。 */
         for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, modal.path)) dropEditorBuffer(bufferPath)
         setTabs((current) => current.filter((tab) => tab !== null && tab.path !== modal.path && !tab.path.startsWith(`${modal.path}/`)))
@@ -4910,6 +4984,11 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [shortcutsOpen])
 
+  G.useModalFocus(modal !== null, modalHostRef, { selector: '.ide-modal' })
+  G.useModalFocus(workspaceDialog !== null, workspaceDialogRef)
+  G.useModalFocus(sessionsOpen === true, sessionsDialogRef)
+  G.useModalFocus(aiTurnsOpen === true, aiTurnsDialogRef)
+
   useEffect(() => {
     if (tabMenu === null) return undefined
     const close = () => setTabMenu(null)
@@ -5729,7 +5808,14 @@ G.IdeApp = function IdeApp(props) {
           },
           h(
             'div',
-            { className: 'ide-branch-dialog', onMouseDown: (event) => event.stopPropagation() },
+            {
+              ref: workspaceDialogRef,
+              className: 'ide-branch-dialog',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': t('workspace.title'),
+              onMouseDown: (event) => event.stopPropagation(),
+            },
             h(
               'div',
               { className: 'ide-branch-dialog-head' },
@@ -5995,7 +6081,7 @@ G.IdeApp = function IdeApp(props) {
             : null,
         )),
     /* 弹窗 */
-    G.portal(modal === null ? null : renderModal()),
+    G.portal(modal === null ? null : h('div', { ref: modalHostRef, style: { display: 'contents' } }, renderModal())),
     G.portal(sessionsOpen ? renderSessionsDialog() : null),
     G.portal(shortcutsOpen ? renderShortcutsDialog() : null),
     G.portal(aiTurnsOpen ? renderAiTurnsDialog() : null),
@@ -6083,7 +6169,7 @@ G.IdeApp = function IdeApp(props) {
       { className: 'ide-modal-backdrop', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
       h(
         'div',
-        { className: 'ide-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('ai.turnsTitle'), style: { width: 'min(560px, 92vw)' } },
+        { ref: aiTurnsDialogRef, className: 'ide-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('ai.turnsTitle'), style: { width: 'min(560px, 92vw)' } },
         h(
           'div',
           { className: 'ide-modal-head' },
@@ -6280,7 +6366,7 @@ G.IdeApp = function IdeApp(props) {
       { className: 'ide-session-backdrop', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
       h(
         'div',
-        { className: 'ide-modal ide-session-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('dock.sessionsTitle') },
+        { ref: sessionsDialogRef, className: 'ide-modal ide-session-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('dock.sessionsTitle') },
         h(
           'div',
           { className: 'ide-modal-head' },

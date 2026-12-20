@@ -388,6 +388,13 @@ class JsonRpcClient {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         rejectPromise(new ApiError('lsp-timeout', `语言服务响应超时（${method}）`, 504))
+        if (!this.closed) {
+          try {
+            this.notify('$/cancelRequest', { id })
+          } catch {
+            /* 取消失败不能掩盖已结算的超时错误，也不能制造未处理 rejection */
+          }
+        }
       }, timeoutMs)
       this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer })
       this.send({ jsonrpc: '2.0', id, method, params })
@@ -1875,4 +1882,4 @@ export function registerLsp(router, env) {
 }
 
 /* 供未来其他 host 模块复用 */
-export { normalizeLocations, unsupportedLocationCount }
+export { JsonRpcClient, normalizeLocations, unsupportedLocationCount }

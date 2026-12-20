@@ -401,9 +401,15 @@ const onPaste = (event) => {
 
 				if (info === null || info.path === void 0 || info.path === "") return;
 				if (info.startLine === void 0 || info.endLine === void 0) return;
+				/* 与粘贴同一策略：引用根缺失或不等于当前工作区时，不按同名相对路径猜目标，避免打开错文件/选错模型。 */
+				const infoRoot = typeof info.root === "string" && info.root !== "" ? info.root : currentRefRoot();
+				if (canonicalRoot(infoRoot) === "" || canonicalRoot(infoRoot) !== canonicalRoot(currentRefRoot())) {
+					toast("代码引用来自其他工作区，无法在当前工作区打开", "err");
+					return;
+				}
 				event.preventDefault();
 				event.stopPropagation();
-				openAtRange(ctx, info.path, info.startLine, info.endLine);
+				openAtRange(ctx, info.path, info.startLine, info.endLine, currentRefRoot());
 			};
 
 			const mark = (root) => {
@@ -653,35 +659,44 @@ const onPaste = (event) => {
 			return { path, startLine: start, endLine: end };
 		}
 
-		/** Find the Monaco model for one workspace-relative path. */
-		function modelFor(path) {
+		/** Find the Monaco model for one root + workspace-relative path (exact normalized match). */
+		function modelFor(root, path) {
 			const monaco = window.monaco;
 			if (!monaco || !monaco.editor || typeof monaco.editor.getModels !== "function") return null;
 			let models = [];
 			try { models = monaco.editor.getModels() || []; } catch (_) { return null; }
-			const wanted = refPath(path).replace(/^\.\//, "");
+			const relative = refPath(path).replace(/^\.\//, "").replace(/^\/+/, "");
+			const rawRoot = String(root == null ? "" : root);
+			if (rawRoot === "" || relative === "") return null;
 			const win = isWindows();
+			const normalize = (value) => {
+				let text = String(value == null ? "" : value);
+				if (win) text = text.replace(/\\/g, "/").toLowerCase();
+				return text.replace(/^\/+/, "").replace(/\/+$/, "");
+			};
+			/* 期望绝对路径 = 规范化 root + 相对路径；候选模型 uri.path 同口径归一后精确比较 */
+			const wanted = normalize(normalize(rawRoot) + "/" + relative);
 			for (const model of models) {
-				const raw = model && model.uri && model.uri.path ? String(model.uri.path) : "";
-				let candidate = decodeURIComponent(raw.replace(/^\//, ""));
-				if (win) {
-					candidate = candidate.replace(/\\/g, "/");
-					if (/^[A-Za-z]:\//.test(candidate)) candidate = candidate[0].toLowerCase() + candidate.slice(1);
-				}
-				if (candidate === wanted || candidate.endsWith("/" + wanted) || wanted.endsWith("/" + candidate)) return model;
+				if (!model) continue;
+				try {
+					if (typeof model.isDisposed === "function" && model.isDisposed()) continue;
+					const raw = model.uri && model.uri.path ? String(model.uri.path) : "";
+					if (raw === "" || normalize(decodeURIComponent(raw)) !== wanted) continue;
+					return model;
+				} catch (_) {}
 			}
 			return null;
 		}
 
 		/** Select the line range once the editor for that file is mounted. */
-		function selectRange(path, startLine, endLine) {
+		function selectRange(root, path, startLine, endLine) {
 			const start = Number(startLine);
 			const end = Number(endLine) || start;
 			if (!Number.isFinite(start) || start <= 0) return;
 			const deadline = Date.now() + 4000;
 			const tick = () => {
 				const monaco = window.monaco;
-				const model = modelFor(path);
+				const model = modelFor(root, path);
 				if (monaco && model) {
 					let editors = [];
 					try { editors = monaco.editor.getEditors() || []; } catch (_) {}
@@ -706,11 +721,12 @@ const onPaste = (event) => {
 		}
 
 		/** Open a file through the official resource route (falls back to workspaces.openPath). */
-		function openAtRange(ctx, path, startLine, endLine) {
+		function openAtRange(ctx, path, startLine, endLine, root) {
+			const targetRoot = typeof root === "string" && root !== "" ? root : currentRefRoot();
 			try {
 				if (G.bus !== null && G.bus !== undefined && typeof G.bus.emit === "function") {
 					G.bus.emit("editor:open-at", { path, line: Number(startLine) || 1, column: 1 });
-					selectRange(path, startLine, endLine);
+					selectRange(targetRoot, path, startLine, endLine);
 					return;
 				}
 			} catch (_) {}
@@ -730,7 +746,7 @@ const onPaste = (event) => {
 					if (workspaces !== void 0 && typeof workspaces.openPath === "function") workspaces.openPath(path);
 				} catch (_) {}
 			}
-			selectRange(path, startLine, endLine);
+			selectRange(targetRoot, path, startLine, endLine);
 		}
 
 		

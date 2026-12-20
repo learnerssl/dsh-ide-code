@@ -121,11 +121,14 @@ G.GitGraphView = function GitGraphView(props) {
   const t = G.useT()
   const root = typeof props.root === 'string' && props.root !== '' ? props.root : null
   const repo = typeof props.repo === 'string' && props.repo !== '' ? props.repo : undefined
-  const [state, setState] = useState({ status: 'loading', commits: [], branch: '', error: '' })
+  const [state, setState] = useState({ status: 'loading', commits: [], branch: '', error: '', scope: '' })
   const [selected, setSelected] = useState(null)
   const [detail, setDetail] = useState({ status: 'idle', files: [], error: '' })
   const [showAll, setShowAll] = useState(true)
   const [copyTip, setCopyTip] = useState('')
+  /* 数据归属 root + repo + showAll；切 scope 后旧 state 在 render 阶段也不再展示 */
+  const scope = JSON.stringify([root, repo === undefined ? null : repo, showAll])
+  const current = state.scope === scope ? state : { status: 'loading', commits: [], branch: '', error: '' }
 
   useEffect(() => {
     /* 提交列表重载（切仓/刷新/切换 all）后旧 selected 可能已不存在于新图，侧栏详情会停在过期提交上 */
@@ -135,7 +138,11 @@ G.GitGraphView = function GitGraphView(props) {
       return undefined
     }
     let cancelled = false
-    setState((current) => ({ ...current, status: current.commits.length === 0 ? 'loading' : 'refreshing', error: '' }))
+    setState((previous) => {
+      /* 同 scope 手动 refresh 保留旧图；切 scope 立即清空旧提交并进入 loading */
+      if (previous.scope !== scope) return { status: 'loading', commits: [], branch: '', error: '', scope }
+      return { ...previous, status: previous.commits.length === 0 ? 'loading' : 'refreshing', error: '' }
+    })
     void G.api('git.graph', { root, repo, all: showAll })
       .then((value) => {
         if (cancelled) return
@@ -144,20 +151,22 @@ G.GitGraphView = function GitGraphView(props) {
           commits: Array.isArray(value?.commits) ? value.commits : [],
           branch: typeof value?.branch === 'string' ? value.branch : '',
           error: typeof value?.error === 'string' ? value.error : '',
+          scope,
         })
       })
       .catch((error) => {
         if (cancelled) return
-        setState({ status: 'error', commits: [], branch: '', error: G.errorText(error) })
+        setState({ status: 'error', commits: [], branch: '', error: G.errorText(error), scope })
       })
     return () => {
       cancelled = true
     }
-  }, [root, repo, props.refreshToken, showAll])
+  }, [scope, root, repo, props.refreshToken, showAll])
 
   /* 选中提交后拉取改动文件列表 */
   useEffect(() => {
-    if (root === null || selected === null) {
+    /* 切 scope 瞬间旧 selected 不属于新 scope，绝不能拿旧 hash 向新 root/repo 发请求 */
+    if (root === null || selected === null || state.scope !== scope) {
       setDetail({ status: 'idle', files: [], error: '' })
       return undefined
     }
@@ -175,9 +184,9 @@ G.GitGraphView = function GitGraphView(props) {
     return () => {
       cancelled = true
     }
-  }, [root, selected])
+  }, [root, repo, selected, scope, state.scope])
 
-  const layout = useMemo(() => G.gitGraphLayout(state.commits), [state.commits])
+  const layout = useMemo(() => G.gitGraphLayout(current.commits), [current.commits])
 
   const copyHash = async (hash) => {
     const clipboard = navigator.clipboard
@@ -196,7 +205,7 @@ G.GitGraphView = function GitGraphView(props) {
     { className: 'ide-graph-head' },
     h(G.Icon, { name: 'graph', size: 14 }),
     h('span', { className: 'ide-panel-head-title' }, t('graph.title')),
-    state.branch !== '' ? h('span', { className: 'ide-graph-branch' }, h(G.Icon, { name: 'branch', size: 12 }), state.branch) : null,
+    current.branch !== '' ? h('span', { className: 'ide-graph-branch' }, h(G.Icon, { name: 'branch', size: 12 }), current.branch) : null,
     h('div', { style: { flex: '1 1 auto' } }),
     copyTip !== '' ? h('span', { className: 'ide-hint' }, copyTip) : null,
     h(G.Button, { icon: 'branch', title: t('graph.toggleAll'), onClick: () => setShowAll((value) => value !== true) }, showAll === true ? t('graph.allBranches') : t('graph.currentBranch')),
@@ -206,13 +215,13 @@ G.GitGraphView = function GitGraphView(props) {
   if (root === null) {
     return h('div', { className: 'ide-graph-view' }, header, h(G.Empty, { icon: 'branch', title: t('graph.noProject') }))
   }
-  if (state.status === 'loading') {
+  if (current.status === 'loading') {
     return h('div', { className: 'ide-graph-view' }, header, h('div', { className: 'ide-graph-loading' }, h(G.Spinner), t('common.loading')))
   }
-  if (state.error !== '') {
-    return h('div', { className: 'ide-graph-view' }, header, h('div', { className: 'ide-error-banner', style: { margin: 10 } }, state.error))
+  if (current.error !== '') {
+    return h('div', { className: 'ide-graph-view' }, header, h('div', { className: 'ide-error-banner', style: { margin: 10 } }, current.error))
   }
-  if (state.commits.length === 0) {
+  if (current.commits.length === 0) {
     return h('div', { className: 'ide-graph-view' }, header, h(G.Empty, { icon: 'branch', title: t('graph.noCommits') }))
   }
 
@@ -279,7 +288,7 @@ G.GitGraphView = function GitGraphView(props) {
             rows: layout.rows,
             hashRow: layout.hashRow,
             laneCount: layout.laneCount,
-            branch: state.branch,
+            branch: current.branch,
             selected: selected !== null && selected.hash === row.commit.hash,
             onSelect: (commit) => setSelected(commit),
           }),

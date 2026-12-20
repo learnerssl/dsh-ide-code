@@ -6,6 +6,7 @@
  * 塞进浏览器 bundle 会让 client.js 再涨一大截，而客户端只需要一行替换结果。
  */
 import { extract, markup, resolveConfig, stylesheet } from 'emmet'
+import ts from 'typescript'
 import { ApiError } from './context.js'
 import { kindAt, segmentsOf } from './segments.js'
 
@@ -29,6 +30,71 @@ const STYLESHEET_SYNTAXES = new Set(['css', 'scss', 'less', 'sass', 'stylus'])
 /** 这些语言默认按 markup 解析（jsx/tsx 里也可能写 CSS，但默认给标签更常用）。 */
 function typeOfSyntax(syntax) {
   return STYLESHEET_SYNTAXES.has(syntax) ? 'stylesheet' : 'markup'
+}
+
+/** JSX/TSX 专属语法节点：只有光标落在这些节点覆盖的位置里，才允许按 JSX 展开/包裹。 */
+const JSX_CONTEXT_KINDS = new Set([
+  ts.SyntaxKind.JsxText,
+  ts.SyntaxKind.JsxTextAllWhiteSpaces,
+  ts.SyntaxKind.JsxAttribute,
+  ts.SyntaxKind.JsxAttributes,
+  ts.SyntaxKind.JsxOpeningElement,
+  ts.SyntaxKind.JsxSelfClosingElement,
+  ts.SyntaxKind.JsxClosingElement,
+  ts.SyntaxKind.JsxOpeningFragment,
+  ts.SyntaxKind.JsxClosingFragment,
+  ts.SyntaxKind.JsxSpreadAttribute,
+  ts.SyntaxKind.JsxNamespacedName,
+  ts.SyntaxKind.JsxElement,
+  ts.SyntaxKind.JsxFragment,
+])
+
+/**
+ * 当前 offset 是否落在确定的 JSX/TSX 标记位置（标签子节点 / 属性 / 标签本身）。
+ * 普通 JS/TS 的 `console.log`、`foo.bar` 会被 emmet 的 jsx 解析器当成带 class 的标签，
+ * 所以不能在非 JSX 上下文里展开；`{foo}` 这种 JSX 表达式内部仍按 JS 处理，不算确定位置。
+ */
+function isInJsxContext(content, language, offset, syntax) {
+  let localContent = content
+  let localOffset = offset
+  try {
+    const segments = segmentsOf(content, language)
+    const segment = segments.find((item) => item.kind === 'js' && offset >= item.start && offset <= item.end)
+    if (segment !== undefined) {
+      localContent = content.slice(segment.start, segment.end)
+      localOffset = offset - segment.start
+    }
+  } catch {
+    /* 切段失败时按整篇内容判断，宁可保守拒绝 */
+  }
+  let sourceFile
+  try {
+    const tsx = syntax === 'tsx'
+    sourceFile = ts.createSourceFile(
+      tsx ? 'emmet.tsx' : 'emmet.jsx',
+      localContent,
+      ts.ScriptTarget.Latest,
+      true,
+      tsx ? ts.ScriptKind.TSX : ts.ScriptKind.JSX,
+    )
+  } catch {
+    return false
+  }
+  let tightest = null
+  const visit = (node) => {
+    const start = node.getStart(sourceFile)
+    if (localOffset < start || localOffset > node.end) return
+    if (tightest === null || node.end - start <= tightest.end - tightest.getStart(sourceFile)) tightest = node
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+  let node = tightest
+  while (node !== null && node !== undefined) {
+    if (node.kind === ts.SyntaxKind.JsxExpression) return false
+    if (JSX_CONTEXT_KINDS.has(node.kind)) return true
+    node = node.parent
+  }
+  return false
 }
 
 /** HTML 已知标签 + 常见 Emmet 缩写前缀。
@@ -144,6 +210,10 @@ export function expand(body) {
        此时按 Tab 的本意是缩进或接受补全，不是写缩写 */
     return { content: null, abbreviation: null, start: offset, end: offset, segment, reason: 'inside-open-tag' }
   }
+  if ((syntax === 'jsx' || syntax === 'tsx') && !isInJsxContext(content, language, offset, syntax)) {
+    /* 普通 JS/TS 代码里的点式成员访问（console.log / foo.bar）不是 JSX 缩写 */
+    return { content: null, abbreviation: null, start: offset, end: offset, segment, skipped: true, reason: 'not-jsx-context' }
+  }
 
   const type = typeOfSyntax(syntax)
   let found
@@ -212,6 +282,9 @@ export function wrap(body) {
   if (syntax === null) throw new ApiError('unsupported-language', `不支持 Emmet 包裹的语言：${language}`, 400)
   if (typeOfSyntax(syntax) !== 'markup') {
     throw new ApiError('unsupported-syntax', 'Emmet 包裹只支持 HTML / JSX 类语言', 400)
+  }
+  if ((syntax === 'jsx' || syntax === 'tsx') && !isInJsxContext(content, language, start, syntax)) {
+    throw new ApiError('not-jsx-context', '当前位置不是 JSX/TSX 标记区域，不能按 Emmet 包裹', 400)
   }
   /* 缩写里已经带 `{...}` 内容节点时再拼一个会变成兄弟节点，用户写错就该报错而不是静默 */
   if (/[{}]/.test(abbreviation)) throw new ApiError('bad-abbreviation', '缩写里不能再包含内容节点 {}', 400)

@@ -1083,6 +1083,212 @@ test('expandEmmet 请求失败返回 false 不抛错', async () => {
   assert.equal(model.edits.length, 0)
 })
 
+function fakeEmmetRaceModel(text, language, offset) {
+  const state = { text, version: 1, disposed: false }
+  const edits = []
+  return {
+    edits,
+    state,
+    language,
+    offset,
+    getValue: () => state.text,
+    getValueLength: () => state.text.length,
+    getLanguageId: () => language,
+    getVersionId: () => state.version,
+    isDisposed: () => state.disposed,
+    getOffsetAt: (position) => Math.max(0, Math.min(state.text.length, (Number(position?.column) || 1) - 1)),
+    getPositionAt: (value) => ({ lineNumber: 1, column: Math.max(1, Math.min(value, state.text.length) + 1) }),
+    getLineContent: (lineNumber) => (lineNumber === 1 ? state.text.split('\n')[0] : ''),
+    pushEditOperations: (_selections, operations) => { edits.push(...operations) },
+  }
+}
+
+function fakeEmmetRaceEditor(model, emit, state) {
+  return {
+    getModel: () => state.model ?? model,
+    getPosition: () => ({ lineNumber: 1, column: (state.column ?? model.offset) + 1 }),
+    getSelection: () => state.selection ?? { isEmpty: () => true },
+    getOptions: () => ({ get: (option) => (String(option).includes('tabSize') ? 2 : true) }),
+    setPosition: (position) => { emit.push(['setPosition', position]) },
+    trigger: (source, handler) => { emit.push([source, handler]) },
+    addCommand: () => {},
+  }
+}
+
+test('expandEmmet 请求期间光标移动或模型变化则丢弃结果', async () => {
+  for (const change of ['cursor', 'version', 'content', 'disposed', 'model']) {
+    const { G } = createIdeModule()
+    let resolveExpand
+    G.api = () => new Promise((resolve) => { resolveExpand = resolve })
+    const model = fakeEmmetRaceModel('div', 'html', 3)
+    const emit = []
+    const race = { column: 3 }
+    const editor = fakeEmmetRaceEditor(model, emit, race)
+    const pending = G.EditorPane.internals.expandEmmet(
+      { editor: { EditorOption: {} }, Range: { fromPositions: (a, b) => ({ a, b }) } },
+      editor,
+      model,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (change === 'cursor') race.column = 1
+    if (change === 'version') model.state.version += 1
+    if (change === 'content') model.state.text = 'divx'
+    if (change === 'disposed') model.state.disposed = true
+    if (change === 'model') race.model = { ...model, edits: [] }
+    resolveExpand({ content: '<div></div>', start: 0, end: 3 })
+    const changed = await pending
+    assert.equal(changed, false, `${change} 变化后必须放弃展开`)
+    assert.equal(model.edits.length, 0, `${change} 变化后不得修改文档`)
+    assert.equal(emit.some(([kind]) => kind === 'setPosition'), false, `${change} 变化后不得移动光标`)
+  }
+})
+
+test('bindEmmet 过期无缩写不触发原生 Tab，正常无缩写仍回退 Tab', async () => {
+  for (const stale of [false, true]) {
+    const { G } = createIdeModule()
+    let resolveExpand
+    G.api = () => new Promise((resolve) => { resolveExpand = resolve })
+    const model = fakeEmmetRaceModel('hello', 'html', 5)
+    const emit = []
+    const race = { column: 5 }
+    const editor = fakeEmmetRaceEditor(model, emit, race)
+    let handler = null
+    editor.addCommand = (_key, callback) => { handler = callback }
+    const monaco = {
+      KeyCode: { Tab: 2 },
+      editor: { EditorOption: {} },
+      Range: { fromPositions: (a, b) => ({ a, b }) },
+    }
+    G.EditorPane.internals.bindEmmet(monaco, editor)
+    handler()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (stale) race.column = 2
+    resolveExpand({ content: null, abbreviation: null, start: 5, end: 5, reason: 'no-abbreviation' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const triggered = emit.some(([source, name]) => source === 'ide-emmet' && name === 'tab')
+    assert.equal(triggered, !stale, stale ? '过期响应绝不能触发原生 Tab' : '正常无缩写必须回退原生 Tab')
+  }
+})
+
+test('TS 预加载刷新不覆盖已打开标签的未保存草稿，只更新预加载缓存 model', () => {
+  const { G } = createIdeModule()
+  const makeModel = (text) => {
+    const state = { text, setValueCalls: 0, disposed: false }
+    return {
+      state,
+      getValue: () => state.text,
+      setValue: (next) => { state.setValueCalls += 1; state.text = next },
+      isDisposed: () => state.disposed,
+    }
+  }
+  const openDraft = makeModel('const draft = 1 // 未保存')
+  const cached = makeModel('const cached = 1')
+  const openModels = new Set([openDraft])
+  const preloadModels = new Set([openDraft, cached])
+  assert.equal(G.EditorPane.internals.refreshPreloadModel(openDraft, 'const disk = 2', openModels, preloadModels), false)
+  assert.equal(openDraft.state.setValueCalls, 0, '已打开标签的 model 绝不能被磁盘内容覆盖')
+  assert.equal(openDraft.state.text, 'const draft = 1 // 未保存')
+  assert.equal(G.EditorPane.internals.refreshPreloadModel(cached, 'const disk = 2', openModels, preloadModels), true)
+  assert.equal(cached.state.text, 'const disk = 2')
+  const foreign = makeModel('const other = 1')
+  assert.equal(G.EditorPane.internals.refreshPreloadModel(foreign, 'const disk = 3', openModels, preloadModels), false)
+  assert.equal(foreign.state.setValueCalls, 0, '不是本模块预加载创建的 model 也不得刷新')
+})
+
+test('TS 依赖预加载跨项目切换后不创建/写入旧 root model，缓存不增长', async () => {
+  const { G } = createIdeModule()
+  G.projectRoot = '/new-root'
+  const pendingReads = []
+  G.api = (method, body) => new Promise((resolve) => { pendingReads.push({ method, body, resolve }) })
+  const created = []
+  const models = new Map()
+  const monaco = {
+    Uri: {
+      file: (absolute) => ({ fsPath: absolute, toString: () => absolute }),
+      parse: (text) => ({ fsPath: text.replace(/^file:\/\//, ''), toString: () => text }),
+    },
+    languages: { getLanguages: () => [{ id: 'typescript' }, { id: 'javascript' }] },
+    editor: {
+      getModel: (uri) => models.get(String(uri.fsPath ?? uri)) ?? null,
+      createModel: (text, language, uri) => {
+        const key = String(uri.fsPath ?? uri)
+        let value = text
+        let setValueCalls = 0
+        const model = {
+          getValue: () => value,
+          setValue: (next) => { setValueCalls += 1; value = next },
+          isDisposed: () => false,
+        }
+        Object.defineProperty(model, 'setValueCalls', { get: () => setValueCalls })
+        models.set(key, model)
+        created.push(key)
+        return model
+      },
+    },
+  }
+  let stale = false
+  let sourceAlive = true
+  const sourceModel = {
+    getLanguageId: () => 'typescript',
+    getVersionId: () => 1,
+    getValue: () => "import './dep'\n",
+    isDisposed: () => !sourceAlive,
+  }
+  const seen = new Set()
+  const preloadModels = new Set()
+  const running = G.EditorPane.internals.preloadTsDependencies({
+    monaco,
+    model: sourceModel,
+    path: 'src/main.ts',
+    root: '/old-root',
+    seen,
+    preloadModels,
+    getOpenModels: () => new Set(),
+    isCurrent: () => !stale && sourceAlive,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(pendingReads.length, 1, '应发出延迟的 fs.read')
+  assert.equal(pendingReads[0].method, 'fs.read')
+  assert.equal(pendingReads[0].body.root, '/old-root')
+  /* 模拟项目切换：旧 root 代次失效，模型被回收，旧 set 清空。 */
+  stale = true
+  sourceAlive = false
+  preloadModels.clear()
+  seen.clear()
+  pendingReads[0].resolve({ content: 'export const x = 1\n', language: 'typescript' })
+  await running
+  assert.equal(models.size, 0, '旧 root 的 model 回收后不得重新创建孤儿 model')
+  assert.equal(created.length, 0, '不得为旧 root 调用 createModel')
+  assert.equal(preloadModels.size, 0, '旧预加载缓存不得增长')
+  assert.equal(seen.size, 0, '过期预加载不得继续写预加载 seen 缓存')
+})
+
+test('wrap/定义跨 await 复核当前活动 model，切标签或版本变化后拒绝', () => {
+  const { G } = createIdeModule()
+  const makeModel = (version = 1) => ({
+    state: { version, disposed: false },
+    getVersionId() { return this.state.version },
+    isDisposed() { return this.state.disposed },
+  })
+  const first = makeModel()
+  const second = makeModel()
+  let displayed = first
+  const editor = { getModel: () => displayed }
+  G.__ideEditorController = { scope: 'file', getModel: () => displayed }
+  assert.equal(G.EditorPane.internals.modelStillActive(first, editor, 1), true)
+  displayed = second
+  assert.equal(G.EditorPane.internals.modelStillActive(first, editor, 1), false, '编辑器切换到新标签后旧 model 必须判定过期')
+  displayed = first
+  G.__ideEditorController = { scope: 'file', getModel: () => second }
+  assert.equal(G.EditorPane.internals.modelStillActive(first, editor, 1), false, '活动控制器指向新标签时旧 model 必须判定过期')
+  G.__ideEditorController = { scope: 'file', getModel: () => first }
+  first.state.version = 2
+  assert.equal(G.EditorPane.internals.modelStillActive(first, editor, 1), false, '版本变化后必须判定过期')
+  assert.equal(G.EditorPane.internals.modelStillActive(first, editor, 2), true)
+  first.state.disposed = true
+  assert.equal(G.EditorPane.internals.modelStillActive(first, editor, 2), false, '已销毁 model 必须判定过期')
+})
+
 test('usesChineseUi 无 locale 服务且无 html lang 时按中文处理', () => {
   const { G } = createIdeModule()
   const internals = G.EditorPane.internals
@@ -1723,6 +1929,95 @@ function fakeCompletionModel(text, language, path) {
     getOffsetAt: () => 0,
   }
 }
+
+function fakeCodeActionModel(text, language = 'python', path = 'a.py') {
+  const state = { text, version: 1, disposed: false }
+  return {
+    state,
+    uri: { fsPath: `/proj/${path}` },
+    getValue: () => state.text,
+    getVersionId: () => state.version,
+    isDisposed: () => state.disposed,
+    getLanguageId: () => language,
+  }
+}
+
+function codeActionProviderOf(internals, language = 'python') {
+  const providers = []
+  const disposable = () => ({ dispose() {} })
+  class FakeRange {
+    constructor(startLineNumber, startColumn, endLineNumber, endColumn) {
+      Object.assign(this, { startLineNumber, startColumn, endLineNumber, endColumn })
+    }
+    getStartPosition() { return { lineNumber: this.startLineNumber, column: this.startColumn } }
+    getEndPosition() { return { lineNumber: this.endLineNumber, column: this.endColumn } }
+  }
+  const monaco = {
+    Range: FakeRange,
+    languages: {
+      CodeActionKind: { QuickFix: 'quickfix' },
+      registerDefinitionProvider: disposable,
+      registerHoverProvider: disposable,
+      registerSignatureHelpProvider: disposable,
+      registerReferenceProvider: disposable,
+      registerDocumentSymbolProvider: disposable,
+      registerCodeActionProvider(id, provider) {
+        if (id === language) providers.push(provider)
+        return disposable()
+      },
+      registerFoldingRangeProvider: disposable,
+      registerCompletionItemProvider: disposable,
+    },
+    editor: { registerEditorOpener: disposable },
+  }
+  internals.registerDefinitionInfrastructure(monaco)
+  return providers[0]
+}
+
+test('provideCodeActions 的 insertAtLineEnd 列基于请求前快照计算', async () => {
+  const { G } = createIdeModule()
+  G.projectRoot = '/proj'
+  G.api = async (method) => {
+    if (method === 'assist.actions') {
+      return { actions: [{ title: 'Add semicolon', edits: [{ line: 1, insertAtLineEnd: true, text: ';' }] }] }
+    }
+    return { actions: [] }
+  }
+  const provider = codeActionProviderOf(G.EditorPane.internals)
+  const model = fakeCodeActionModel('const a = 1\nconst b = 2')
+  const range = { getStartPosition: () => ({ lineNumber: 1, column: 1 }), getEndPosition: () => ({ lineNumber: 1, column: 1 }) }
+  const result = await provider.provideCodeActions(model, range, { markers: [] }, { isCancellationRequested: false })
+  assert.equal(result.actions.length, 1)
+  const textEdit = result.actions[0].edit.edits[0].textEdit
+  assert.equal(textEdit.range.endColumn, 12, '行尾列应等于快照第一行长度 + 1')
+})
+
+test('provideCodeActions 请求期间模型销毁/版本变化/内容变化/根切换/标签切换都返回 null', async () => {
+  for (const change of ['disposed', 'version', 'content', 'root', 'tab']) {
+    const { G } = createIdeModule()
+    G.projectRoot = '/proj'
+    const pending = []
+    G.api = (method) => new Promise((resolve) => { pending.push({ method, resolve }) })
+    const provider = codeActionProviderOf(G.EditorPane.internals)
+    const model = fakeCodeActionModel('const a = 1')
+    const range = { getStartPosition: () => ({ lineNumber: 1, column: 1 }), getEndPosition: () => ({ lineNumber: 1, column: 1 }) }
+    const pendingResult = provider.provideCodeActions(model, range, { markers: [] }, { isCancellationRequested: false })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(pending.length, 2, '应同时请求 assist.actions 与 lsp.codeActions')
+    if (change === 'disposed') model.state.disposed = true
+    if (change === 'version') model.state.version += 1
+    if (change === 'content') model.state.text = 'const a = 2'
+    if (change === 'root') G.projectRoot = '/other'
+    if (change === 'tab') G.__ideEditorController = { scope: 'file', getModel: () => ({ uri: { fsPath: '/proj/b.py' } }) }
+    for (const call of pending) {
+      call.resolve(call.method === 'assist.actions'
+        ? { actions: [{ title: 'Fix', edits: [{ line: 1, insertAtLineEnd: true, text: ';' }] }] }
+        : { actions: [{ title: 'Fix2', edits: [{ line: 1, column: 1, endLine: 1, endColumn: 1, newText: 'x' }] }] })
+    }
+    const result = await pendingResult
+    assert.equal(result, null, `${change} 变化后旧结果必须丢弃`)
+  }
+})
 
 function completionProviderOf(internals, language) {
   const providers = []

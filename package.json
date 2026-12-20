@@ -74,7 +74,7 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node scripts/selftest-client.mjs && node scripts/selftest-host.mjs && node scripts/selftest-host-fixes.mjs && node scripts/selftest-audit3.mjs && node scripts/selftest-lint.mjs && node scripts/selftest-worktree.mjs && node scripts/selftest-turns.mjs && node scripts/selftest-languages.mjs && node scripts/selftest-lsp-fixes.mjs && node scripts/selftest-assist-fixes.mjs && node scripts/test-editor.mjs && node scripts/test-client-races.mjs && node scripts/selftest-lsp-resilience.mjs && node scripts/selftest-regression-lsp.mjs && node scripts/selftest-terminal.mjs && node scripts/selftest-terminal-client.mjs && node scripts/test-chat-render.mjs",
+    "test": "node scripts/selftest-client.mjs && node scripts/selftest-host.mjs && node scripts/selftest-host-fixes.mjs && node scripts/selftest-audit3.mjs && node scripts/selftest-lint.mjs && node scripts/selftest-worktree.mjs && node scripts/selftest-turns.mjs && node scripts/selftest-languages.mjs && node scripts/selftest-lsp-fixes.mjs && node scripts/selftest-assist-fixes.mjs && node scripts/test-editor.mjs && node scripts/test-client-races.mjs && node scripts/selftest-lsp-resilience.mjs && node scripts/selftest-regression-lsp.mjs && node scripts/selftest-terminal.mjs && node scripts/selftest-terminal-client.mjs && node scripts/test-chat-render.mjs && node scripts/selftest-chat-code-fixes.mjs && node scripts/selftest-gitgraph-ref-fixes.mjs && node scripts/selftest-host-fs-fixes2.mjs && node scripts/selftest-host-runtime-fixes.mjs && node scripts/selftest-open-with-fixes.mjs && node scripts/selftest-turns-fixes.mjs",
     "build:client": "node scripts/build-client.mjs"
   },
   "repository": {

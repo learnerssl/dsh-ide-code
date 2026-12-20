@@ -54,27 +54,38 @@ export const OPEN_WITH_EXTENSIONS = [
   'xml', 'svg', 'csv', 'tsv', 'gitignore', 'editorconfig',
 ]
 
-let installPromise = null
+const installPromises = new Map()
 
-async function exists(path) {
+const defaultDeps = {
+  platform: process.platform,
+  fs: { access, cp, mkdir, readFile, rename, rm, stat, writeFile },
+  run,
+  openerApp: OPENER_APP,
+  winLauncherDir: WIN_LAUNCHER_DIR,
+  winScript: WIN_SCRIPT,
+  winVerbKey: WIN_VERB_KEY,
+  openerName: OPENER_NAME,
+}
+
+async function exists(path, fsImpl = defaultDeps.fs) {
   try {
-    await access(path, constants.F_OK)
+    await fsImpl.access(path, constants.F_OK)
     return true
   } catch {
     return false
   }
 }
 
-async function plistJson(path) {
-  const { stdout } = await run('plutil', ['-convert', 'json', '-o', '-', path], { timeout: 10000, maxBuffer: 8 * 1024 * 1024 })
+async function plistJson(path, deps = defaultDeps) {
+  const { stdout } = await deps.run('plutil', ['-convert', 'json', '-o', '-', path], { timeout: 10000, maxBuffer: 8 * 1024 * 1024 })
   return JSON.parse(stdout)
 }
 
-async function writePlist(path, value) {
+async function writePlist(path, value, deps = defaultDeps) {
   const jsonPath = `${path}.json`
-  await writeFile(jsonPath, JSON.stringify(value), 'utf8')
-  await run('plutil', ['-convert', 'xml1', jsonPath], { timeout: 10000 })
-  await rename(jsonPath, path)
+  await deps.fs.writeFile(jsonPath, JSON.stringify(value), 'utf8')
+  await deps.run('plutil', ['-convert', 'xml1', jsonPath], { timeout: 10000 })
+  await deps.fs.rename(jsonPath, path)
 }
 
 /** 生成 AppleScript applet：接收 Finder 的打开事件，把路径写入 pending 并唤起 DSH。 */
@@ -104,15 +115,45 @@ function openerScript() {
   ].join('\r')
 }
 
-async function buildOpenerApp() {
-  const tmpScript = join(tmpdir(), `ide-code-open-${process.pid}-${Date.now()}.applescript`)
-  const tmpApp = join(tmpdir(), `IdeCodeOpen-${process.pid}-${Date.now()}.app`)
+/**
+ * 安装判定：Info.plist 可解析且版本匹配，CFBundleExecutable 指向的 MacOS 可执行文件存在。
+ * 只看 Info.plist 会把覆盖安装中断留下的半成品当已安装，后续 ensure 永远跳过修复。
+ */
+export async function isMacOpenerComplete(appPath, version = PLUGIN_VERSION, deps = defaultDeps) {
+  const infoPath = join(appPath, 'Contents', 'Info.plist')
+  if (!(await exists(infoPath, deps.fs))) return false
+  let info
   try {
-    await writeFile(tmpScript, openerScript(), 'utf8')
-    await rm(tmpApp, { recursive: true, force: true })
-    await run('osacompile', ['-o', tmpApp, tmpScript], { timeout: 30000, maxBuffer: 8 * 1024 * 1024 })
+    info = await plistJson(infoPath, deps)
+  } catch {
+    return false
+  }
+  if (String(info?.CFBundleVersion ?? '') !== String(version)) return false
+  const executable = typeof info?.CFBundleExecutable === 'string' ? info.CFBundleExecutable.trim() : ''
+  if (executable === '' || executable === '.' || executable === '..' || executable.includes('/') || executable.includes('\\')) return false
+  try {
+    return (await deps.fs.stat(join(appPath, 'Contents', 'MacOS', executable))).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function buildOpenerApp(deps = defaultDeps) {
+  const f = deps.fs
+  const appPath = deps.openerApp
+  const parent = dirname(appPath)
+  const tag = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const tmpScript = join(tmpdir(), `ide-code-open-${tag}.applescript`)
+  /* 与目标同目录，rename 才是同卷原子操作；在旁路构造完整并校验通过前不动旧 app。 */
+  const tmpApp = join(parent, `.IdeCodeOpen-${tag}.app`)
+  const backupApp = join(parent, `.IdeCodeOpen-${tag}.old.app`)
+  try {
+    await f.writeFile(tmpScript, openerScript(), 'utf8')
+    await f.mkdir(parent, { recursive: true })
+    await f.rm(tmpApp, { recursive: true, force: true })
+    await deps.run('osacompile', ['-o', tmpApp, tmpScript], { timeout: 30000, maxBuffer: 8 * 1024 * 1024 })
     const infoPath = join(tmpApp, 'Contents', 'Info.plist')
-    const info = await plistJson(infoPath)
+    const info = await plistJson(infoPath, deps)
     info.CFBundleIdentifier = OPENER_ID
     info.CFBundleName = OPENER_NAME
     info.CFBundleDisplayName = OPENER_NAME
@@ -126,63 +167,67 @@ async function buildOpenerApp() {
       LSHandlerRank: 'Alternate',
       CFBundleTypeExtensions: OPEN_WITH_EXTENSIONS,
     }]
-    await writePlist(infoPath, info)
+    await writePlist(infoPath, info, deps)
     try {
-      await run('codesign', ['--force', '--deep', '-s', '-', tmpApp], { timeout: 30000 })
+      await deps.run('codesign', ['--force', '--deep', '-s', '-', tmpApp], { timeout: 30000 })
     } catch {
       /* ad-hoc 签名失败不阻塞 */
     }
-    await mkdir(dirname(OPENER_APP), { recursive: true })
-    await rm(OPENER_APP, { recursive: true, force: true })
-    await cp(tmpApp, OPENER_APP, { recursive: true })
+    if (!(await isMacOpenerComplete(tmpApp, PLUGIN_VERSION, deps))) throw new Error('生成的打开器不完整')
+    let hadOld = false
+    try {
+      await f.rename(appPath, backupApp)
+      hadOld = true
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    try {
+      await f.rename(tmpApp, appPath)
+    } catch (error) {
+      if (hadOld) await f.rename(backupApp, appPath).catch(() => {})
+      throw error
+    }
+    if (hadOld) await f.rm(backupApp, { recursive: true, force: true }).catch(() => {})
   } finally {
-    await rm(tmpScript, { force: true }).catch(() => {})
-    await rm(tmpApp, { recursive: true, force: true }).catch(() => {})
+    await f.rm(tmpScript, { force: true }).catch(() => {})
+    await f.rm(tmpApp, { recursive: true, force: true }).catch(() => {})
+    /* 替换失败且回滚也失败时，backupApp 是旧版唯一副本，保留它，绝不删除。 */
   }
 }
 
-async function lsregister(path, unregister = false) {
+async function lsregister(path, unregister = false, deps = defaultDeps) {
   const candidates = [
     '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',
     '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister',
   ]
   let binary = ''
   for (const candidate of candidates) {
-    if (await exists(candidate)) {
+    if (await exists(candidate, deps.fs)) {
       binary = candidate
       break
     }
   }
   if (binary === '') return false
-  await run(binary, unregister ? ['-u', path] : ['-f', path], { timeout: 20000, maxBuffer: 8 * 1024 * 1024 }).catch(() => undefined)
+  await deps.run(binary, unregister ? ['-u', path] : ['-f', path], { timeout: 20000, maxBuffer: 8 * 1024 * 1024 }).catch(() => undefined)
   return true
 }
 
 /** 确保 macOS 打开器已安装/更新（幂等）。 */
-async function ensureMacOpener() {
-  if (process.platform !== 'darwin') return { supported: false, installed: false, reason: '目前仅支持 macOS' }
-  if (installPromise !== null) return installPromise
-  installPromise = (async () => {
-    let installed = false
-    let currentVersion = ''
-    if (await exists(join(OPENER_APP, 'Contents', 'Info.plist'))) {
-      installed = true
-      try {
-        currentVersion = String((await plistJson(join(OPENER_APP, 'Contents', 'Info.plist'))).CFBundleVersion ?? '')
-      } catch {
-        currentVersion = ''
-      }
+export async function ensureMacOpener(deps = defaultDeps) {
+  if (deps.platform !== 'darwin') return { supported: false, installed: false, reason: '目前仅支持 macOS' }
+  const key = `mac:${deps.openerApp}`
+  if (installPromises.has(key)) return installPromises.get(key)
+  const promise = (async () => {
+    if (!(await isMacOpenerComplete(deps.openerApp, PLUGIN_VERSION, deps))) {
+      await buildOpenerApp(deps)
     }
-    if (installed !== true || currentVersion !== PLUGIN_VERSION) {
-      await buildOpenerApp()
-      installed = true
-    }
-    await lsregister(OPENER_APP)
-    return { supported: true, installed: true, appPath: OPENER_APP, version: PLUGIN_VERSION, extensions: OPEN_WITH_EXTENSIONS.length }
+    await lsregister(deps.openerApp, false, deps)
+    return { supported: true, installed: true, appPath: deps.openerApp, version: PLUGIN_VERSION, extensions: OPEN_WITH_EXTENSIONS.length }
   })().finally(() => {
-    installPromise = null
+    installPromises.delete(key)
   })
-  return installPromise
+  installPromises.set(key, promise)
+  return promise
 }
 
 /**
@@ -207,55 +252,125 @@ export function windowsOpenCommand(scriptPath = WIN_SCRIPT) {
   return `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${scriptPath}" "%1"`
 }
 
-/** 现有注册项里的版本号；空串表示没注册过。 */
-async function winOpenerVersion() {
+/** 现有注册项里的版本号与 command 默认值；空串表示没注册过。 */
+async function readWinRegistry(deps = defaultDeps) {
   try {
-    const { stdout } = await run(
+    const { stdout } = await deps.run(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
-        `$v = (Get-ItemProperty -Path '${WIN_VERB_KEY}' -ErrorAction SilentlyContinue).IdeCodeVersion; if ($v) { [string]$v } else { '' }`],
+        `$k = Get-ItemProperty -Path '${deps.winVerbKey}' -ErrorAction SilentlyContinue; $c = Get-ItemProperty -Path '${deps.winVerbKey}\\command' -ErrorAction SilentlyContinue; [pscustomobject]@{ version = [string]$k.IdeCodeVersion; command = [string]$c.'(default)' } | ConvertTo-Json -Compress`],
       { timeout: 10000, maxBuffer: 1024 * 1024 },
     )
-    return stdout.trim()
+    const parsed = JSON.parse(String(stdout).trim() || '{}')
+    return {
+      version: typeof parsed?.version === 'string' ? parsed.version : '',
+      command: typeof parsed?.command === 'string' ? parsed.command : '',
+    }
   } catch {
     /* 没有 powershell.exe（极端精简版 Windows）当未注册处理 */
-    return ''
+    return { version: '', command: '' }
+  }
+}
+
+/** 完整性判定：脚本存在 + 注册表版本匹配 + command 默认值非空。 */
+export async function inspectWinOpener(deps = defaultDeps) {
+  const scriptExists = await exists(deps.winScript, deps.fs)
+  const { version, command } = await readWinRegistry(deps)
+  return {
+    scriptExists,
+    version,
+    command,
+    complete: scriptExists && version === PLUGIN_VERSION && command.trim() !== '',
+  }
+}
+
+/** 注册表写入脚本：先写 command 默认值，最后写版本号，中断时不会留下“版本匹配但无命令”的状态。 */
+export function windowsRegisterScript(verbKey = WIN_VERB_KEY, openerName = OPENER_NAME) {
+  return [
+    `$key = '${verbKey}'`,
+    'New-Item -Force -Path $key | Out-Null',
+    `Set-ItemProperty -Path $key -Name '(default)' -Value '${openerName}'`,
+    "New-Item -Force -Path (Join-Path $key 'command') | Out-Null",
+    "Set-ItemProperty -Path (Join-Path $key 'command') -Name '(default)' -Value $env:IDE_OPEN_COMMAND",
+    "Set-ItemProperty -Path $key -Name 'IdeCodeVersion' -Value $env:IDE_OPEN_VERSION",
+  ].join('; ')
+}
+
+async function registerWinOpener(deps = defaultDeps) {
+  await deps.run(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', windowsRegisterScript(deps.winVerbKey, deps.openerName)],
+    {
+      timeout: 20000,
+      maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, IDE_OPEN_VERSION: PLUGIN_VERSION, IDE_OPEN_COMMAND: windowsOpenCommand(deps.winScript) },
+    },
+  )
+}
+
+/** 先在旁路写新脚本并校验，再改名替换旧脚本；返回 commit/rollback 供注册失败时还原。 */
+async function installWinScript(deps = defaultDeps) {
+  const f = deps.fs
+  const scriptPath = deps.winScript
+  const dir = dirname(scriptPath)
+  await f.mkdir(dir, { recursive: true })
+  const tag = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const tmpScript = join(dir, `.open-${tag}.ps1.tmp`)
+  const backupScript = join(dir, `.open-${tag}.ps1.old`)
+  const content = windowsOpenScript()
+  let hadOld = false
+  try {
+    await f.writeFile(tmpScript, content, 'utf8')
+    if ((await f.readFile(tmpScript, 'utf8')) !== content) throw new Error('Windows 打开脚本写入校验失败')
+    try {
+      await f.rename(scriptPath, backupScript)
+      hadOld = true
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    try {
+      await f.rename(tmpScript, scriptPath)
+    } catch (error) {
+      if (hadOld) await f.rename(backupScript, scriptPath).catch(() => {})
+      throw error
+    }
+    return {
+      commit: async () => {
+        if (hadOld) await f.rm(backupScript, { force: true }).catch(() => {})
+      },
+      rollback: async () => {
+        await f.rm(scriptPath, { force: true }).catch(() => {})
+        if (hadOld) await f.rename(backupScript, scriptPath).catch(() => {})
+      },
+    }
+  } catch (error) {
+    await f.rm(tmpScript, { force: true }).catch(() => {})
+    throw error
   }
 }
 
 /** 确保 Windows 右键打开项已安装/更新（幂等，用户级注册表）。 */
-async function ensureWinOpener() {
-  if (process.platform !== 'win32') return { supported: false, installed: false, reason: '仅 Windows 使用该实现' }
-  if (installPromise !== null) return installPromise
-  installPromise = (async () => {
-    const scriptExists = await exists(WIN_SCRIPT)
-    const currentVersion = await winOpenerVersion()
-    if (scriptExists !== true || currentVersion !== PLUGIN_VERSION) {
-      await mkdir(WIN_LAUNCHER_DIR, { recursive: true })
-      await writeFile(WIN_SCRIPT, windowsOpenScript(), 'utf8')
-      const script = [
-        `$key = '${WIN_VERB_KEY}'`,
-        'New-Item -Force -Path $key | Out-Null',
-        `Set-ItemProperty -Path $key -Name '(default)' -Value '${OPENER_NAME}'`,
-        "Set-ItemProperty -Path $key -Name 'IdeCodeVersion' -Value $env:IDE_OPEN_VERSION",
-        "New-Item -Force -Path (Join-Path $key 'command') | Out-Null",
-        "Set-ItemProperty -Path (Join-Path $key 'command') -Name '(default)' -Value $env:IDE_OPEN_COMMAND",
-      ].join('; ')
-      await run(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-        {
-          timeout: 20000,
-          maxBuffer: 4 * 1024 * 1024,
-          env: { ...process.env, IDE_OPEN_VERSION: PLUGIN_VERSION, IDE_OPEN_COMMAND: windowsOpenCommand(WIN_SCRIPT) },
-        },
-      )
+export async function ensureWinOpener(deps = defaultDeps) {
+  if (deps.platform !== 'win32') return { supported: false, installed: false, reason: '仅 Windows 使用该实现' }
+  const key = `win:${deps.winScript}`
+  if (installPromises.has(key)) return installPromises.get(key)
+  const promise = (async () => {
+    if (!(await inspectWinOpener(deps)).complete) {
+      const swap = await installWinScript(deps)
+      try {
+        await registerWinOpener(deps)
+        await swap.commit()
+      } catch (error) {
+        await swap.rollback()
+        throw error
+      }
     }
-    return { supported: true, installed: true, appPath: WIN_SCRIPT, version: PLUGIN_VERSION, extensions: OPEN_WITH_EXTENSIONS.length }
+    return { supported: true, installed: true, appPath: deps.winScript, version: PLUGIN_VERSION, extensions: OPEN_WITH_EXTENSIONS.length }
   })().finally(() => {
-    installPromise = null
+    installPromises.delete(key)
   })
-  return installPromise
+  installPromises.set(key, promise)
+  return promise
 }
 
 /** 删除 Windows 右键打开项与启动脚本。 */
@@ -418,7 +533,7 @@ export function register(router) {
     if (process.platform === 'win32') {
       return {
         supported: true,
-        installed: (await winOpenerVersion()) !== '',
+        installed: (await inspectWinOpener()).complete,
         appPath: WIN_SCRIPT,
         pendingPath: PENDING_FILE,
         extensions: OPEN_WITH_EXTENSIONS.length,
@@ -426,7 +541,7 @@ export function register(router) {
     }
     return {
       supported: true,
-      installed: await exists(OPENER_APP),
+      installed: await isMacOpenerComplete(OPENER_APP),
       appPath: OPENER_APP,
       pendingPath: PENDING_FILE,
       extensions: OPEN_WITH_EXTENSIONS.length,

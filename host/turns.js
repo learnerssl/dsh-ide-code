@@ -62,6 +62,35 @@ function safeJoin(root, rel) {
   return absolute
 }
 
+function isMissingPathError(error) {
+  return error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
+}
+
+function unsupportedSnapshotEntry(kind, error) {
+  const code = typeof error?.code === 'string' ? error.code : ''
+  return code === '' ? { unsupported: kind } : { unsupported: kind, code }
+}
+
+function isUnsupportedSnapshotEntry(entry) {
+  return entry !== null && typeof entry === 'object' && typeof entry.unsupported === 'string'
+}
+
+function isUnreadableDirEntry(entry) {
+  return isUnsupportedSnapshotEntry(entry) && entry.unsupported === 'unreadable-dir'
+}
+
+function baselineUnsupportedEntry(baseline, path) {
+  const exact = baseline?.[path]
+  if (isUnsupportedSnapshotEntry(exact)) return exact
+  let slash = path.lastIndexOf('/')
+  while (slash > 0) {
+    const ancestor = baseline?.[path.slice(0, slash)]
+    if (isUnreadableDirEntry(ancestor)) return ancestor
+    slash = path.lastIndexOf('/', slash - 1)
+  }
+  return null
+}
+
 async function assertRestorePath(abs, realRoot) {
   let parent = dirname(abs)
   let info = await lstat(parent).catch((error) => {
@@ -115,21 +144,18 @@ async function gitOut(root, args) {
   return stdout
 }
 
-async function listFiles(root) {
-  const inside = await gitOut(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')
-  if (inside.trim() === 'true') {
-    /* ls-files 在子目录运行输出相对当前目录的路径；-z 保留空格/中文且不做转义。 */
-    const out = await gitOut(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
-    return out.split('\0').filter((item) => item !== '')
-  }
+async function walkWorkspace(root, includeFiles) {
   const files = []
+  const blocked = []
   const queue = ['']
   while (queue.length > 0) {
     const relDir = queue.shift()
     let entries = []
     try {
       entries = await readdir(relDir === '' ? root : safeJoin(root, relDir), { withFileTypes: true })
-    } catch {
+    } catch (error) {
+      /* 目录不可读时整个子树都无法确认基线；记录标记，后续 diff/restore 必须保守拒绝而不是当成新增删除。 */
+      if (relDir !== '' && !isMissingPathError(error)) blocked.push({ rel: relDir, error })
       continue
     }
     for (const entry of entries) {
@@ -137,12 +163,33 @@ async function listFiles(root) {
       if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) queue.push(rel)
-      } else if (entry.isFile()) {
+      } else if (includeFiles && entry.isFile()) {
         files.push(rel)
       }
     }
   }
-  return files
+  return { paths: files, blocked }
+}
+
+async function listFiles(root) {
+  const inside = await gitOut(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')
+  if (inside.trim() === 'true') {
+    /* ls-files 在子目录运行输出相对当前目录的路径；-z 保留空格/中文且不做转义。 */
+    const out = await gitOut(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+    const paths = out.split('\0').filter((item) => item !== '')
+    const { blocked } = await walkWorkspace(root, false)
+    const kept = []
+    for (const item of blocked) {
+      let ignored = false
+      try {
+        await gitOut(root, ['check-ignore', '-q', '--', item.rel])
+        ignored = true
+      } catch {}
+      if (!ignored) kept.push(item)
+    }
+    return { paths, blocked: kept }
+  }
+  return await walkWorkspace(root, true)
 }
 
 async function ensureBlob(hash, buffer) {
@@ -176,8 +223,9 @@ async function snapshotWorkspace(root) {
 }
 
 async function snapshotWorkspaceLocked(root) {
-  const paths = await listFiles(root)
+  const { paths, blocked } = await listFiles(root)
   const entries = {}
+  for (const item of blocked) entries[item.rel] = unsupportedSnapshotEntry('unreadable-dir', item.error)
   let cursor = 0
   const worker = async () => {
     while (cursor < paths.length) {
@@ -190,21 +238,36 @@ async function snapshotWorkspaceLocked(root) {
       } catch {
         continue
       }
-      const info = await lstat(abs).catch(() => null)
-      if (info === null) continue
+      let info
+      try {
+        info = await lstat(abs)
+      } catch (error) {
+        if (!isMissingPathError(error)) entries[rel] = unsupportedSnapshotEntry('unreadable', error)
+        continue
+      }
       if (info.isSymbolicLink()) {
         let link
         try {
           link = await readlink(abs)
-          const targetInfo = await stat(abs).catch(() => null)
-          entries[rel] = { link, linkType: targetInfo?.isDirectory() ? 'dir' : 'file', mode: info.mode & 0o777 }
-        } catch {
+        } catch (error) {
+          if (!isMissingPathError(error)) entries[rel] = unsupportedSnapshotEntry('unreadable', error)
           continue
         }
+        const targetInfo = await stat(abs).catch(() => null)
+        entries[rel] = { link, linkType: targetInfo?.isDirectory() ? 'dir' : 'file', mode: info.mode & 0o777 }
         continue
       }
-      if (!info.isFile()) continue
-      const buffer = await readFile(abs)
+      if (!info.isFile()) {
+        entries[rel] = unsupportedSnapshotEntry('special')
+        continue
+      }
+      let buffer
+      try {
+        buffer = await readFile(abs)
+      } catch (error) {
+        if (!isMissingPathError(error)) entries[rel] = unsupportedSnapshotEntry('unreadable', error)
+        continue
+      }
       const hash = sha256(buffer)
       await ensureBlob(hash, buffer)
       entries[rel] = { hash, size: buffer.length, mode: info.mode & 0o777 }
@@ -358,9 +421,18 @@ function diffSnapshots(baseline, final, restoredPaths) {
   for (const path of keys) {
     const before = baseline[path]
     const after = final[path]
+    /* unreadable-dir 是目录快照标记，不是真实文件路径：只增删标记不产生文件改动。 */
+    if (isUnreadableDirEntry(before) && after === undefined) continue
+    if (isUnreadableDirEntry(after) && before === undefined) continue
     if (sameSnapshotEntry(before, after)) continue
-    const status = before === undefined ? 'A' : after === undefined ? 'D' : 'M'
+    const covering = baselineUnsupportedEntry(baseline, path)
+    const status = before === undefined ? (covering === null ? 'A' : 'M') : after === undefined ? 'D' : 'M'
     const entry = { path, status }
+    const unsupported = isUnsupportedSnapshotEntry(before) ? before : isUnsupportedSnapshotEntry(after) ? after : covering
+    if (unsupported !== null) {
+      entry.unsupported = unsupported.unsupported
+      if (typeof unsupported.code === 'string') entry.code = unsupported.code
+    }
     if (restored.has(path)) entry.restored = true
     changed.push(entry)
   }
@@ -403,6 +475,9 @@ async function prune(root) {
 function sameSnapshotEntry(left, right) {
   if (left === undefined || left === null || right === undefined || right === null) {
     return (left === undefined || left === null) && (right === undefined || right === null)
+  }
+  if (isUnsupportedSnapshotEntry(left) || isUnsupportedSnapshotEntry(right)) {
+    return isUnsupportedSnapshotEntry(left) && isUnsupportedSnapshotEntry(right) && left.unsupported === right.unsupported
   }
   if (left.link !== undefined || right.link !== undefined) {
     return left.link !== undefined && right.link !== undefined && left.link === right.link && left.linkType === right.linkType
@@ -503,16 +578,33 @@ async function endLocked(root, sessionId, expectedTurnId = '') {
 }
 
 async function currentSnapshotEntry(abs) {
-  const info = await lstat(abs).catch(() => null)
-  if (info === null) return null
+  let info
+  try {
+    info = await lstat(abs)
+  } catch (error) {
+    if (isMissingPathError(error)) return null
+    return unsupportedSnapshotEntry('unreadable', error)
+  }
   if (info.isSymbolicLink()) {
-    const link = await readlink(abs).catch(() => null)
-    if (link === null) return null
+    let link
+    try {
+      link = await readlink(abs)
+    } catch (error) {
+      if (isMissingPathError(error)) return null
+      return unsupportedSnapshotEntry('unreadable', error)
+    }
     const targetInfo = await stat(abs).catch(() => null)
     return { link, linkType: targetInfo?.isDirectory() ? 'dir' : 'file', mode: info.mode & 0o777 }
   }
-  if (!info.isFile()) return null
-  return { hash: sha256(await readFile(abs)), mode: info.mode & 0o777 }
+  if (!info.isFile()) return unsupportedSnapshotEntry('special')
+  let buffer
+  try {
+    buffer = await readFile(abs)
+  } catch (error) {
+    if (isMissingPathError(error)) return null
+    return unsupportedSnapshotEntry('unreadable', error)
+  }
+  return { hash: sha256(buffer), mode: info.mode & 0o777 }
 }
 
 async function restoreLocked(root, turnId, rawPath) {
@@ -543,9 +635,17 @@ async function restoreLocked(root, turnId, rawPath) {
   for (const path of targets) {
     const abs = safeJoin(root, path)
     await assertRestorePath(abs, realRoot)
+    const base = manifest.baseline?.[path]
+    if (baselineUnsupportedEntry(manifest.baseline, path) !== null) {
+      throw new ApiError('turn-restore-failed', `该文件在回合开始时不可读或不是常规文件，无法安全恢复：${path}`, 500)
+    }
     const current = await currentSnapshotEntry(abs)
     const expected = manifest.final?.[path]
-    if (!sameSnapshotEntry(current ?? undefined, expected ?? undefined)) conflicts.push(path)
+    const currentEntry = current ?? undefined
+    if (sameSnapshotEntry(currentEntry, expected ?? undefined)) continue
+    /* 内容已写回但 manifest 还没落盘（崩溃/写失败）时，磁盘已是基线；重试按已恢复处理，不能判冲突。 */
+    if (sameSnapshotEntry(currentEntry, base ?? undefined)) continue
+    conflicts.push(path)
   }
   if (conflicts.length > 0) {
     throw new ApiError('turn-conflict', `这些文件在回合结束后又被修改，未撤销：${conflicts.join('、')}`, 409)
@@ -560,33 +660,55 @@ async function restoreLocked(root, turnId, rawPath) {
       await withWriteLock(root, path, async () => {
         await assertRestorePath(abs, realRoot)
         const current = await currentSnapshotEntry(abs)
-        if (!sameSnapshotEntry(current ?? undefined, expected ?? undefined)) {
+        const currentEntry = current ?? undefined
+        const base = manifest.baseline?.[path]
+        const matchesBaseline = sameSnapshotEntry(currentEntry, base ?? undefined)
+        if (!sameSnapshotEntry(currentEntry, expected ?? undefined)) {
+          if (matchesBaseline) return
           throw new ApiError('turn-conflict', `该文件在撤销过程中被修改，未覆盖：${path}`, 409)
         }
-        const base = manifest.baseline?.[path]
+        if (baselineUnsupportedEntry(manifest.baseline, path) !== null) {
+          throw new ApiError('turn-restore-failed', `该文件在回合开始时不可读或不是常规文件，无法安全恢复：${path}`, 500)
+        }
         if (base === undefined) {
           await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
           return
         }
+        const dir = dirname(abs)
         if (base.link !== undefined) {
           if (typeof base.link !== 'string') throw new ApiError('turn-restore-failed', 'snapshot link is invalid', 500)
-          await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
-          await mkdir(dirname(abs), { recursive: true })
+          await mkdir(dir, { recursive: true })
+          const temp = join(dir, `.ide-ai-restore-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
           const linkType = process.platform === 'win32' && base.linkType === 'dir' ? 'junction' : undefined
-          await symlink(base.link, abs, linkType)
+          let tempLink = false
+          try {
+            /* 先建临时软链并 rename 原子替换，失败时原目标仍在，重试可继续。 */
+            await symlink(base.link, temp, linkType)
+            tempLink = true
+            if (process.platform === 'win32' && current?.link !== undefined) await unlink(abs)
+            await rename(temp, abs)
+            tempLink = false
+          } catch (error) {
+            if (tempLink) await unlink(temp).catch(() => {})
+            throw error
+          }
           return
         }
         if (typeof base.hash !== 'string' || !/^[a-f0-9]{64}$/.test(base.hash)) throw new ApiError('turn-restore-failed', 'snapshot hash is invalid', 500)
         const buffer = await readFile(join(blobsDir(), base.hash))
-        await mkdir(dirname(abs), { recursive: true })
-        /* rename 在 Windows 上不能覆盖符号链接；当前目标若还是软链，先移除链接本身（不跟随目标）。 */
-        if (current?.link !== undefined) await unlink(abs)
-        const temp = join(dirname(abs), `.ide-ai-restore-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
-        await writeFile(temp, buffer)
+        await mkdir(dir, { recursive: true })
+        const temp = join(dir, `.ide-ai-restore-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
+        let tempReady = false
         try {
+          /* 先写临时文件再 rename 原子替换；POSIX 的 rename 会替换软链本身，不需要预先删除目标。 */
+          await writeFile(temp, buffer)
+          tempReady = true
+          /* rename 在 Windows 上不能覆盖符号链接；临时文件就绪后才移除链接本身（不跟随目标）。 */
+          if (process.platform === 'win32' && current?.link !== undefined) await unlink(abs)
           await rename(temp, abs)
+          tempReady = false
         } catch (error) {
-          await unlink(temp).catch(() => {})
+          if (tempReady) await unlink(temp).catch(() => {})
           throw error
         }
         /* 撤销 = 回到回合开始前：内容用 baseline blob，权限也必须恢复 baseline 的 mode（不是 AI 改后的 final）。 */
@@ -663,6 +785,7 @@ export function register(router, env) {
     if (entry === undefined || entry === null) throw new ApiError('turn-path-not-found', '这个文件不在该回合的改动里', 404)
     const readSide = async (side) => {
       if (side === undefined || side === null) return ''
+      if (isUnsupportedSnapshotEntry(side)) throw new ApiError('turn-diff-unavailable', `该文件在快照时不可读或不是常规文件，无法预览：${side.unsupported}`, 422)
       if (typeof side.hash !== 'string' || !/^[a-f0-9]{64}$/.test(side.hash)) throw new ApiError('turn-diff-unavailable', 'AI 改动快照已损坏，无法预览', 422)
       let buffer
       try {

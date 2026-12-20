@@ -196,7 +196,7 @@ export function safeUploadName(rawName, platform = process.platform) {
 }
 
 /** Windows 保留设备名在任何路径段都会落进设备命名空间，进系统调用前挡掉。 */
-function assertNoWindowsReservedSegment(raw) {
+export function assertNoWindowsReservedSegment(raw) {
   if (process.platform !== 'win32') return
   for (const segment of String(raw).split(/[\\/]/)) {
     /* COM1:hidden 这类设备命名空间/ADS 形式不是合法相对路径段，直接拒绝 */
@@ -405,6 +405,12 @@ const SEARCH_KEEP_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'b
  * 就地替换正文用原子写：临时文件 + rename，避免进程崩溃或并发写留下半截文件。
  * revision 校验留给调用方（replace 是「读-改-写」，这里只保证写入不撕裂）。
  */
+/** 原子写/rename 的底层操作表：仅自测替换以注入失败；生产保持默认实现。 */
+export const fsOps = {
+  writeFile: (...args) => writeFile(...args),
+  chmod: (...args) => chmod(...args),
+  rename: (...args) => rename(...args),
+}
 async function writeTextAtomic(root, target, text) {
   /* 写到真实目标而不是软链本身：rename 到软链路径会把链接换成普通文件；
      临时文件与目标同目录、沿用原权限位，保持原子替换且不丢可执行位 */
@@ -412,12 +418,16 @@ async function writeTextAtomic(root, target, text) {
   if (actual === undefined || !withinRoot(root, actual)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const existing = await stat(actual)
   const temp = join(dirname(actual), `.${randomUUID()}.ide.tmp`)
-  await writeFile(temp, text, { encoding: 'utf8', flag: 'wx', mode: existing.mode & 0o7777 })
+  const mode = existing.mode & 0o7777
+  let created = false
   try {
-    await chmod(temp, existing.mode & 0o7777)
-    await rename(temp, actual)
+    await fsOps.writeFile(temp, text, { encoding: 'utf8', flag: 'wx', mode })
+    created = true
+    await fsOps.chmod(temp, mode)
+    await fsOps.rename(temp, actual)
   } catch (error) {
-    await rm(temp, { force: true })
+    /* 路径一旦确定，writeFile 也可能已建出半截 temp：非 EEXIST 一律清理，清理失败不掩盖原错误 */
+    if (created || error?.code !== 'EEXIST') await rm(temp, { force: true }).catch(() => undefined)
     throw error
   }
 }
@@ -677,13 +687,33 @@ const queueWrite = (key, task) => {
   })
   return run
 }
+/* 多键按字典序获取，避免两个方向相反的 rename 互相等待；重复键只锁一次。 */
+const queueWriteMany = (keys, task) => {
+  const ordered = [...new Set(keys)].sort()
+  const acquire = (index) => (index === ordered.length ? task() : queueWrite(ordered[index], () => acquire(index + 1)))
+  return acquire(0)
+}
+/* 锁键按平台大小写规则归并：Darwin/Windows 默认大小写不敏感，POSIX 保留原样。 */
+function normalizeLockKey(key) {
+  if (process.platform === 'win32') return key.replace(/\\/g, '/').replace(/\/+$/u, '').toLowerCase()
+  if (process.platform === 'darwin') return key.replace(/\/+$/u, '').toLowerCase()
+  return key
+}
+/* 已存在路径用 realpath；尚不存在的目标用 realpath(父目录)+叶子，与后续创建的路径对齐。 */
+async function canonicalLockKeyOf(absolute) {
+  const resolved = await realpath(absolute).catch(async () => {
+    const parent = await realpath(dirname(absolute)).catch(() => undefined)
+    return parent === undefined ? absolute : join(parent, basename(absolute))
+  })
+  return normalizeLockKey(resolved)
+}
 const canonicalWriteKey = async (root, rawPath) => {
   const absolute = await resolveProjectPath(root, rawPath)
-  return await realpath(absolute).catch(() => absolute)
+  return canonicalLockKeyOf(absolute)
 }
 export async function withWriteLock(root, rawPath, task) {
   /* 撤销/恢复会操作已删除或不存在的目标：解析不到真实路径时退回词法路径作队列键。 */
-  const key = await canonicalWriteKey(root, rawPath).catch(() => resolve(root, rawPath))
+  const key = await canonicalWriteKey(root, rawPath).catch(() => canonicalLockKeyOf(resolve(root, rawPath)))
   return queueWrite(key, task)
 }
 
@@ -993,12 +1023,15 @@ export function register(router, env) {
     const existing = await stat(target).catch(() => undefined)
     const temp = join(dirname(target), `.${randomUUID()}.ide.tmp`)
     /* 临时文件从创建瞬间就沿用原权限位，避免先默认权限写再 chmod 的敏感窗口 */
-    await writeFile(temp, body.content, { encoding: 'utf8', flag: 'wx', mode: existing === undefined ? 0o600 : existing.mode & 0o7777 })
-    if (existing !== undefined) await chmod(temp, existing.mode & 0o7777)
+    const mode = existing === undefined ? 0o600 : existing.mode & 0o7777
+    let created = false
     try {
-      await rename(temp, target)
+      await fsOps.writeFile(temp, body.content, { encoding: 'utf8', flag: 'wx', mode })
+      created = true
+      if (existing !== undefined) await fsOps.chmod(temp, mode)
+      await fsOps.rename(temp, target)
     } catch (error) {
-      await rm(temp, { force: true })
+      if (created || error?.code !== 'EEXIST') await rm(temp, { force: true }).catch(() => undefined)
       throw error
     }
     const saved = await stat(target)
@@ -1034,10 +1067,9 @@ export function register(router, env) {
     assertNoWindowsReservedSegment(body.nextPath)
     const source = await resolveProjectPath(root, body.path)
     const target = await resolveProjectPath(root, body.nextPath, { create: true })
-    /* 同一目标 key 的「判占 + rename」串行执行；大小写不敏感平台按小写归并别名 */
-    const parent = await realpath(dirname(target)).catch(() => dirname(target))
-    const leaf = process.platform === 'win32' || process.platform === 'darwin' ? basename(target).toLowerCase() : basename(target)
-    return queueWrite(join(parent, leaf), async () => {
+    /* 源与目标一起按规范键加锁：与 write/replace 串行，避免旧路径在 rename 后被并发保存复活 */
+    const lockKeys = await Promise.all([canonicalLockKeyOf(source), canonicalLockKeyOf(target)])
+    return queueWriteMany(lockKeys, async () => {
       /* lstat：悬空软链也占着目标名，access 会误判未占用并把它悄悄覆盖成普通文件 */
       const occupied = await lstat(target).then(() => true, (error) => {
         if (error !== null && typeof error === 'object' && error.code === 'ENOENT') return false
@@ -1046,7 +1078,7 @@ export function register(router, env) {
       /* 大小写不敏感文件系统（APFS / NTFS）上仅改大小写时 target 能访问到同一目录项，必须放行；
          真正不同的已存在文件仍拒绝覆盖 */
       if (occupied && !(await sameDirectoryEntry(source, target))) throw new ApiError('target-exists', '目标已存在', 409)
-      await rename(source, target)
+      await fsOps.rename(source, target)
       return { path: relativePath(root, target) }
     })
   })
@@ -1056,8 +1088,11 @@ export function register(router, env) {
     dropQuickFiles(root)
     const absolute = await resolveProjectPath(root, body.path)
     if (absolute === root) throw new ApiError('refuse', '不能删除项目根目录', 400)
-    await rm(absolute, { recursive: true, force: false })
-    return { ok: true }
+    const key = await canonicalLockKeyOf(absolute)
+    return queueWrite(key, async () => {
+      await rm(absolute, { recursive: true, force: false })
+      return { ok: true }
+    })
   })
 
   /**
@@ -1466,7 +1501,7 @@ export function register(router, env) {
         return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
       }
       /* 读-改-写整个落在同一规范路径写锁内：等待期间文件可能被并发 write/replace 改过，必须锁内重读 */
-      return queueWrite(await realpath(absolute).catch(() => absolute), async () => {
+      return queueWrite(await canonicalLockKeyOf(absolute), async () => {
         const info = await stat(absolute).catch(() => undefined)
         if (info === undefined || !info.isFile() || info.size > fileSizeLimit) {
           return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
@@ -1546,7 +1581,7 @@ export function register(router, env) {
       if (actual === undefined) continue
       /* 批量分支与单点分支共用同一把按 realpath 建的写锁：读取、替换、写回必须整体原子，
          否则并发 write/replace 会在 await 间隙互相覆盖或绕过 revision 校验 */
-      const outcome = await queueWrite(await realpath(actual).catch(() => actual), async () => {
+      const outcome = await queueWrite(await canonicalLockKeyOf(actual), async () => {
         const info = await stat(actual).catch(() => undefined)
         if (info === undefined || !info.isFile() || info.size > fileSizeLimit) return { kind: 'skip' }
         let buffer
