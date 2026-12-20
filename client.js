@@ -84,7 +84,6 @@ html[data-ide-usage] .ide-sidepanel .ide-panel-body{padding-bottom:calc(var(--id
 [data-ide-foot-dock="1"] .ide-footer-action{display:none!important}
 [data-ide-foot-dock="1"]{padding:0 2px!important}
 html[data-ide] [data-menu-material],
-html[data-ide] [data-menu-backing],
 html[data-ide] [role="menu"],
 html[data-ide] [role="listbox"],
 html[data-ide] [role="tooltip"],
@@ -131,6 +130,9 @@ html[data-ide] [role="dialog"] {
    这个全屏 portal 容器即使是空的，也会把整窗拖拽区挖掉。空的时候直接不渲染盒子。 */
 #ide-portal-root:empty{display:none!important}
 #ide-portal-root>*{pointer-events:auto}
+/* macOS 的 MenuSurface 会在 body 追加一块同尺寸的不透明原生毛玻璃底（data-menu-backing），
+   DOM 顺序在菜单表面之后；它必须始终低于菜单表面，否则同层级会盖住整个菜单内容，只剩空白底板。 */
+html[data-ide] [data-menu-backing]{z-index:2147483059!important}
 .ide-session-workspace-btn{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--ide-border);background:var(--ide-layer2);
   color:var(--ide-text-dim);border-radius:7px;padding:2px 8px;font:inherit;font-size:11.5px;cursor:pointer;max-width:260px}
 .ide-session-workspace-btn:hover{background:var(--ide-hover);color:var(--ide-text)}
@@ -165,7 +167,6 @@ html[data-ide-usage] .ide-sidepanel .ide-panel-body{padding-bottom:calc(var(--id
 [data-ide-foot-dock="1"] .ide-footer-action{display:none!important}
 [data-ide-foot-dock="1"]{padding:0 2px!important}
 html[data-ide] [data-menu-material],
-html[data-ide] [data-menu-backing],
 html[data-ide] [role="menu"],
 html[data-ide] [role="listbox"],
 html[data-ide] [role="tooltip"],
@@ -221,7 +222,6 @@ html[data-ide-usage] .ide-sidepanel .ide-panel-body{padding-bottom:calc(var(--id
 [data-ide-foot-dock="1"] .ide-footer-action{display:none!important}
 [data-ide-foot-dock="1"]{padding:0 2px!important}
 html[data-ide] [data-menu-material],
-html[data-ide] [data-menu-backing],
 html[data-ide] [role="menu"],
 html[data-ide] [role="listbox"],
 html[data-ide] [role="tooltip"],
@@ -277,7 +277,6 @@ html[data-ide-usage] .ide-sidepanel .ide-panel-body{padding-bottom:calc(var(--id
 [data-ide-foot-dock="1"] .ide-footer-action{display:none!important}
 [data-ide-foot-dock="1"]{padding:0 2px!important}
 html[data-ide] [data-menu-material],
-html[data-ide] [data-menu-backing],
 html[data-ide] [role="menu"],
 html[data-ide] [role="listbox"],
 html[data-ide] [role="tooltip"],

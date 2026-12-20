@@ -351,6 +351,34 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
     const entry = G0.SHORTCUTS.find((item) => item.action === action)
     return entry !== undefined && entry.shift === true
   }))
+  /* 帮助弹窗的键位文字与真实 shortcutAction 曾多次漂移：每一项在 mac 与 Windows 键位下都必须映射回自身。 */
+  {
+    const saved = G0.isMacPlatform
+    const bad = []
+    const toEvent = (entry, macMode) => {
+      const fallback = `${macMode ? `⌘${entry.shift === true ? '⇧' : ''}` : `Ctrl+${entry.shift === true ? 'Shift+' : ''}`}${String(entry.keys?.[0] ?? '').toUpperCase()}`
+      const first = String((macMode ? entry.macText : entry.otherText) ?? fallback).split(' / ')[0]
+      const ev = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, key: '', code: '' }
+      if (macMode) {
+        for (const [mark, field] of [['⌘', 'metaKey'], ['⌃', 'ctrlKey'], ['⌥', 'altKey'], ['⇧', 'shiftKey']]) if (first.includes(mark)) ev[field] = true
+      } else {
+        for (const part of first.split('+').slice(0, -1)) ev[{ Ctrl: 'ctrlKey', Alt: 'altKey', Shift: 'shiftKey' }[part]] = true
+      }
+      const token = macMode ? first.replace(/[⌘⌃⌥⇧]/g, '') : first.split('+').slice(-1)[0]
+      const named = { '↵': ['Enter', 'Enter'], Enter: ['Enter', 'Enter'], '←': ['ArrowLeft', 'ArrowLeft'], '→': ['ArrowRight', 'ArrowRight'], '`': ['`', 'Backquote'], '/': ['/', 'Slash'], '-': ['-', 'Minus'] }[token]
+      if (named !== undefined) { ev.key = named[0]; ev.code = named[1] } else { ev.key = macMode && ev.altKey ? '†' : token.toLowerCase(); ev.code = `Key${token.toUpperCase()}` }
+      return ev
+    }
+    try {
+      for (const macMode of [true, false]) {
+        G0.isMacPlatform = () => macMode
+        for (const entry of G0.SHORTCUTS) if (G0.shortcutAction(toEvent(entry, macMode)) !== entry.action) bad.push(`${macMode ? 'mac' : 'win'}:${entry.action}`)
+      }
+    } finally {
+      G0.isMacPlatform = saved
+    }
+    check('shortcut 表每一项在 mac 与 Windows 键位下都能映射回自身', bad.length === 0, bad.join(', '))
+  }
   /* 回归：1.14.0 把 IDE 快捷键写进 DSH 原生注册表，默认键位与内置命令冲突导致 web boot 失败。
      修复版不得调用 service.register，改为在 IDE 模式下改派内置命令的 resolve。 */
   check('shortcut native: no service.register call', typeof G0.ensureNativeIdeShortcuts === 'undefined')
@@ -1492,6 +1520,18 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     windowStub.addEventListener = saved.winAdd
     windowStub.removeEventListener = saved.winRemove
   }
+}
+
+/* macOS DSH 的 MenuSurface 会在 body 追加一块不透明原生毛玻璃 backing（DOM 在菜单表面之后），
+   插件不能把它抬到与菜单表面同层，否则整块 menu 只剩空白底板（菜单内容全被盖住）。 */
+{
+  const menuBlock = /html\[data-ide\] \[data-menu-material\][^{]*\{([^}]*)\}/.exec(code)
+  const backingRule = /html\[data-ide\] \[data-menu-backing\]\s*\{([^}]*)\}/.exec(code)
+  const menuZ = menuBlock === null ? NaN : Number(/z-index:\s*(\d+)/.exec(menuBlock[1])?.[1])
+  const backingZ = backingRule === null ? NaN : Number(/z-index:\s*(\d+)/.exec(backingRule[1])?.[1])
+  check('macOS 菜单原生 backing 层级低于菜单表面（避免空白弹层）',
+    Number.isFinite(menuZ) && Number.isFinite(backingZ) && backingZ < menuZ && !/\[data-menu-material\],\s*html\[data-ide\] \[data-menu-backing\]/.test(code),
+    JSON.stringify({ menuZ, backingZ }))
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)
