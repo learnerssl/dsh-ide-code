@@ -658,8 +658,10 @@ function normalizeLocations(root, result, allowExternal = false) {
   for (const item of raw) {
     if (item === null || typeof item !== 'object') continue
     const uri = typeof item.uri === 'string' ? item.uri : (typeof item.targetUri === 'string' ? item.targetUri : '')
-    const range = item.range !== null && typeof item.range === 'object' ? item.range : (item.targetRange ?? null)
-    if (uri === '' || range === null || typeof range !== 'object') continue
+    /* LocationLink 的 targetSelectionRange 才是标识符选区；targetRange 可能只覆盖整条声明/属性。 */
+    const range = [item.range, item.targetSelectionRange, item.targetRange]
+      .find((value) => value !== null && typeof value === 'object')
+    if (uri === '' || range === undefined) continue
     let absolute = ''
     try {
       absolute = fileURLToPath(uri)
@@ -858,9 +860,6 @@ async function completion(body, env) {
     const label = String(item?.label ?? '')
     if (label === '') continue
     const kind = Number.isInteger(item?.kind) ? item.kind : 0
-    const key = `${label}\u0000${kind}`
-    if (seen.has(key)) continue
-    seen.add(key)
     const next = {
       label,
       kind,
@@ -882,6 +881,10 @@ async function completion(body, env) {
     } else if (typeof item?.textEditText === 'string') {
       next.textEditText = item.textEditText
     }
+    /* 只按 label+kind 去重会把同名重载（不同签名/textEdit）折掉；按完整归一结果做稳定 key。 */
+    const key = JSON.stringify(next)
+    if (seen.has(key)) continue
+    seen.add(key)
     items.push(next)
     if (items.length >= 300) break
   }
@@ -1399,6 +1402,7 @@ export async function detectedWorkspaceLanguages(root) {
   if (has('Package.swift') || hasExt('.swift')) add('swift')
   if (has('pubspec.yaml') || hasExt('.dart')) add('dart')
   if (hasAny(['.luarc.json', '.stylua.toml', 'stylua.toml']) || hasExt('.lua')) add('lua')
+  if (hasExt('.sql')) add('sql')
   return out
 }
 

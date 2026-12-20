@@ -91,6 +91,7 @@ G.shortcutAction = function shortcutAction(event) {
   }
   if (event.shiftKey === true) {
     if (taskKey === true) return 'reopenClosedTab'
+    const slashKey = key === '/' || key === '?' || code === 'Slash'
     if (key === 'k') return 'deleteLine'
     if (key === 'e') return 'panelExplorer'
     if (key === 'f') return 'panelSearch'
@@ -103,7 +104,7 @@ G.shortcutAction = function shortcutAction(event) {
     if (key === 'w') return 'closeTab'
     if (key === 'l') return 'selectAllOccurrences'
     if (isBackquote) return 'newTerminal'
-    if (key === '/' || key === '?') return 'shortcuts'
+    if (slashKey) return 'shortcuts'
     if (key === 'enter' || code === 'Enter' || code === 'NumpadEnter') return 'commit'
     return null
   }
@@ -115,7 +116,7 @@ G.shortcutAction = function shortcutAction(event) {
   if (key === 'b') return 'toggleSidebar'
   if (key === 'w') return 'closeTab'
   if (key === 'e' || key === 'g' || key === 'u') return null
-  if (key === '/') return 'shortcuts'
+  if (key === '/' || code === 'Slash') return 'commentLine'
   if (key === '?') return 'shortcuts'
   return null
 }
@@ -215,6 +216,7 @@ let ideShortcutFiredLogsLeft = 40
 const IDE_SHORTCUT_COMMANDS = [
   { action: 'save', id: 'ide.ide.save', labelKey: 'shortcuts.save', code: 'KeyS', modifiers: ['primary'], regions: ['page', 'editable', 'terminal'] },
   { action: 'clearTerminal', id: 'ide.ide.clearTerminal', labelKey: 'shortcuts.clearTerminal', code: 'KeyK', modifiers: ['primary'], regions: ['page', 'editable', 'terminal'] },
+  { action: 'commentLine', id: 'ide.ide.commentLine', labelKey: 'shortcuts.commentLine', code: 'Slash', modifiers: ['primary'], regions: ['editable'] },
   { action: 'toggleTerminal', id: 'ide.ide.toggleTerminal', labelKey: 'shortcuts.toggleTerminal', code: 'KeyJ', modifiers: ['primary'], regions: ['page', 'editable', 'terminal'] },
   { action: 'toggleSidebar', id: 'ide.ide.toggleSidebar', labelKey: 'shortcuts.toggleSidebar', code: 'KeyB', modifiers: ['primary', 'shift'], regions: ['page', 'editable'] },
   { action: 'closeTab', id: 'ide.ide.closeTab', labelKey: 'shortcuts.closeTab', code: 'KeyW', modifiers: ['primary', 'shift'], regions: ['page', 'editable'] },
@@ -387,10 +389,11 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
       'page.close': 'closeTab',
       'edrv.reloadWindow': 'refresh',
       'edrv.toggleSidebar': 'toggleSidebar',
-      'shortcuts.open': 'shortcuts',
-      'edrv.toggleComment': 'shortcuts',
-      /* 桌面端 ⌘⇧P 被 main 进程截给「命令面板」，IDE 里直接接到我们自己的命令面板；
-         快捷键速查表仍走 ⌘/（'shortcuts.open' → 'shortcuts'） */
+      /* 原生「快捷键」与「切换注释」都可能占用主修饰键+/：IDE 里统一按行注释处理，
+         快捷键帮助只走主修饰键+Shift+/ 或状态栏按钮，不再和注释共用动作。 */
+      'shortcuts.open': 'commentLine',
+      'edrv.toggleComment': 'commentLine',
+      /* 桌面端 ⌘⇧P 被 main 进程截给「命令面板」，IDE 里直接接到我们自己的命令面板。 */
       'edrv.showCommands': 'commands',
       'edrv.searchInFiles': 'panelExplorer',
       'terminal.new': 'toggleTerminal',
@@ -824,9 +827,10 @@ G.SHORTCUTS = [
   { action: 'save', labelKey: 'shortcuts.save', keys: ['S'], shift: false },
   { action: 'commit', labelKey: 'shortcuts.commit', keys: ['Enter'], shift: true, macText: '⌘⇧↵', otherText: 'Ctrl+Shift+Enter' },
   { action: 'clearTerminal', labelKey: 'shortcuts.clearTerminal', keys: ['K'], shift: false },
+  { action: 'commentLine', labelKey: 'shortcuts.commentLine', keys: ['/'], shift: false },
   { action: 'toggleTerminal', labelKey: 'shortcuts.toggleTerminal', keys: ['J'], shift: false, macText: '⌘J / ⌃`', otherText: 'Ctrl+J / Ctrl+`' },
-  /* 这三个动作真实绑定都是 primary+shift（⌘B/⌘W/⌘/ 被 DSH 经典界面占用），
-     说明表以前写成不带 shift，和绑定表漂移了 */
+  /* 这些动作真实绑定都是 primary+shift（避免与 DSH 经典界面的 ⌘B/⌘W 等冲突），
+     说明表以前写成不带 shift，和绑定表漂移了；⌘/ 已改为行注释 */
   { action: 'toggleSidebar', labelKey: 'shortcuts.toggleSidebar', keys: ['B'], shift: true },
   { action: 'closeTab', labelKey: 'shortcuts.closeTab', keys: ['W'], shift: true },
   { action: 'panelExplorer', labelKey: 'shortcuts.explorer', keys: ['E'], shift: true },
@@ -835,7 +839,7 @@ G.SHORTCUTS = [
   { action: 'panelSsh', labelKey: 'shortcuts.ssh', keys: ['U'], shift: true },
   { action: 'panelProblems', labelKey: 'shortcuts.problems', keys: ['M'], shift: true },
   { action: 'newTerminal', labelKey: 'shortcuts.newTerminal', keys: ['`'], shift: true, macText: '⌃⇧`', otherText: 'Ctrl+Shift+`' },
-  { action: 'shortcuts', labelKey: 'shortcuts.help', keys: ['/'], shift: true },
+  { action: 'shortcuts', labelKey: 'shortcuts.help', keys: ['/'], shift: true, macText: '⌘⇧/', otherText: 'Ctrl+Shift+/' },
   { action: 'quickOpen', labelKey: 'palette.quickOpen', keys: ['P'], shift: false },
   { action: 'commands', labelKey: 'palette.palette', keys: ['P'], shift: true },
   { action: 'quickOutline', labelKey: 'palette.quickOutline', keys: ['O'], shift: true },

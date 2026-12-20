@@ -35,6 +35,28 @@ G.mentionOfPath = function mentionOfPath(path) {
   return /\s/u.test(rel) ? `@"${rel}"` : `@${rel}`
 }
 
+/** 两个工作区路径是否指向同一目录（Windows 盘符/路径大小写不敏感，尾斜杠不算差异）。 */
+G.sameWorkspacePath = function sameWorkspacePath(left, right) {
+  const norm = (value) => String(value ?? '').trim().replace(/\\/g, '/').replace(/\/+$/u, '')
+  const a = norm(left)
+  const b = norm(right)
+  if (a === '' || b === '') return false
+  return /^(?:[A-Za-z]:\/|\/\/)/u.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/** 选区引用附带当前编辑器缓冲里的文本，未保存修改也能准确交给 AI；超长截断。 */
+G.selectionContextText = function selectionContextText(reference, text) {
+  const prefix = String(reference ?? '')
+  const raw = String(text ?? '').replace(/\r\n?/gu, '\n')
+  if (raw.trim() === '') return prefix
+  const limit = 4000
+  const body = raw.length > limit ? raw.slice(0, limit) : raw
+  const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length))
+  const fence = '`'.repeat(Math.max(3, longestRun + 1))
+  const truncated = raw.length > limit ? `… 选区已截断：仅包含前 ${limit} / ${raw.length} 字符\n` : ''
+  return `${prefix.trimEnd()}\n${truncated}${fence}text\n${body}\n${fence}\n`
+}
+
 /** 把 Problems 快照压成引用给 AI 的纯文本：错误优先、带 @文件与行列、最多 50 条。 */
 G.problemsContextText = function problemsContextText(problems, onlyPath) {
   if (problems === null || typeof problems !== 'object') return ''
@@ -83,7 +105,7 @@ G.terminalContextText = function terminalContextText(selection) {
  * 最近一次任务的终端缓冲区末尾 → 对话上下文。
  * 只把命令名、标签和末尾输出交给 AI，不判断任务是否成功，也不自动发送。
  */
-G.terminalTaskOutputContext = function terminalTaskOutputContext(task, output) {
+G.terminalTaskOutputContext = function terminalTaskOutputContext(task, output, status) {
   const command = task !== null && typeof task === 'object' && typeof task.id === 'string' ? task.id.replace(/[\r\n]+/g, ' ').trim() : ''
   if (command === '') return ''
   const label = typeof task.label === 'string' && task.label.trim() !== '' ? task.label.trim() : command
@@ -105,7 +127,14 @@ G.terminalTaskOutputContext = function terminalTaskOutputContext(task, output) {
   const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length))
   const fence = '`'.repeat(Math.max(3, longestRun + 1))
   const title = label === command ? `任务：${command}` : `任务：${label}（${command}）`
-  return `最近一次任务输出（仅供排查，不代表任务成功）：\n${title}\n${truncated}${fence}text\n${body}\n${fence}\n`
+  let stateText = ''
+  if (status !== null && typeof status === 'object') {
+    if (status.started === false) stateText = '执行状态：命令已排队，尚未确认开始\n'
+    else if (status.exited !== true) stateText = '执行状态：运行中（尚未收到退出事件）\n'
+    else if (Number.isInteger(status.exitCode)) stateText = `退出码：${status.exitCode}\n`
+    else stateText = '执行状态：已结束（平台未提供退出码）\n'
+  }
+  return `最近一次任务输出（仅供排查，不代表任务成功）：\n${title}\n${stateText}${truncated}${fence}text\n${body}\n${fence}\n`
 }
 
 /** 取文件 sha256（hex）。 */

@@ -11,11 +11,12 @@
  */
 import { appendFileSync, createReadStream } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
-import { extname, isAbsolute, normalize, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { extname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
 
 /** 诊断日志：DSH 桌面壳里 logger 看不到，排查接口 400 全落这个文件。 */
-export const HOST_LOG_PATH = '/tmp/ide-host.log'
+export const HOST_LOG_PATH = join(tmpdir(), 'ide-host.log')
 /**
  * 上传接口的整包上限：文件内容走 base64 塞在一个 JSON body 里，8MB 默认上限
  * 会让「拖一个 10MB 文件」直接 413，与 fs.js 里声明的单文件上限也对不上。
@@ -357,7 +358,7 @@ export function createRouter(ctx) {
     /** 把全部路由挂到 webServer 生命周期上。 */
     mount() {
       ctx.on('webserver/request', async (req, res, next) => {
-        if (req.url?.startsWith('/ide-code/')) {
+        if (process.env.IDE_CODE_DEBUG === '1' && req.url?.startsWith('/ide-code/')) {
           hostLog('req', req.method, loggedUrl(req.url), 'host=', req.headers.host, 'origin=', req.headers.origin, 'sfs=', req.headers['sec-fetch-site'], 'cookie=', req.headers.cookie === undefined ? 'no' : 'yes')
         }
         await next()

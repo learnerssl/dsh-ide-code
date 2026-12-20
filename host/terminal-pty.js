@@ -95,8 +95,16 @@ export function tailByBytes(text, limit) {
 export class ReplayBuffer {
   /** @type {{ text: string, bytes: number, start: number }[]} */
   #entries = []
+  #head = 0
   #bytes = 0
   #totalBytes = 0
+
+  #compact() {
+    if (this.#head > 64 && this.#head * 2 >= this.#entries.length) {
+      this.#entries = this.#entries.slice(this.#head)
+      this.#head = 0
+    }
+  }
 
   constructor(limitBytes = REPLAY_LIMIT_BYTES) {
     this.limitBytes = Number.isSafeInteger(limitBytes) && limitBytes > 0 ? limitBytes : REPLAY_LIMIT_BYTES
@@ -109,7 +117,7 @@ export class ReplayBuffer {
 
   /** 保留窗口的绝对起始偏移。 */
   get retainedStart() {
-    return this.#entries.length === 0 ? this.#totalBytes : this.#entries[0].start
+    return this.#head >= this.#entries.length ? this.#totalBytes : this.#entries[this.#head].start
   }
 
   /** 历史写入的总字节数（绝对偏移上界）。 */
@@ -118,7 +126,7 @@ export class ReplayBuffer {
   }
 
   get size() {
-    return this.#entries.length
+    return this.#entries.length - this.#head
   }
 
   /** 追加一段解码后的输出。 */
@@ -130,20 +138,25 @@ export class ReplayBuffer {
       const tail = tailByBytes(text, this.limitBytes)
       const tailBytes = Buffer.byteLength(tail, 'utf8')
       this.#entries = [{ text: tail, bytes: tailBytes, start: this.#totalBytes - tailBytes }]
+      this.#head = 0
       this.#bytes = tailBytes
       return
     }
     this.#entries.push({ text, bytes, start: this.#totalBytes - bytes })
     this.#bytes += bytes
-    while (this.#bytes > this.limitBytes && this.#entries.length > 1) {
-      const removed = this.#entries.shift()
+    while (this.#bytes > this.limitBytes && this.#entries.length - this.#head > 1) {
+      const removed = this.#entries[this.#head]
+      this.#head += 1
       this.#bytes -= removed.bytes
     }
+    this.#compact()
   }
 
   /** 返回保留窗口内的完整文本。 */
   toString() {
-    return this.#entries.map((entry) => entry.text).join('')
+    let text = ''
+    for (let index = this.#head; index < this.#entries.length; index += 1) text += this.#entries[index].text
+    return text
   }
 
   /**
@@ -158,18 +171,22 @@ export class ReplayBuffer {
     if (offset === this.#totalBytes) return { text: '', lossy: false }
     const start = this.retainedStart
     if (offset < start) return { text: this.toString(), lossy: true }
-    for (let index = 0; index < this.#entries.length; index += 1) {
+    for (let index = this.#head; index < this.#entries.length; index += 1) {
       const entry = this.#entries[index]
       if (entry.start !== offset) continue
-      return { text: this.#entries.slice(index).map((item) => item.text).join(''), lossy: false }
+      let text = ''
+      for (let cursor = index; cursor < this.#entries.length; cursor += 1) text += this.#entries[cursor].text
+      return { text, lossy: false }
     }
     // 偏移落在某个 chunk 内部（正常流式下不会出现；仅当调用方计数与写入边界不一致时兜底）。
-    for (let index = 0; index < this.#entries.length; index += 1) {
+    for (let index = this.#head; index < this.#entries.length; index += 1) {
       const entry = this.#entries[index]
       if (offset < entry.start || offset > entry.start + entry.bytes) continue
       const within = Buffer.from(entry.text, 'utf8')
       const tail = within.subarray(offset - entry.start).toString('utf8')
-      return { text: [tail, ...this.#entries.slice(index + 1).map((item) => item.text)].join(''), lossy: false }
+      let text = tail
+      for (let cursor = index + 1; cursor < this.#entries.length; cursor += 1) text += this.#entries[cursor].text
+      return { text, lossy: false }
     }
     return { text: this.toString(), lossy: true }
   }
@@ -177,6 +194,7 @@ export class ReplayBuffer {
   /** 清空（历史绝对偏移保持不变，避免正在重连的客户端错位）。 */
   clear() {
     this.#entries = []
+    this.#head = 0
     this.#bytes = 0
   }
 }
@@ -189,6 +207,12 @@ async function defaultFileExists(path) {
   } catch {
     return false
   }
+}
+
+/** 平台默认交互式 shell：Windows 优先 COMSPEC，否则 powershell.exe；darwin 用 zsh，其余 bash。 */
+export function defaultShellPath(platform = process.platform, env = process.env) {
+  if (platform === 'win32') return typeof env.COMSPEC === 'string' && env.COMSPEC !== '' ? env.COMSPEC : 'powershell.exe'
+  return platform === 'darwin' ? '/bin/zsh' : '/bin/bash'
 }
 
 /**
@@ -217,11 +241,7 @@ export async function resolveShellPath(options = {}) {
   if (await usable(explicit)) return explicit.trim()
   if (await usable(preferred)) return preferred.trim()
   if (await usable(env.SHELL)) return env.SHELL.trim()
-  if (platform === 'win32') {
-    const comspec = typeof env.COMSPEC === 'string' && env.COMSPEC !== '' ? env.COMSPEC : 'powershell.exe'
-    return comspec
-  }
-  return platform === 'darwin' ? '/bin/zsh' : '/bin/bash'
+  return defaultShellPath(platform, env)
 }
 
 /**

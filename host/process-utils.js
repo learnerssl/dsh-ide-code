@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, extname, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 function isFile(file) {
@@ -44,21 +44,29 @@ export function resolveExecutable(command, root = '') {
   const value = String(command ?? '').trim()
   if (value === '') return ''
   const exts = pathExts()
-  const candidates = []
   const hasSep = value.includes('/') || value.includes('\\')
   if (isAbsolute(value) || hasSep) {
-    const bases = [value]
-    if (process.platform === 'win32' && extname(value) === '') for (const ext of exts) bases.push(`${value}${ext}`)
+    /* 带分隔符但非绝对（./bin/lsp、tools\fmt.exe）按 root 解析；root 为空用当前目录。 */
+    const baseValue = isAbsolute(value)
+      ? value
+      : resolve(typeof root === 'string' && root !== '' ? root : process.cwd(), value.replace(/\\/g, '/'))
+    const bases = [baseValue]
+    if (process.platform === 'win32' && extname(baseValue) === '') for (const ext of exts) bases.push(`${baseValue}${ext}`)
     for (const base of bases) if (isFile(base)) return base
     return ''
   }
   const dirs = dirsWith(root)
   for (const dir of dirs) {
+    /* 显式字面名优先：`foo.cmd` 不该被再拼后缀成 `foo.cmd.CMD`；已有扩展名时不再按 PATHEXT 探测。 */
+    const literal = join(dir, value)
+    if (isFile(literal)) return literal
+    if (process.platform !== 'win32' || extname(value) !== '') continue
     for (const ext of exts) {
       const file = join(dir, `${value}${ext}`)
       if (isFile(file)) return file
-      if (process.platform === 'win32' && ext === '' && isFile(join(dir, `${value}.exe`))) return join(dir, `${value}.exe`)
     }
+    const exe = join(dir, `${value}.exe`)
+    if (isFile(exe)) return exe
   }
   return ''
 }

@@ -1515,6 +1515,13 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
               { key: item.path, style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
               h('span', { className: 'ide-branch-tag' }, item.status === 'A' ? 'A' : item.status === 'D' ? 'D' : 'M'),
               h('span', { title: item.path, style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 } }, item.path),
+              typeof props.onOpenTurnDiff === 'function'
+                ? h(G.IconButton, {
+                    title: t('ai.viewDiff'),
+                    disabled: pending,
+                    onClick: () => props.onOpenTurnDiff(last, item),
+                  }, h(G.Icon, { name: 'code', size: 12 }))
+                : null,
               item.restored === true
                 ? h('span', { className: 'ide-hint' }, t('ai.restored'))
                 : h(G.IconButton, {
@@ -1996,6 +2003,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                   root,
                   refreshToken: props.refreshToken,
                   onRestored: () => { void refresh(); props.onChanged?.() },
+                  onOpenTurnDiff: props.onOpenTurnDiff,
                 }),
                 changes.length > 0 && (staged.length === 0 || unstaged.length > 0)
                   ? h('div', { className: 'ide-hint' }, staged.length === 0 ? t('git.autoStageHint') : t('git.commitStagedOnlyHint'))
@@ -2356,6 +2364,7 @@ G.GitPanel = function GitPanel(props) {
     onStatus: handleStatus,
     onOpenFile: props.onOpenFile,
     onOpenDiff: props.onOpenDiff,
+    onOpenTurnDiff: props.onOpenTurnDiff,
     onOpenBranches: props.onOpenBranches,
     onOpenGraph: props.onOpenGraph,
     onChanged: props.onChanged,
@@ -2416,7 +2425,7 @@ G.GitPanel = function GitPanel(props) {
       { style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } },
       repos === null
         ? h('div', { className: 'ide-panel-body' }, h(G.Empty, { title: t('common.loading') }))
-        : h(G.GitRepoDetail, {
+      : h(G.GitRepoDetail, {
             key: activeRepo !== null ? activeRepo.path : 'root',
             ...detailProps,
             repo: activeRepo,

@@ -653,6 +653,11 @@ G.IdeApp = function IdeApp(props) {
     }
   })
   const [project, setProject] = useState(null)
+  const sessionWorkspaceMismatch = useMemo(() => {
+    const root = typeof project?.root === 'string' ? project.root : ''
+    const cwd = typeof sessionCwd === 'string' ? sessionCwd : ''
+    return root !== '' && cwd !== '' && G.sameWorkspacePath(root, cwd) !== true
+  }, [project?.root, sessionCwd])
   /* 只列出「当前工作区」的会话：经典模式里会话归属工作区，切换工作区后历史应隔离 */
   const recentSessions = useMemo(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
@@ -2985,6 +2990,37 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [project, tabs])
 
+  /* AI 回合改动：Host 快照里的「回合前 ↔ 回合后」只读 diff，不经过 Git 暂存/还原流程 */
+  const openAiTurnDiff = useCallback(async (turn, file) => {
+    if (project === null || turn === null || typeof turn !== 'object' || typeof turn.turnId !== 'string' || file === null || typeof file !== 'object' || typeof file.path !== 'string') return
+    try {
+      const value = await G.api('ai.turnDiff', { root: project.root, turnId: turn.turnId, path: file.path })
+      const left = typeof value?.left === 'string' ? value.left : ''
+      const right = typeof value?.right === 'string' ? value.right : ''
+      const path = `ai-turn:${turn.turnId}:${file.path}`
+      const tab = {
+        path,
+        title: `${G.basename(file.path)}（AI 改动）`,
+        kind: 'diff',
+        content: right,
+        savedContent: right,
+        dirty: false,
+        language: typeof G.languageOfPath === 'function' ? G.languageOfPath(file.path) : 'plaintext',
+        size: right.length,
+        diff: { left, staged: false, editable: false },
+        diffKey: Date.now(),
+      }
+      setTabs((current) => {
+        const exists = current.some((item) => item.path === path)
+        return exists ? current.map((item) => (item.path === path ? { ...item, ...tab } : item)) : [...current, tab]
+      })
+      setActivePath(path)
+      setBanner('')
+    } catch (error) {
+      setBanner(G.errorText(error))
+    }
+  }, [project])
+
   /* 按块暂存 / 取消暂存：成功后重读 diff（最后一块处理完就关闭该 diff 标签），并刷新 Git 面板 */
   const stageDiffHunk = useCallback(async (path, hunk) => {
     if (project === null || hunk === null || typeof hunk !== 'object') return
@@ -3318,48 +3354,55 @@ G.IdeApp = function IdeApp(props) {
 
   /* 会话弹窗里选了别的工作区的会话：右侧会话保持不动，不再自动把 IDE 项目切过去 */
   const sessionPinnedRef = useRef(false)
+  const dockSyncRef = useRef('')
+  const switchSessionToProject = useCallback(async () => {
+    const root = typeof project?.root === 'string' ? project.root : ''
+    if (root === '') return false
+    try {
+      const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
+      if (ui === undefined || ui === null) return false
+      const listValue = await G.api('workspaces.list', {})
+      const list = Array.isArray(listValue?.workspaces) ? listValue.workspaces : []
+      const matched = list.find((item) => item !== null && G.sameWorkspacePath(item.path, root))
+      if (matched === undefined || typeof matched.id !== 'string') return false
+      let sessions = []
+      try {
+        const value = await G.api('workspaces.sessions', { path: root, currentSessionId: '' })
+        sessions = Array.isArray(value?.sessions) ? value.sessions : []
+      } catch {
+        sessions = []
+      }
+      if (sessions.length > 0 && typeof sessions[0].id === 'string' && typeof ui.openSession === 'function') {
+        ui.openSession(sessions[0].id)
+      } else if (typeof ui.openWorkspace === 'function') {
+        await ui.openWorkspace(matched.id)
+      } else {
+        return false
+      }
+      sessionPinnedRef.current = false
+      dockSyncRef.current = root
+      return true
+    } catch {
+      return false
+    }
+  }, [project?.root])
 
   /* ── 右侧 AI 面板与当前工作区保持一致 ─────────────────────────────────
    * ChatDock 停靠的是 DSH「主视图会话」，但主视图会话可能属于别的工作区
    * （重启恢复、手动切换会话后常见）。项目根变化时自动切到当前工作区的会话。 */
-  const dockSyncRef = useRef('')
   useEffect(() => {
     if (sessionPinnedRef.current === true) return undefined
     if (project === null || typeof project.root !== 'string' || project.root === '') return undefined
     if (dockSyncRef.current === project.root) return undefined
-    if (typeof sessionCwd === 'string' && sessionCwd !== '' && sessionCwd === project.root) {
+    if (typeof sessionCwd === 'string' && sessionCwd !== '' && G.sameWorkspacePath(sessionCwd, project.root) === true) {
       dockSyncRef.current = project.root
       return undefined
     }
     const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
-          if (ui === undefined || ui === null) return
-          const listValue = await G.api('workspaces.list', {})
-          const list = Array.isArray(listValue?.workspaces) ? listValue.workspaces : []
-          const matched = list.find((item) => item !== null && item.path === project.root)
-          if (matched === undefined || typeof matched.id !== 'string') return
-          let sessions = []
-          try {
-            const value = await G.api('workspaces.sessions', { path: project.root, currentSessionId: '' })
-            sessions = Array.isArray(value?.sessions) ? value.sessions : []
-          } catch {
-            sessions = []
-          }
-          if (sessions.length > 0 && typeof sessions[0].id === 'string' && typeof ui.openSession === 'function') {
-            ui.openSession(sessions[0].id)
-          } else if (typeof ui.openWorkspace === 'function') {
-            await ui.openWorkspace(matched.id)
-          }
-          dockSyncRef.current = project.root
-        } catch {
-          /* 同步失败不阻塞界面 */
-        }
-      })()
+      void switchSessionToProject()
     }, 400)
     return () => window.clearTimeout(timer)
-  }, [project?.root, sessionCwd])
+  }, [project?.root, sessionCwd, switchSessionToProject])
 
   /* ── 进入 IDE 时以「点进来的那个工作区」为准 ─────────────────────────
    * 经典模式下从工作区节点/菜单点「IDE编程」时，入口会把目标工作区写进
@@ -3427,7 +3470,8 @@ G.IdeApp = function IdeApp(props) {
       && tab.kind !== 'graph'
       && tab.kind !== 'history'
       && !tab.path.startsWith('ide-diff:')
-      && !tab.path.startsWith('ide-commit:'))
+      && !tab.path.startsWith('ide-commit:')
+      && !tab.path.startsWith('ai-turn:'))
     if (candidates.length === 0) return
     const missing = []
     await Promise.all(candidates.map(async (tab) => {
@@ -4190,47 +4234,69 @@ G.IdeApp = function IdeApp(props) {
       try {
         const value = await G.api('fs.read', { root, path })
         return value !== null && value !== undefined && typeof value.content === 'string' ? value.content : ''
-      } catch {
-        return ''
+      } catch (error) {
+        if (error?.code === 'not-found') return ''
+        throw error
       }
     }
-    let files = []
     try {
+      let files = []
       const value = await G.api('fs.files', { root })
       files = Array.isArray(value?.files) ? value.files.filter((path) => typeof path === 'string') : []
-    } catch {
-      files = []
+      const manifestPaths = files
+        .map((path) => path.replace(/\\/g, '/'))
+        .filter((path) => /(^|\/)package\.json$/.test(path)
+          && path !== 'package.json'
+          && !path.split('/').some((part) => part === 'node_modules' || part === '.git' || part === 'vendor'))
+        .sort((a, b) => a.split('/').length - b.split('/').length)
+        .slice(0, 100)
+      const failures = []
+      const [packageText, composerText, makefileText] = await Promise.all([
+        readText('package.json'),
+        readText('composer.json'),
+        readText('Makefile'),
+      ])
+      const manifests = await Promise.all(manifestPaths.map(async (path) => {
+        try {
+          return { path, text: await readText(path) }
+        } catch (error) {
+          failures.push(`${path}: ${G.errorText(error)}`)
+          return { path, text: '' }
+        }
+      }))
+      const items = G.taskItemsFromProject({
+        packageText,
+        composerText,
+        makefileText,
+        files,
+        manifests,
+      })
+      const last = readJson(ideLastTaskKey(root))
+      const rerun = last !== null && typeof last === 'object' && typeof last.id === 'string' && last.id.trim() !== ''
+        ? [{
+            key: '__rerun__',
+            id: '__rerun__',
+            label: t('tasks.rerunLast'),
+            detail: `${t('tasks.lastDetail')} · ${typeof last.label === 'string' && last.label !== '' ? last.label : last.id}`,
+          }]
+        : []
+      const retry = failures.length > 0
+        ? [{ key: '__retry__', id: '__retry__', label: t('tasks.retry'), detail: t('tasks.retryDetail') }]
+        : []
+      setPicker({
+        kind: 'tasks',
+        items: [...retry, ...rerun, ...items],
+        loading: false,
+        noticeText: failures.length > 0 ? t('tasks.partialFailed', { error: failures[0] }) : undefined,
+      })
+    } catch (error) {
+      setPicker({
+        kind: 'tasks',
+        items: [{ key: '__retry__', id: '__retry__', label: t('tasks.retry'), detail: t('tasks.retryDetail') }],
+        loading: false,
+        noticeText: t('tasks.loadFailed', { error: G.errorText(error) }),
+      })
     }
-    const manifestPaths = files
-      .map((path) => path.replace(/\\/g, '/'))
-      .filter((path) => /(^|\/)package\.json$/.test(path)
-        && path !== 'package.json'
-        && !path.split('/').some((part) => part === 'node_modules' || part === '.git' || part === 'vendor'))
-      .sort((a, b) => a.split('/').length - b.split('/').length)
-      .slice(0, 100)
-    const [packageText, composerText, makefileText, manifests] = await Promise.all([
-      readText('package.json'),
-      readText('composer.json'),
-      readText('Makefile'),
-      Promise.all(manifestPaths.map(async (path) => ({ path, text: await readText(path) }))),
-    ])
-    const items = G.taskItemsFromProject({
-      packageText,
-      composerText,
-      makefileText,
-      files,
-      manifests,
-    })
-    const last = readJson(ideLastTaskKey(root))
-    const rerun = last !== null && typeof last === 'object' && typeof last.id === 'string' && last.id.trim() !== ''
-      ? [{
-          key: '__rerun__',
-          id: '__rerun__',
-          label: t('tasks.rerunLast'),
-          detail: `${t('tasks.lastDetail')} · ${typeof last.label === 'string' && last.label !== '' ? last.label : last.id}`,
-        }]
-      : []
-    setPicker({ kind: 'tasks', items: [...rerun, ...items], loading: false })
   }, [project, t, cancelSymbolSearch])
 
   /**
@@ -4377,36 +4443,21 @@ G.IdeApp = function IdeApp(props) {
       if (next !== undefined) activateTab(next.path)
     },
     shortcutsDialog: () => setShortcutsOpen((open) => open === false),
-    shortcuts: () => {
-      // 编辑器内 ⌘/ 是「切换行注释」（VS Code 一致），其他位置才打开快捷键列表
+    shortcuts: () => setShortcutsOpen((open) => open === false),
+    commentLine: () => {
+      // 主修饰键+/ 只切换行注释；不在编辑器内时不拦截其他界面行为。
       const editorFocused = editorFocusedRef.current || (typeof G.isEditorFocused === 'function' && G.isEditorFocused())
+      if (editorFocused !== true) return
       try {
-        if (window.__ideCmdSlashLogs === undefined) window.__ideCmdSlashLogs = 20
-        if (window.__ideCmdSlashLogs > 0) {
-          window.__ideCmdSlashLogs -= 1
-          const active = document.activeElement
-          void G.api('dev.log', {
-            message: `cmd-slash branch editorFocused=${editorFocused} active=${active === null || active === undefined ? 'null' : `${String(active.tagName ?? '?')}.${String(active.className ?? '').slice(0, 60)}`}`,
-          }).catch(() => {})
+        const controller = G.__ideEditorController
+        if (controller !== null && controller !== undefined && typeof controller.comment === 'function') {
+          controller.comment()
+          return
         }
       } catch {
-        /* ignore */
+        /* 退回 bus 通道 */
       }
-      if (editorFocused) {
-        try {
-          const controller = G.__ideEditorController
-          if (controller !== null && controller !== undefined && typeof controller.comment === 'function') {
-            const ok = controller.comment()
-            void G.api('dev.log', { message: `cmd-slash comment-controller ok=${ok === true}` }).catch(() => {})
-            return
-          }
-        } catch {
-          /* 退回 bus 通道 */
-        }
-        G.bus.emit('editor:command', 'editor.action.commentLine')
-        return
-      }
-      setShortcutsOpen((open) => open === false)
+      G.bus.emit('editor:command', 'editor.action.commentLine')
     },
     /* ── 第一/二梯队新增动作 ─────────────────────────────────────────── */
     quickOpen: () => { void openPickerFiles() },
@@ -4423,6 +4474,10 @@ G.IdeApp = function IdeApp(props) {
       void openLspGuide()
     },
     insertSelectionRef: () => {
+      if (sessionWorkspaceMismatch) {
+        setBanner(t('ref.workspaceMismatch'))
+        return
+      }
       const controller = G.__ideEditorController
       const range = controller !== null && controller !== undefined && typeof controller.selectionRef === 'function'
         ? controller.selectionRef()
@@ -4435,7 +4490,8 @@ G.IdeApp = function IdeApp(props) {
       const end = Math.max(range.startLine, range.endLine)
       const suffix = start === end ? ` L${start}` : ` L${start}-${end}`
       const reference = `${G.mentionOfPath(activePath)}${suffix} `
-      const inserted = G.insertIntoComposer(reference)
+      const payload = G.selectionContextText(reference, range.text)
+      const inserted = G.insertIntoComposer(payload)
       /* 输入框不在场（例如会话面板被收起）时退回剪贴板，别让快捷键看起来没反应 */
       if (inserted !== true) {
         try {
@@ -4443,7 +4499,7 @@ G.IdeApp = function IdeApp(props) {
             setBanner(t('ref.copyFailed'))
             return
           }
-          navigator.clipboard.writeText(reference).then(
+          navigator.clipboard.writeText(payload).then(
             () => setBanner(t('ref.copied')),
             () => setBanner(t('ref.copyFailed')),
           )
@@ -4458,7 +4514,7 @@ G.IdeApp = function IdeApp(props) {
       if (typeof G.focusComposer === 'function') G.focusComposer()
       window.setTimeout(() => { setBanner('') }, 2400)
     },
-  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, reopenClosedTab, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, openLspGuide, project, t, activateTab, navigateHistory])
+  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, reopenClosedTab, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, openLspGuide, project, t, activateTab, navigateHistory, sessionWorkspaceMismatch])
 
   /** 选择器选中后的分派：文件 → 打开；命令 → 跑对应 handler；任务 → 丢进终端。 */
   const onPickerPick = useCallback((item) => {
@@ -4480,10 +4536,11 @@ G.IdeApp = function IdeApp(props) {
       return
     }
     if (kind === 'tasks') {
-      if (item.key === '__rerun__' || item.id === '__rerun__') rerunTask()
+      if (item.key === '__retry__' || item.id === '__retry__') void openTaskPicker()
+      else if (item.key === '__rerun__' || item.id === '__rerun__') rerunTask()
       else runTerminalTask(item)
     }
-  }, [picker, openFileAt, ideShortcutHandlers, rerunTask, runTerminalTask, cancelSymbolSearch])
+  }, [picker, openFileAt, ideShortcutHandlers, rerunTask, runTerminalTask, openTaskPicker, cancelSymbolSearch])
   G.useIdeShortcuts(ideShortcutHandlers)
 
   /* 原生快捷键服务派发到当前 App 的动作表（IDE 模式内有效）。 */
@@ -4601,6 +4658,7 @@ G.IdeApp = function IdeApp(props) {
         onStatus: setGitStatus,
         onOpenFile: (path) => void openFile(path),
         onOpenDiff: (change) => void openDiffForChange(change),
+        onOpenTurnDiff: (turn, item) => void openAiTurnDiff(turn, item),
         onOpenBranches: (event, repo) => openBranchMenu(event, repo),
         onOpenGraph: (repo) => openGitGraph(repo),
         onChanged: () => { setRefreshToken((token) => token + 1) },
@@ -4729,6 +4787,10 @@ G.IdeApp = function IdeApp(props) {
   /** 首次引导「选中代码发给 AI」卡片：没有文件/选区就说明下一步，不偷偷失败。 */
   const onboardingAi = () => {
     const key = shortcutKeyOf('insertSelectionRef')
+    if (sessionWorkspaceMismatch) {
+      setBanner(t('ref.workspaceMismatch'))
+      return
+    }
     if (typeof activePath !== 'string' || activePath === '') {
       setBanner(t('onboarding.aiNeedFile', { key }))
       void openPickerFiles()
@@ -4743,7 +4805,7 @@ G.IdeApp = function IdeApp(props) {
     const start = Math.min(range.startLine, range.endLine)
     const end = Math.max(range.startLine, range.endLine)
     const suffix = start === end ? ` L${start}` : ` L${start}-${end}`
-    if (G.insertIntoComposer(`${G.mentionOfPath(activePath)}${suffix} `) !== true) {
+    if (G.insertIntoComposer(G.selectionContextText(`${G.mentionOfPath(activePath)}${suffix} `, range.text)) !== true) {
       setBanner(t('context.insertFailed'))
       return
     }
@@ -5072,6 +5134,9 @@ G.IdeApp = function IdeApp(props) {
                 backdrop: backdropActive,
                 theme: uiTheme,
                 sessionTitle,
+                sessionCwd,
+                workspaceMismatch: sessionWorkspaceMismatch,
+                onSwitchSessionToProject: () => { void switchSessionToProject() },
                 onOpenSessions: () => setSessionsOpen(true),
                 onInsertCode: insertCode,
               }),
@@ -5196,7 +5261,7 @@ G.IdeApp = function IdeApp(props) {
         title: t('shortcuts.title'),
         style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px' },
         onClick: () => setShortcutsOpen(true),
-      }, G.isMacPlatform() ? '⌘/' : 'Ctrl+/'),
+      }, G.isMacPlatform() ? '⌘⇧/' : 'Ctrl+Shift+/'),
       h('span', { className: 'ide-status-item' }, t('status.encoding')),
     ),
     ),
@@ -5229,7 +5294,7 @@ G.IdeApp = function IdeApp(props) {
           mode: picker.kind === 'files' ? 'fuzzy' : 'text',
           filterLocally: picker.kind === 'symbols' ? false : undefined,
           loadingText: picker.kind === 'symbols' ? t('symbols.loading') : undefined,
-          noticeText: picker.kind === 'symbols' && picker.truncated === true ? t('symbols.truncated') : undefined,
+          noticeText: picker.noticeText ?? (picker.kind === 'symbols' && picker.truncated === true ? t('symbols.truncated') : undefined),
           onQueryChange: picker.kind === 'symbols' ? handleSymbolQuery : undefined,
           items: picker.items ?? [],
           loading: picker.loading === true,
@@ -5674,6 +5739,7 @@ G.IdeApp = function IdeApp(props) {
             showEmpty: true,
             showRefresh: true,
             onRestored: () => setGitRefreshToken((token) => token + 1),
+            onOpenTurnDiff: (turn, item) => void openAiTurnDiff(turn, item),
           }),
         ),
         h(

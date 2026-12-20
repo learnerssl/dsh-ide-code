@@ -13,6 +13,7 @@ import { ApiError, badRequest } from './context.js'
 
 const run = promisify(execFile)
 const MAX_BUFFER = 32 * 1024 * 1024
+const MAX_DIFF_BYTES = 512 * 1024
 const MAX_TURNS = 10
 const HISTORY_FILE = 'history.json'
 const SKIP_DIRS = new Set([
@@ -524,6 +525,38 @@ export function register(router, env) {
       last: history[0] ?? null,
       history,
     }
+  })
+
+  router.method('ai.turnDiff', async (body) => {
+    const root = projectRoot(body)
+    const turnId = typeof body.turnId === 'string' ? body.turnId : ''
+    const path = typeof body.path === 'string' ? body.path : ''
+    if (!validTurnId(turnId)) throw badRequest('turnId is invalid')
+    safeJoin(root, path)
+    const manifest = await readManifest(root, turnId)
+    if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合', 404)
+    const entry = Array.isArray(manifest.changed) ? manifest.changed.find((item) => item.path === path) : null
+    if (entry === undefined || entry === null) throw new ApiError('turn-path-not-found', '这个文件不在该回合的改动里', 404)
+    const readSide = async (side) => {
+      if (side === undefined || side === null) return ''
+      if (typeof side.hash !== 'string' || !/^[a-f0-9]{64}$/.test(side.hash)) throw new ApiError('turn-diff-unavailable', 'AI 改动快照已损坏，无法预览', 422)
+      let buffer
+      try {
+        buffer = await readFile(join(blobsDir(), side.hash))
+      } catch {
+        throw new ApiError('turn-diff-unavailable', 'AI 改动快照已损坏，无法预览', 422)
+      }
+      if (buffer.length > MAX_DIFF_BYTES || buffer.includes(0)) throw new ApiError('turn-diff-unavailable', '该文件是二进制或超过 512KB，无法在编辑器中预览', 422)
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+      } catch {
+        throw new ApiError('turn-diff-unavailable', '该文件是二进制或无法按 UTF-8 解码，不能在编辑器中预览', 422)
+      }
+    }
+    const baseline = manifest.baseline !== null && typeof manifest.baseline === 'object' ? manifest.baseline[path] : undefined
+    const final = manifest.final !== null && typeof manifest.final === 'object' ? manifest.final[path] : undefined
+    const [left, right] = await Promise.all([readSide(baseline), readSide(final)])
+    return { ok: true, path, status: entry.status, left, right }
   })
 
   router.method('ai.turnRestore', async (body) => {

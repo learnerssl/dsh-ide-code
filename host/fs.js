@@ -219,12 +219,14 @@ export function clipboardFilePaths(text) {
     .filter((line) => line !== '')
 }
 
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)$/i
 /** 上传文件名清洗：去控制字符、取末段，Windows 额外替换非法字符并去尾部空格/点。 */
 export function safeUploadName(rawName, platform = process.platform) {
   const leaf = String(rawName ?? '').split(/[/\\]/).filter(Boolean).pop() || ''
   let base = leaf.replace(/[\u0000-\u001f\u007f]/g, '')
   if (platform === 'win32') base = base.replace(/[<>:"/\\|?*]/g, '_').replace(/[ .]+$/g, '')
   base = base.trim()
+  if (platform === 'win32' && WINDOWS_RESERVED_NAME.test(base.split('.')[0].trim())) base = `_${base}`
   return base === '' || base === '.' || base === '..' ? 'file' : base
 }
 
@@ -293,27 +295,32 @@ function normalizePathInput(raw) {
 export async function resolveProjectPath(root, raw, { create = false } = {}) {
   if (typeof raw !== 'string') throw badRequest('path must be a string')
   const normalized = normalizePathInput(raw)
-  if (isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized)) throw new ApiError('path-invalid', '不允许绝对路径', 400)
-  const absolute = resolve(root, normalized === '' ? '.' : normalized)
-  if (!withinRoot(root, absolute)) {
-    throw new ApiError('path-outside', '路径超出项目范围', 403)
+  for (const candidate of raw === normalized ? [raw] : [raw, normalized]) {
+    if (isAbsolute(candidate) || /^[A-Za-z]:/.test(candidate)) throw new ApiError('path-invalid', '不允许绝对路径', 400)
   }
-  if (create) {
-    const parent = await realpath(dirname(absolute)).catch(() => {
-      throw new ApiError('parent-missing', '父目录不存在', 404)
-    })
-    if (!withinRoot(root, parent)) {
-      throw new ApiError('path-outside', '父目录超出项目范围', 403)
+  const resolveWithin = async (value) => {
+    const absolute = resolve(root, value === '' ? '.' : value)
+    if (!withinRoot(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+    if (create) {
+      const parent = await realpath(dirname(absolute)).catch(() => {
+        throw new ApiError('parent-missing', '父目录不存在', 404)
+      })
+      if (!withinRoot(root, parent)) throw new ApiError('path-outside', '父目录超出项目范围', 403)
+      return absolute
     }
-  } else {
-    const actual = await realpath(absolute).catch(() => {
-      throw new ApiError('not-found', `路径不存在：${raw}`, 404)
-    })
-    if (!withinRoot(root, actual)) {
-      throw new ApiError('path-outside', '路径超出项目范围', 403)
-    }
+    const actual = await realpath(absolute).catch(() => undefined)
+    if (actual === undefined) return undefined
+    if (!withinRoot(root, actual)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+    return absolute
   }
-  return absolute
+  /* macOS/Linux 允许文件名含反斜杠：原始路径安全且真实存在时优先按字面解析，其余回退归一化（Windows 客户端路径）。 */
+  if (!create && raw !== normalized && !raw.split(/[\\/]/).includes('..')) {
+    const literal = await resolveWithin(raw)
+    if (literal !== undefined) return literal
+  }
+  const resolved = await resolveWithin(normalized)
+  if (resolved !== undefined) return resolved
+  throw new ApiError('not-found', `路径不存在：${raw}`, 404)
 }
 
 /** 解析全部软链后的真实路径；解析失败或落在项目外时返回 undefined（搜索/替换跳过该候选）。 */
@@ -770,7 +777,7 @@ export function register(router, env) {
     const root = await projectOf(env, body)
     const absolute = await resolveProjectPath(root, typeof body.path === 'string' ? body.path : '')
     const values = (await readdir(absolute, { withFileTypes: true })).filter((item) => item.name !== '.git')
-    const rows = await Promise.all(values.slice(0, LIST_LIMIT).map(async (item) => {
+    const rows = await mapBounded(values.slice(0, LIST_LIMIT), 16, async (item) => {
       const full = join(absolute, item.name)
       const entry = { name: item.name, path: relativePath(root, full), kind: item.isDirectory() ? 'dir' : 'file' }
       try {
@@ -781,7 +788,7 @@ export function register(router, env) {
         /* 权限/竞态：忽略详情 */
       }
       return entry
-    }))
+    })
     rows.sort((a, b) => {
       if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1
       return a.name.localeCompare(b.name, undefined, { numeric: true })

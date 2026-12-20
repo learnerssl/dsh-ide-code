@@ -294,7 +294,8 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
     G0.shortcutAction(mod({ key: 'h', code: 'KeyH', shiftKey: true })) === 'panelSsh')
   check('shortcut: Cmd/Ctrl+Shift+F = panelSearch', G0.shortcutAction(mod({ key: 'f', code: 'KeyF', shiftKey: true })) === 'panelSearch')
   check('shortcut: Shift+Cmd/Ctrl+` = newTerminal', G0.shortcutAction(mod({ code: 'Backquote', shiftKey: true })) === 'newTerminal')
-  check('shortcut: Cmd/Ctrl+/ = shortcuts help', G0.shortcutAction(mod({ key: '/', code: 'Slash' })) === 'shortcuts')
+  check('shortcut: Cmd/Ctrl+/ = toggle line comment', G0.shortcutAction(mod({ key: '/', code: 'Slash' })) === 'commentLine')
+  check('shortcut: Cmd/Ctrl+Shift+/ = shortcuts help', G0.shortcutAction(mod({ key: '/', code: 'Slash', shiftKey: true })) === 'shortcuts')
   check('shortcut: Cmd/Ctrl+T = workspace symbol', G0.shortcutAction(mod({ key: 't', code: 'KeyT' })) === 'workspaceSymbol')
   check('shortcut: Alt+Cmd/Ctrl+T = rerun last task', G0.shortcutAction(mod({ key: 't', code: 'KeyT', altKey: true })) === 'rerunTask')
   {
@@ -331,6 +332,7 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
     G0.isMacPlatform = savedIsMac
   }
   check('shortcut list has clearTerminal', Array.isArray(G0.SHORTCUTS) && G0.SHORTCUTS.some((entry) => entry.action === 'clearTerminal'))
+  check('shortcut list advertises commentLine on primary+/', Array.isArray(G0.SHORTCUTS) && G0.SHORTCUTS.some((entry) => entry.action === 'commentLine' && entry.shift === false && Array.isArray(entry.keys) && entry.keys.join('') === '/'))
   check('shortcut key text renders', mac ? G0.shortcutKeyText(G0.SHORTCUTS[0]) === '⌘S' : G0.shortcutKeyText(G0.SHORTCUTS[0]) === 'Ctrl+S', G0.shortcutKeyText(G0.SHORTCUTS[0]))
   /* 删文件 / 还原改动 / 文件消失时，缓冲区要按路径（含目录前缀）一起丢弃 */
   const dropped = G0.bufferPathsToDrop([{ path: 'dir/a.js' }, { path: 'dir/b/c.js' }, { path: 'dirx.js' }, null], 'dir')
@@ -1210,7 +1212,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('图标悬停提示全局接线且保留 title/aria-label', coreSource.includes('G.installHoverTips') && coreSource.includes("closest('[title], [data-ide-tip]')") && coreSource.includes("'aria-label': props.title") && mainSource.includes('G.installHoverTips'))
   check('终端选区发送入口已接线', terminalSource.includes('getSelection()') && terminalSource.includes('onSelectionChange') && terminalSource.includes('G.terminalContextText') && terminalSource.includes('disabled: hasSelection !== true'))
   check('终端最近任务输出发送入口已接线', terminalSource.includes('getOutput(maxLines = 200)') && terminalSource.includes('G.terminalTaskOutputContext') && terminalSource.includes('sendTaskOutputToChat') && terminalSource.includes('tasks.outputSend'))
-  check('任务运行事件携带任务信息', appSource.includes('G.bus.emit(\'terminal:send\', { text: `${task.id}\\r`, task })') && terminalSource.includes('taskTargetRef.current = { task, channelId: activeRef.current }'))
+  check('任务运行事件携带任务信息与状态字段', appSource.includes('G.bus.emit(\'terminal:send\', { text: `${task.id}\\r`, task })') && terminalSource.includes('taskTargetRef.current = { task, channelId: activeRef.current, exited: false, exitCode: null }') && terminalSource.includes('started: targetId !== null'))
   check('工作区弹窗接线隔离工作区创建与清理', appSource.includes('git.worktreeCreate') && appSource.includes('git.worktrees') && appSource.includes('git.worktreeRemove'))
 }
 
@@ -1223,7 +1225,38 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     check('aiCommitPrompt 审查只带精确暂存文件范围', review.includes('C:\\work\\repo with space') && review.includes('- src/a.ts') && review.includes('- src/b c.ts') && review.includes('共 2 个，仅这些文件') && review.includes('已暂存') && review.includes('不要审查或修改未暂存改动') && review.includes('不要自动提交、暂存或修改任何文件'), review)
     const commit = G3.aiCommitPrompt('commit-message', '/repo', ['src/a.ts'])
     check('aiCommitPrompt 提交信息只要求回复建议', commit.includes('提交信息') && commit.includes('- src/a.ts') && commit.includes('未暂存改动不在范围内') && commit.includes('不要执行提交、暂存或修改'))
-    check('aiCommitPrompt 空暂存清单返回空串', G3.aiCommitPrompt('review', '/repo', []) === '')
+  check('aiCommitPrompt 空暂存清单返回空串', G3.aiCommitPrompt('review', '/repo', []) === '')
+  }
+  if (typeof G3?.selectionContextText === 'function') {
+    const selection = G3.selectionContextText('src/a.ts L2 ', 'const x = 1')
+    check('selectionContextText 保留引用与选区内容', selection.includes('src/a.ts L2') && selection.includes('```text\nconst x = 1\n```'), selection)
+    const fencedSelection = G3.selectionContextText('src/a.md ', '```js\nx\n```')
+    check('selectionContextText 围栏长于选区里的反引号', fencedSelection.includes('````text\n```js\nx\n```\n````'), fencedSelection)
+    const emptySelection = G3.selectionContextText('src/a.ts L1 ', '')
+    check('selectionContextText 无文本时退化为纯引用', emptySelection.trim() === 'src/a.ts L1', emptySelection)
+  }
+  if (typeof G3?.sameWorkspacePath === 'function') {
+    const wins = G3.isWindowsPlatform
+    try {
+      G3.isWindowsPlatform = () => true
+      check('sameWorkspacePath Windows 忽略盘符大小写与分隔符', G3.sameWorkspacePath('C:\\Work\\Repo\\', 'c:/work/repo') === true && G3.sameWorkspacePath('C:\\Work\\Repo', 'C:\\Work\\Other') === false)
+      G3.isWindowsPlatform = () => false
+      check('sameWorkspacePath 非 Windows 保留大小写并忽略尾斜杠', G3.sameWorkspacePath('/Users/A/Repo/', '/Users/A/Repo') === true && G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/repo') === false)
+    } finally {
+      G3.isWindowsPlatform = wins
+    }
+  }
+  if (typeof G3?.terminalTaskOutputContext === 'function') {
+    const exitZero = G3.terminalTaskOutputContext({ id: 'npm test', label: '测试' }, '2 passed', { started: true, exited: true, exitCode: 0 })
+    check('terminalTaskOutputContext 标明退出码 0 且不宣称成功', exitZero.includes('退出码：0') && exitZero.includes('不代表任务成功') && !exitZero.includes('任务成功：'), exitZero)
+    const failed = G3.terminalTaskOutputContext({ id: 'npm test' }, '1 failed', { started: true, exited: true, exitCode: 2 })
+    check('terminalTaskOutputContext 标明非零退出码', failed.includes('退出码：2'), failed)
+    const running = G3.terminalTaskOutputContext({ id: 'sleep 10' }, '...', { started: true, exited: false, exitCode: null })
+    check('terminalTaskOutputContext 标明仍在运行', running.includes('运行中'), running)
+    const queued = G3.terminalTaskOutputContext({ id: 'make' }, '...', { started: false, exited: false, exitCode: null })
+    check('terminalTaskOutputContext 标明排队未开始', queued.includes('排队'), queued)
+    const noCode = G3.terminalTaskOutputContext({ id: 'make' }, 'done', { started: true, exited: true, exitCode: null })
+    check('terminalTaskOutputContext 无退出码时不编造', noCode.includes('平台未提供退出码') && !/退出码：/.test(noCode), noCode)
   }
   check('aiConflictPrompt 暴露', typeof G3?.aiConflictPrompt === 'function')
   if (typeof G3?.aiConflictPrompt === 'function') {
@@ -1232,11 +1265,19 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     check('aiConflictPrompt 空文件返回空串', G3.aiConflictPrompt('/repo', '  ') === '')
   }
   const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
-  const newKeys = ['worktree.merge', 'worktree.mergeConfirm', 'worktree.merged', 'worktree.mergeUpToDate', 'git.aiReview', 'git.aiCommitMessage', 'git.aiNeedsStaged', 'git.aiInsertFailed', 'git.aiStagedOnlyHint', 'git.aiResolveConflict', 'git.aiConflictHint', 'ai.changesRunning', 'ai.changesTitle', 'ai.recentTurns', 'ai.turnOptionLatest', 'ai.turnOption', 'ai.restoreFile', 'ai.restoreFileConfirm', 'ai.restoreAll', 'ai.restoreAllConfirm', 'ai.restored', 'ai.restoredAll', 'tasks.outputSend', 'tasks.outputSendNone', 'tasks.outputEmpty', 'tasks.outputSent', 'tasks.outputInsertFailed']
+  const newKeys = ['worktree.merge', 'worktree.mergeConfirm', 'worktree.merged', 'worktree.mergeUpToDate', 'git.aiReview', 'git.aiCommitMessage', 'git.aiNeedsStaged', 'git.aiInsertFailed', 'git.aiStagedOnlyHint', 'git.aiResolveConflict', 'git.aiConflictHint', 'ai.changesRunning', 'ai.changesTitle', 'ai.recentTurns', 'ai.turnOptionLatest', 'ai.turnOption', 'ai.restoreFile', 'ai.restoreFileConfirm', 'ai.restoreAll', 'ai.restoreAllConfirm', 'ai.restored', 'ai.restoredAll', 'ai.viewDiff', 'tasks.outputSend', 'tasks.outputSendNone', 'tasks.outputEmpty', 'tasks.outputSent', 'tasks.outputInsertFailed', 'shortcuts.commentLine', 'dock.workspaceMismatch', 'dock.switchSession', 'ref.workspaceMismatch', 'tasks.retry', 'tasks.retryDetail', 'tasks.loadFailed', 'tasks.partialFailed']
   check('新增文案中英成对', newKeys.every((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length === 2), newKeys.filter((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length !== 2).join(','))
   const panelSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  const aiEditorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
   check('Git 面板接线 AI 回合列表与撤销', panelSource.includes('G.AiTurnsPanel = function') && panelSource.includes("G.api('ai.turnState'") && panelSource.includes("G.api('ai.turnRestore'") && panelSource.includes('last.files') && panelSource.includes('ai.restoreAll') && panelSource.includes('ai.restoreFile'))
+  check('AI 回合改动只读 diff 已接线且不被缺失文件清理误关', panelSource.includes('ai.viewDiff') && panelSource.includes('onOpenTurnDiff') && appSource.includes("G.api('ai.turnDiff'") && appSource.includes('openAiTurnDiff') && appSource.includes('editable: false') && appSource.includes("!tab.path.startsWith('ai-turn:')"))
+  check('快捷键注释与帮助不再共用同一动作', appSource.includes('commentLine: () => {') && appSource.includes("G.bus.emit('editor:command', 'editor.action.commentLine')") && coreSource.includes("'shortcuts.commentLine'") && coreSource.includes("'shortcuts.help'"))
+  check('未保存选区文本随引用进入 AI 输入', aiEditorSource.includes('text: model.getValueInRange(range)') && appSource.includes('G.selectionContextText(reference, range.text)') && appSource.includes('G.selectionContextText(`${G.mentionOfPath(activePath)}${suffix} `, range.text)'))
+  check('跨工作区会话有可见提示与切换入口', appSource.includes('sessionWorkspaceMismatch') && appSource.includes('workspaceMismatch: sessionWorkspaceMismatch') && appSource.includes('onSwitchSessionToProject'))
+  const dockSource = readFileSync(new URL('../src/client/60-dock.js', import.meta.url), 'utf8')
+  check('Dock 渲染跨工作区提示并可一键切换', dockSource.includes('ide-dock-mismatch') && dockSource.includes('dock.workspaceMismatch') && dockSource.includes('onSwitchSessionToProject'))
+  check('任务读取失败不再伪装为空列表', appSource.includes('tasks.loadFailed') && appSource.includes('tasks.partialFailed') && appSource.includes("key: '__retry__'") && appSource.includes("error?.code === 'not-found'"))
   check('Git 提交区只把已暂存文件交给 AI', panelSource.includes("G.api('git.status'") && panelSource.includes('staged.map((item) => item.path)') && panelSource.includes('askAiAboutStaged') && panelSource.includes('G.insertIntoComposer(prompt)'))
   check('Git 面板支持切换最近 AI 回合并按会话列表显示', panelSource.includes('selectedId') && panelSource.includes('history.length > 1') && panelSource.includes("'aria-label': t('ai.recentTurns')") && panelSource.includes('ai.turnOptionLatest'))
   check('Git 冲突弹窗接线让 AI 解决冲突', panelSource.includes('askAiResolveConflict') && panelSource.includes('G.aiConflictPrompt') && panelSource.includes('git.aiResolveConflict'))

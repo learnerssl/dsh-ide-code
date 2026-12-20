@@ -1747,7 +1747,7 @@ G.TerminalPane = function TerminalPane(props) {
         : null
       if (task !== null) {
         setLastTask(task)
-        taskTargetRef.current = { task, channelId: activeRef.current }
+        taskTargetRef.current = { task, channelId: activeRef.current, exited: false, exitCode: null }
       }
       pendingInputRef.current.push(text)
       drainPending()
@@ -1806,6 +1806,10 @@ G.TerminalPane = function TerminalPane(props) {
 
   const handleExit = useCallback((id, code) => {
     setSessions((current) => current.map((item) => (item.id === id ? { ...item, exited: true, exitCode: typeof code === 'number' ? code : null } : item)))
+    const target = taskTargetRef.current
+    if (target !== null && target.channelId === id) {
+      taskTargetRef.current = { ...target, exited: true, exitCode: typeof code === 'number' ? code : null }
+    }
   }, [])
 
   const handleTitle = useCallback((id, title) => {
@@ -1856,7 +1860,9 @@ G.TerminalPane = function TerminalPane(props) {
     const active = activeRef.current === null ? null : channelsRef.current.get(activeRef.current)
     const channel = target === null || target === undefined ? active : target
     const output = channel !== null && channel !== undefined && typeof channel.getOutput === 'function' ? channel.getOutput() : ''
-    const context = typeof G.terminalTaskOutputContext === 'function' ? G.terminalTaskOutputContext(lastTask, output) : ''
+    const targetState = taskTargetRef.current
+    const status = { started: targetId !== null, exited: targetState?.exited === true, exitCode: targetState?.exitCode }
+    const context = typeof G.terminalTaskOutputContext === 'function' ? G.terminalTaskOutputContext(lastTask, output, status) : ''
     if (context === '') {
       if (typeof G.refToast === 'function') G.refToast(t('tasks.outputEmpty'), 'err')
       return

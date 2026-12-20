@@ -24,7 +24,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import ts from 'typescript'
 
 import { ApiError, badRequest } from './context.js'
-import { kindAt, markupBlocks, maskOf, segmentsOf } from './segments.js'
+import { kindAt, markupBlocks, maskOf, normalizeScriptLang, segmentsOf } from './segments.js'
 
 function inside(root, target) {
   const rel = relative(root, target)
@@ -407,10 +407,14 @@ function htmlCompletion(content, segments, offset) {
     })
 }
 
-/* TS 靠文件名后缀判断脚本种类：`<script lang="ts">` 用 .ts，其余用 .js。
+/* TS 靠文件名后缀判断脚本种类：ts/tsx/jsx 用 .ts/.tsx/.jsx（typescript 归一到 ts），其余用 .js。
    内容与光标偏移都基于原文掩码，换后缀不影响位置。 */
 function tsFileNameOf(absolute, lang) {
-  return lang === 'ts' ? `${absolute}.ts` : `${absolute}.js`
+  const value = normalizeScriptLang(lang)
+  if (value === 'ts') return `${absolute}.ts`
+  if (value === 'tsx') return `${absolute}.tsx`
+  if (value === 'jsx') return `${absolute}.jsx`
+  return `${absolute}.js`
 }
 
 function tsCompletion(content, segments, offset, fileName) {

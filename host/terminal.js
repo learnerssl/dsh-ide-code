@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto'
 import { ApiError, parseWsJson, wsJson } from './context.js'
 import {
   clampInteger,
+  defaultShellPath,
   DEFAULT_COLS,
   DEFAULT_ROWS,
   filteredEnvironment,
@@ -504,7 +505,7 @@ export function register(router, env) {
           /* 用 process.cwd() 兜底 */
         }
       }
-      const shellPath = await resolveShellPath({ preferred: undefined, env: process.env }).catch(() => '/bin/zsh')
+      const shellPath = await resolveShellPath({ preferred: undefined, env: process.env }).catch(() => defaultShellPath(process.platform, process.env))
       let handle
       try {
         handle = await subprocess.spawnTerminal({

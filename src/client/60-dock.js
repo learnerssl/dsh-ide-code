@@ -688,7 +688,7 @@ G.ChatDock = function ChatDock(props) {
   // 拖拽分割条改变宽度时立即重定位（轮询之外）
   useEffect(() => {
     tickRef.current?.()
-  }, [props.width, props.backdrop])
+  }, [props.width, props.backdrop, props.workspaceMismatch])
 
   // 拖拽过程中宽高每帧变化（App 不重渲染），DSH 浮层需要跟着宿主矩形逐帧重定位
   useEffect(() => {
@@ -759,6 +759,15 @@ G.ChatDock = function ChatDock(props) {
       h(G.IconButton, { title: t('dock.sessions'), onClick: () => props.onOpenSessions?.() }, h(G.Icon, { name: 'history', size: 14 })),
       h(G.IconButton, { title: t('dock.newSession'), onClick: newSession }, h(G.Icon, { name: 'plus', size: 14 })),
     ),
+    props.workspaceMismatch === true
+      ? h(
+          'div',
+          { className: 'ide-dock-mismatch', title: typeof props.sessionCwd === 'string' ? props.sessionCwd : '' },
+          h(G.Icon, { name: 'warn', size: 12 }),
+          h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('dock.workspaceMismatch')),
+          h(G.Button, { onClick: () => props.onSwitchSessionToProject?.() }, t('dock.switchSession')),
+        )
+      : null,
     h(
       'div',
       { className: 'ide-dock-host', ref: hostRef },

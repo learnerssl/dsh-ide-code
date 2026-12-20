@@ -2831,7 +2831,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                     const range = instance.getSelection()
                     if (model === null || range === null || range === undefined) return null
                     if (model.getValueInRange(range) === '') return null
-                    return { startLine: range.startLineNumber, endLine: range.endLineNumber }
+                    return { startLine: range.startLineNumber, endLine: range.endLineNumber, text: model.getValueInRange(range) }
                   } catch {
                     return null
                   }
@@ -4086,7 +4086,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               const range = editor.getSelection()
               if (model === null || range === null || range === undefined) return null
               if (model.getValueInRange(range) === '') return null
-              return { startLine: range.startLineNumber, endLine: range.endLineNumber }
+              return { startLine: range.startLineNumber, endLine: range.endLineNumber, text: model.getValueInRange(range) }
             } catch {
               return null
             }

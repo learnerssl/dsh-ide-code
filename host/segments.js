@@ -27,13 +27,20 @@ function pushSegment(list, kind, start, end, lang = '') {
 /** 从开标签里读 `lang="scss"` / `type="text/typescript"` 之类的方言标记。 */
 function langOfOpenTag(openTag) {
   const attr = /\blang\s*=\s*["']?([\w-]+)/i.exec(openTag)
-  if (attr !== null) return attr[1].toLowerCase()
+  if (attr !== null) return normalizeScriptLang(attr[1])
   const type = /\btype\s*=\s*["']?([\w/+.-]+)/i.exec(openTag)
   if (type !== null) {
     const value = type[1].toLowerCase()
     if (value.includes('typescript')) return 'ts'
   }
   return ''
+}
+
+/** 模板 `<script lang>` 的别名归一：typescript→ts，tsx/jsx 保留给 TS 文件名后缀。 */
+export function normalizeScriptLang(lang) {
+  const value = String(lang ?? '').toLowerCase()
+  if (value === 'typescript') return 'ts'
+  return value
 }
 
 /**

@@ -77,6 +77,28 @@ try {
   const afterEnd = await call(router, 'ai.turnState', { root: repo })
   check('state exposes last finished turn', afterEnd.active.length === 0 && afterEnd.last.turnId === ended.turn.turnId && afterEnd.last.files.length === files.length && afterEnd.history.length === 1)
 
+  const modifiedDiff = await call(router, 'ai.turnDiff', { root: repo, turnId: ended.turn.turnId, path: 'keep.txt' })
+  check('turn diff shows baseline and final text for modified file', modifiedDiff.ok === true && modifiedDiff.status === 'M' && modifiedDiff.left === 'base\nuser edit\n' && modifiedDiff.right === 'base\nuser edit\nai edit\n', JSON.stringify(modifiedDiff))
+  const addedDiff = await call(router, 'ai.turnDiff', { root: repo, turnId: ended.turn.turnId, path: 'ai-new.txt' })
+  check('turn diff shows empty left side for added file', addedDiff.status === 'A' && addedDiff.left === '' && addedDiff.right === 'created by ai\n')
+  const deletedDiff = await call(router, 'ai.turnDiff', { root: repo, turnId: ended.turn.turnId, path: 'delete-me.txt' })
+  check('turn diff shows empty right side for deleted file', deletedDiff.status === 'D' && deletedDiff.left === 'gone soon\n' && deletedDiff.right === '')
+  let binaryDiff = null
+  try {
+    await call(router, 'ai.turnDiff', { root: repo, turnId: ended.turn.turnId, path: 'binary.bin' })
+  } catch (error) {
+    binaryDiff = error
+  }
+  check('turn diff refuses binary files', binaryDiff?.code === 'turn-diff-unavailable', JSON.stringify(binaryDiff))
+  let missingDiff = null
+  try {
+    await call(router, 'ai.turnDiff', { root: repo, turnId: ended.turn.turnId, path: 'unchanged.txt' })
+  } catch (error) {
+    missingDiff = error
+  }
+  check('turn diff refuses files outside the turn', missingDiff?.code === 'turn-path-not-found', JSON.stringify(missingDiff))
+  check('turn diff is read-only', readFileSync(join(repo, 'keep.txt'), 'utf8') === 'base\nuser edit\nai edit\n')
+
   writeFileSync(join(repo, 'keep.txt'), 'user changed after ai turn\n')
   let conflict = null
   try {
