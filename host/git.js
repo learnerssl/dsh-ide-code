@@ -780,6 +780,84 @@ export function register(router, env) {
     return { ok: true, branch: body.branch }
   })
 
+  /** 读取本地分支名，并确认它确实存在（避免把 @{-1} 这类 git 简写当成分支名传入）。 */
+  const existingLocalBranch = async (root, name) => {
+    if (name === '') throw badRequest('分支名不能为空')
+    const list = (await git(root, ['branch', '--list', '--format=%(refname:short)', name]).catch(() => ''))
+      .split('\n').map((line) => line.trim()).filter(Boolean)
+    if (!list.includes(name)) throw new ApiError('branch-missing', `分支不存在：${name}`, 404)
+  }
+
+  /** 重命名本地分支（当前分支也可以改名）。 */
+  router.method('git.renameBranch', async (body) => {
+    const { root } = await repoContext(env, body)
+    const oldName = typeof body.oldName === 'string' ? body.oldName.trim() : ''
+    const newName = typeof body.newName === 'string' ? body.newName.trim() : ''
+    await existingLocalBranch(root, oldName)
+    if (newName === '') throw badRequest('分支名不能为空')
+    await git(root, ['check-ref-format', '--branch', newName]).catch(() => {
+      throw new ApiError('branch-invalid', `分支名不合法：${newName}`, 400)
+    })
+    if (newName === oldName) return { ok: true, branch: newName }
+    const exists = (await git(root, ['branch', '--list', '--format=%(refname:short)', newName]).catch(() => '')).trim()
+    if (exists !== '') throw new ApiError('branch-exists', `分支已存在：${newName}`, 409)
+    await git(root, ['branch', '-m', oldName, newName], 60_000)
+    return { ok: true, branch: newName }
+  })
+
+  /** 删除本地分支：当前分支拒绝删除；未合并分支必须显式 force=true 才会 -D。 */
+  router.method('git.deleteBranch', async (body) => {
+    const { root } = await repoContext(env, body)
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    await existingLocalBranch(root, name)
+    const current = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim()
+    if (name === current) throw new ApiError('branch-current', `不能删除当前分支：${name}`, 409)
+    await git(root, ['branch', body.force === true ? '-D' : '-d', name], 60_000)
+    return { ok: true }
+  })
+
+  /* ── stash：暂存当前已跟踪改动、查看列表、弹出、丢弃 ─────────────────── */
+  const stashRef = (value) => {
+    if (typeof value !== 'string' || !/^stash@\{\d+\}$/.test(value)) throw badRequest('无效的 stash 引用')
+    return value
+  }
+
+  router.method('git.stashList', async (body) => {
+    const { root } = await repoContext(env, body)
+    const raw = await git(root, ['stash', 'list', '--format=%gd%x1f%H%x1f%gs'])
+    const stashes = raw.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+      const [ref = '', hash = '', message = ''] = line.split('\x1f')
+      return { ref, hash, message }
+    }).filter((item) => item.ref !== '')
+    return { stashes }
+  })
+
+  router.method('git.stashPush', async (body) => {
+    const { root } = await repoContext(env, body)
+    /* 与 git stash 默认一致：只收已跟踪文件，未跟踪文件留在工作区。 */
+    const dirty = (await git(root, ['status', '--porcelain', '--untracked-files=no'])).trim()
+    if (dirty === '') return { ok: true, stashed: false }
+    const message = typeof body.message === 'string' ? body.message.trim() : ''
+    const args = ['stash', 'push']
+    if (message !== '') args.push('-m', message)
+    await git(root, args, 60_000)
+    return { ok: true, stashed: true }
+  })
+
+  router.method('git.stashPop', async (body) => {
+    const { root } = await repoContext(env, body)
+    const ref = stashRef(body.ref)
+    await git(root, ['stash', 'pop', ref], 60_000)
+    return { ok: true }
+  })
+
+  router.method('git.stashDrop', async (body) => {
+    const { root } = await repoContext(env, body)
+    const ref = stashRef(body.ref)
+    await git(root, ['stash', 'drop', ref], 60_000)
+    return { ok: true }
+  })
+
   router.method('git.isRepo', async (body) => {
     const project = env.projects.ensure(body.root)
     const text = await git(project.root, ['rev-parse', '--is-inside-work-tree']).catch(() => '')

@@ -38,6 +38,9 @@ check('无 import/export（零件共享 factory 作用域）', !/^\s*(?:import|e
 check('xterm.js 走 G.asset', terminalSource.includes("G.asset('xterm/xterm.js')"))
 check('xterm.css 走 G.asset', terminalSource.includes("G.asset('xterm/xterm.css')"))
 check('addon-fit 走 G.asset', terminalSource.includes("G.asset('xterm/addon-fit.js')"))
+check('addon-search 走 G.asset', terminalSource.includes("G.asset('xterm/addon-search.js')"))
+check('终端查找使用官方 SearchAddon', terminalSource.includes('new props.assets.SearchAddon()') && terminalSource.includes('addon.findNext(') && terminalSource.includes('addon.findPrevious('))
+check('终端查找快捷键只在终端视图内捕获', terminalSource.includes("event.key.toLowerCase() === 'f'") && !readPart('85-shortcuts.js').includes("'primary+f'"))
 check('输出走直连 SSE（票据鉴权）', terminalSource.includes('ide-code/terminal-stream') && terminalSource.includes('terminal.wsTicket'))
 check('输入走 HTTP terminal.input', terminalSource.includes("G.api('terminal.input'"))
 check('尺寸走 HTTP terminal.resize', terminalSource.includes("G.api('terminal.resize'"))
@@ -46,6 +49,15 @@ check('监听 G.bus terminal:send', terminalSource.includes("G.bus.on('terminal:
 check('未直接 append 到 document.body', !/document\.body\.append/.test(terminalSource))
 check('未修改 props.height', !/props\.height\s*=(?!=)/.test(terminalSource))
 check('注册 G.TerminalPane', /G\.TerminalPane\s*=\s*function\s+TerminalPane/.test(terminalSource))
+
+/* 官方 addon-search UMD 必须在无 module/exports 的页面全局环境里挂到 SearchAddon.SearchAddon */
+{
+  const addonCode = readFileSync(join(packageRoot, 'vendor', 'xterm', 'addon-search.js'), 'utf8')
+  const addonSandbox = { queueMicrotask, setTimeout, clearTimeout, console }
+  addonSandbox.globalThis = addonSandbox
+  vm.runInNewContext(addonCode, addonSandbox, { filename: 'addon-search.js' })
+  check('vendor addon-search UMD 暴露 SearchAddon', typeof addonSandbox.SearchAddon?.SearchAddon === 'function')
+}
 
 /* ── 2. 最小 React hooks 运行时 ────────────────────────────────────────── */
 let currentHooks = null

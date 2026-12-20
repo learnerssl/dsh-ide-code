@@ -373,6 +373,19 @@ const DICT_ZH = {
   'git.branchesLocal': '本地分支',
   'git.branchesRemote': '远程分支',
   'git.branchRemoteTag': '远端',
+  'git.branchRename': '重命名分支',
+  'git.branchDelete': '删除分支',
+  'git.branchDeleteUnmergedConfirm': '分支 {name} 尚未合并，仍要强制删除吗？',
+  'git.branchRenamePlaceholder': '新分支名',
+  'git.stashPush': '暂存当前更改',
+  'git.stashNone': '没有可暂存的已跟踪改动',
+  'git.stashPop': '弹出最近暂存',
+  'git.stashList': '暂存列表',
+  'git.stashListTitle': '暂存列表',
+  'git.stashEmpty': '暂无暂存',
+  'git.stashPopItem': '弹出',
+  'git.stashDrop': '丢弃',
+  'git.stashDropConfirm': '丢弃暂存「{message}」？此操作无法撤销。',
   'git.undoLastCommit': '撤回上次提交（保留改动）',
   'diff.prev': '上一处差异',
   'diff.next': '下一处差异',
@@ -402,6 +415,12 @@ const DICT_ZH = {
   'terminal.exited': '进程已退出',
   'terminal.session': '终端',
   'terminal.title': '终端',
+  'terminal.findPlaceholder': '查找终端内容',
+  'terminal.findNoResult': '无结果',
+  'terminal.findCase': '区分大小写',
+  'terminal.findPrev': '上一个匹配',
+  'terminal.findNext': '下一个匹配',
+  'terminal.findClose': '关闭查找',
   'editor.noFile': '选择或新建一个文件开始编辑',
   'editor.noFileHint': '左侧资源管理器中打开文件，或按「新建文件」',
   'editor.saveConflict': '文件已在磁盘上被修改，请选择覆盖或重新加载',
@@ -825,6 +844,19 @@ const DICT_EN = {
   'git.branchesLocal': 'Local branches',
   'git.branchesRemote': 'Remote branches',
   'git.branchRemoteTag': 'remote',
+  'git.branchRename': 'Rename branch',
+  'git.branchDelete': 'Delete branch',
+  'git.branchDeleteUnmergedConfirm': 'Branch {name} is not fully merged. Force delete it?',
+  'git.branchRenamePlaceholder': 'New branch name',
+  'git.stashPush': 'Stash changes',
+  'git.stashNone': 'No tracked changes to stash',
+  'git.stashPop': 'Pop latest stash',
+  'git.stashList': 'Stash list',
+  'git.stashListTitle': 'Stashes',
+  'git.stashEmpty': 'No stashes',
+  'git.stashPopItem': 'Pop',
+  'git.stashDrop': 'Drop',
+  'git.stashDropConfirm': 'Drop stash "{message}"? This cannot be undone.',
   'git.undoLastCommit': 'Undo last commit (keep changes)',
   'diff.prev': 'Previous change',
   'diff.next': 'Next change',
@@ -854,6 +886,12 @@ const DICT_EN = {
   'terminal.exited': 'Process exited',
   'terminal.session': 'Terminal',
   'terminal.title': 'TERMINAL',
+  'terminal.findPlaceholder': 'Find in terminal',
+  'terminal.findNoResult': 'No results',
+  'terminal.findCase': 'Match case',
+  'terminal.findPrev': 'Previous match',
+  'terminal.findNext': 'Next match',
+  'terminal.findClose': 'Close find',
   'editor.noFile': 'Open or create a file to start editing',
   'editor.noFileHint': 'Pick a file in the explorer on the left, or press “New file”',
   'editor.saveConflict': 'File changed on disk; overwrite it or reload',
@@ -2634,6 +2672,12 @@ html[data-platform=darwin][data-fullscreen] .ide-titlebar{height:44px;padding-le
 .ide-branch-row{display:flex;align-items:center;gap:8px;width:100%;height:30px;padding:0 8px;border:0;border-radius:7px;
   background:transparent;color:var(--ide-text);cursor:pointer;font-size:12px;text-align:left}
 .ide-branch-row:hover{background:var(--ide-hover)}
+.ide-branch-item{display:flex;align-items:center;gap:2px;padding-right:4px;border-radius:7px}
+.ide-branch-item:hover{background:var(--ide-hover)}
+.ide-branch-item>.ide-branch-row{flex:1 1 auto;min-width:0}
+.ide-branch-item>.ide-branch-row:hover{background:transparent}
+.ide-branch-actions{display:flex;align-items:center;gap:2px;flex:0 0 auto;opacity:.6}
+.ide-branch-item:hover .ide-branch-actions,.ide-branch-item:focus-within .ide-branch-actions{opacity:1}
 .ide-branch-group{padding:8px 10px 3px;font-size:10.5px;font-weight:600;letter-spacing:.03em;color:var(--ide-text-dim);text-transform:uppercase}
 .ide-branch-row[data-remote]{color:var(--ide-text-dim)}
 .ide-branch-row[data-remote]:hover{color:var(--ide-text)}

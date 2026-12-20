@@ -25,7 +25,8 @@ function ideTermDebug(stage, detail) {
 const IDE_TERM_CSS_ID = 'ide-code/xterm.css'
 const IDE_TERM_XTERM_ID = 'ide-code/xterm.js'
 const IDE_TERM_FIT_ID = 'ide-code/xterm-addon-fit.js'
-/** @type {Promise<{ Terminal: Function, FitAddon: Function }> | null} */
+const IDE_TERM_SEARCH_ID = 'ide-code/xterm-addon-search.js'
+/** @type {Promise<{ Terminal: Function, FitAddon: Function, SearchAddon: Function }> | null} */
 let ideTermAssetsPromise = null
 
 /** 页面里可能被其他插件注入全局 `module` / `exports`，UMD 会误判成 Node 环境而不挂 window。 */
@@ -195,19 +196,42 @@ function ideReadFitCtor() {
   return undefined
 }
 
-/** 首次需要时注入 xterm.css / xterm.js / addon-fit.js。 */
+/** 读取 window.SearchAddon.SearchAddon（含抢救）。 */
+function ideReadSearchCtor() {
+  const mod = window.SearchAddon
+  if (mod !== undefined && mod !== null) {
+    if (typeof mod.SearchAddon === 'function') return mod.SearchAddon
+    if (typeof mod === 'function') return mod
+  }
+  const recovered = ideRecoverUmd('SearchAddon')
+  if (recovered !== undefined && recovered !== null) {
+    if (typeof recovered.SearchAddon === 'function') {
+      window.SearchAddon = recovered
+      return recovered.SearchAddon
+    }
+    if (typeof recovered === 'function') {
+      window.SearchAddon = { SearchAddon: recovered }
+      return recovered
+    }
+  }
+  return undefined
+}
+
+/** 首次需要时注入 xterm.css / xterm.js / addon-fit.js / addon-search.js。 */
 function ideTermLoadAssets() {
   if (ideTermAssetsPromise !== null) return ideTermAssetsPromise
   ideTermAssetsPromise = (async () => {
     await ideTermIncludeCss()
     // 清掉旧实例可能残留/误加载的脚本节点，在隐藏 module/exports 的环境下重新执行一次。
-    for (const id of [IDE_TERM_XTERM_ID, IDE_TERM_FIT_ID]) {
+    for (const id of [IDE_TERM_XTERM_ID, IDE_TERM_FIT_ID, IDE_TERM_SEARCH_ID]) {
       for (const node of Array.from(document.querySelectorAll(`script[data-ide="${id}"]`))) node.remove()
     }
     await ideTermLoadUmdScript(IDE_TERM_XTERM_ID, G.asset('xterm/xterm.js'))
     await ideTermLoadUmdScript(IDE_TERM_FIT_ID, G.asset('xterm/addon-fit.js'))
+    await ideTermLoadUmdScript(IDE_TERM_SEARCH_ID, G.asset('xterm/addon-search.js'))
     let TerminalCtor = ideReadTerminalCtor()
     let FitCtor = ideReadFitCtor()
+    let SearchCtor = ideReadSearchCtor()
     if (typeof TerminalCtor !== 'function') {
       // HMR/重复加载时偶发「脚本已执行但全局未挂上」：延迟后重新注入一次
       for (const node of Array.from(document.querySelectorAll(`script[data-ide="${IDE_TERM_XTERM_ID}"]`))) node.remove()
@@ -219,9 +243,15 @@ function ideTermLoadAssets() {
       await ideTermLoadUmdScript(IDE_TERM_FIT_ID, G.asset('xterm/addon-fit.js'))
       FitCtor = ideReadFitCtor()
     }
+    if (typeof SearchCtor !== 'function') {
+      for (const node of Array.from(document.querySelectorAll(`script[data-ide="${IDE_TERM_SEARCH_ID}"]`))) node.remove()
+      await ideTermLoadUmdScript(IDE_TERM_SEARCH_ID, G.asset('xterm/addon-search.js'))
+      SearchCtor = ideReadSearchCtor()
+    }
     if (typeof TerminalCtor !== 'function') throw new Error('xterm.js 已加载，但 window.Terminal 不可用')
     if (typeof FitCtor !== 'function') throw new Error('addon-fit.js 已加载，但 window.FitAddon.FitAddon 不可用')
-    return { Terminal: TerminalCtor, FitAddon: FitCtor }
+    if (typeof SearchCtor !== 'function') throw new Error('addon-search.js 已加载，但 window.SearchAddon.SearchAddon 不可用')
+    return { Terminal: TerminalCtor, FitAddon: FitCtor, SearchAddon: SearchCtor }
   })().catch((error) => {
     // 失败后允许下次挂载重试（脚本节点已在失败时移除）
     ideTermAssetsPromise = null
@@ -409,6 +439,22 @@ function ideTermIsProtocolReply(data) {
     || /^\x1b\[\??[\d;]*[cR]$/.test(data)
 }
 
+/** xterm addon-search 的选项：高亮全部匹配与当前匹配（颜色必须是 #RRGGBB）。 */
+function ideTermSearchOptions(caseSensitive, incremental) {
+  return {
+    caseSensitive: caseSensitive === true,
+    incremental: incremental === true,
+    decorations: {
+      matchBackground: '#6b5615',
+      matchBorder: '#d29922',
+      matchOverviewRuler: '#d29922',
+      activeMatchBackground: '#d29922',
+      activeMatchBorder: '#f2cc60',
+      activeMatchColorOverviewRuler: '#f2cc60',
+    },
+  }
+}
+
 /** 根据容器像素尺寸估算初始 cols/rows（xterm 挂载前的创建请求用）。 */
 function ideTermEstimateSize(width, height) {
   const cols = Math.floor((Math.max(0, width) - 12) / 7.5)
@@ -464,6 +510,8 @@ function IdeTerminalView(props) {
   const inputRef = useRef(null)
   const termRef = useRef(null)
   const fitRef = useRef(null)
+  const searchAddonRef = useRef(null)
+  const searchInputRef = useRef(null)
   const openerRef = useRef(null)
   const channelRef = useRef(null)
   const ticketRef = useRef(null)
@@ -481,6 +529,10 @@ function IdeTerminalView(props) {
   const [connected, setConnected] = useState(false)
   const [exited, setExited] = useState(session.exited === true)
   const [inputValue, setInputValue] = useState('')
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findCase, setFindCase] = useState(false)
+  const [findResult, setFindResult] = useState({ index: -1, count: 0 })
 
   useEffect(() => {
     themeRef.current = props.theme
@@ -519,6 +571,7 @@ function IdeTerminalView(props) {
     let openRetries = 0
     let fitFrame = 0
     let observer = null
+    let offSearchResults = null
     /* 指针焦点监听挂在宿主机上，重建（assets/root/session.id 变化）时必须解绑，
        否则旧闭包持有已 dispose 的 term，每点一次就多跑一串旧逻辑。 */
     let focusHost = null
@@ -869,6 +922,19 @@ function IdeTerminalView(props) {
           fitRef.current = null
         }
         term.open(host)
+        try {
+          if (typeof props.assets.SearchAddon === 'function') {
+            const searchAddon = new props.assets.SearchAddon()
+            terminal.loadAddon(searchAddon)
+            searchAddonRef.current = searchAddon
+            offSearchResults = searchAddon.onDidChangeResults(({ resultIndex, resultCount }) => {
+              if (!disposed) setFindResult({ index: resultIndex, count: resultCount })
+            })
+          }
+        } catch (error) {
+          ideTermDebug('terminal-xterm', `search-addon-failed ${G.errorText(error)}`)
+          searchAddonRef.current = null
+        }
         /* 输出里的「文件:行[:列]」可点击 → 在 IDE 里打开（@引用/测试输出/编译报错都受益） */
         try {
           if (typeof terminal.registerLinkProvider === 'function') {
@@ -944,6 +1010,11 @@ function IdeTerminalView(props) {
           termRef.current = null
           fit = null
           fitRef.current = null
+          searchAddonRef.current = null
+          if (offSearchResults !== null) {
+            try { offSearchResults.dispose() } catch { /* ignore */ }
+            offSearchResults = null
+          }
         }
         if (observer !== null) {
           try {
@@ -1071,6 +1142,11 @@ function IdeTerminalView(props) {
       termRef.current = null
       fit = null
       fitRef.current = null
+      searchAddonRef.current = null
+      if (offSearchResults !== null) {
+        try { offSearchResults.dispose() } catch { /* ignore */ }
+        offSearchResults = null
+      }
     }
     // assets/root/session.id 变化时重建连接与终端；回调由父组件保证稳定
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1113,6 +1189,59 @@ function IdeTerminalView(props) {
     const pinned = node.scrollTop + node.clientHeight >= node.scrollHeight - 48
     if (pinned) node.scrollTop = node.scrollHeight
   }, [output])
+
+  /* 终端内查找：只在当前 xterm 缓冲区里查找，不抢 Monaco 的 ⌘F。 */
+  const runFind = useCallback((direction, incremental) => {
+    const addon = searchAddonRef.current
+    if (addon === null) return
+    try {
+      if (findQuery === '') {
+        addon.clearDecorations()
+        setFindResult({ index: -1, count: 0 })
+        return
+      }
+      const options = ideTermSearchOptions(findCase, incremental === true)
+      if (direction === 'prev') addon.findPrevious(findQuery, options)
+      else addon.findNext(findQuery, options)
+    } catch (error) {
+      ideTermDebug('terminal-find', `failed ${G.errorText(error)}`)
+    }
+  }, [findQuery, findCase])
+
+  useEffect(() => {
+    if (!findOpen) return
+    runFind('next', true)
+  }, [findOpen, findQuery, findCase, fallback, props.assets.status, runFind])
+
+  useEffect(() => {
+    if (!findOpen) return
+    const input = searchInputRef.current
+    if (input !== null) {
+      input.focus()
+      input.select()
+    }
+  }, [findOpen])
+
+  const closeFind = () => {
+    setFindOpen(false)
+    setFindResult({ index: -1, count: 0 })
+    const addon = searchAddonRef.current
+    if (addon !== null) {
+      try {
+        addon.clearDecorations()
+      } catch {
+        /* ignore */
+      }
+    }
+    const term = termRef.current
+    if (term !== null) {
+      try {
+        term.focus()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   const monoFont = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace'
   const fallbackTheme = ideTermTheme(props.theme, palette)
@@ -1192,6 +1321,19 @@ function IdeTerminalView(props) {
     'div',
     {
       className: 'ide-termview',
+      onKeyDownCapture: (event) => {
+        if (event.altKey || fallback || props.assets.status !== 'ready') return
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
+          event.preventDefault()
+          event.stopPropagation()
+          setFindOpen(true)
+          const input = searchInputRef.current
+          if (input !== null) {
+            input.focus()
+            input.select()
+          }
+        }
+      },
       style: {
         display: props.active === true ? 'flex' : 'none',
         flexDirection: 'column',
@@ -1202,6 +1344,93 @@ function IdeTerminalView(props) {
       },
     },
     body,
+    findOpen && !fallback && props.assets.status === 'ready'
+      ? h(
+          'div',
+          {
+            className: 'ide-term-find',
+            role: 'search',
+            onMouseDown: (event) => event.stopPropagation(),
+            style: {
+              position: 'absolute',
+              top: 6,
+              right: 14,
+              zIndex: 3,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 3,
+              padding: '4px 6px',
+              borderRadius: 8,
+              border: '1px solid var(--ide-border-strong, rgba(128,128,128,.4))',
+              background: 'var(--ide-solid-overlay-bg, #1f1f1f)',
+              boxShadow: '0 6px 20px rgba(0,0,0,.28)',
+            },
+          },
+          h('input', {
+            ref: searchInputRef,
+            className: 'ide-input',
+            value: findQuery,
+            placeholder: t('terminal.findPlaceholder'),
+            spellCheck: false,
+            autoComplete: 'off',
+            'aria-label': t('terminal.findPlaceholder'),
+            onChange: (event) => setFindQuery(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                closeFind()
+                return
+              }
+              if (event.key !== 'Enter') return
+              if (G.isImeEnter(event)) return
+              event.preventDefault()
+              runFind(event.shiftKey ? 'prev' : 'next', false)
+            },
+            style: { width: 168, height: 24, fontSize: 12, minWidth: 0 },
+          }),
+          h(
+            'span',
+            {
+              style: { minWidth: 46, textAlign: 'center', fontSize: 11, color: 'var(--ide-text-dim)', whiteSpace: 'nowrap' },
+              'aria-live': 'polite',
+            },
+            findQuery === ''
+              ? ''
+              : findResult.count === 0
+                ? t('terminal.findNoResult')
+                : findResult.index >= 0
+                  ? `${findResult.index + 1}/${findResult.count}`
+                  : String(findResult.count),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              title: t('terminal.findCase'),
+              'aria-label': t('terminal.findCase'),
+              'aria-pressed': findCase ? 'true' : 'false',
+              onClick: () => setFindCase((value) => !value),
+              style: {
+                height: 22,
+                minWidth: 24,
+                padding: '0 5px',
+                borderRadius: 5,
+                border: 0,
+                cursor: 'pointer',
+                fontSize: 11,
+                fontWeight: 600,
+                color: findCase ? 'var(--ide-accent)' : 'var(--ide-text-dim)',
+                background: findCase ? 'color-mix(in srgb, var(--ide-accent) 18%, transparent)' : 'transparent',
+              },
+            },
+            'Aa',
+          ),
+          h(G.IconButton, { title: t('terminal.findPrev'), onClick: () => runFind('prev', false), style: { width: 22, height: 22 } }, h(G.Icon, { name: 'arrow-up', size: 12 })),
+          h(G.IconButton, { title: t('terminal.findNext'), onClick: () => runFind('next', false), style: { width: 22, height: 22 } }, h(G.Icon, { name: 'arrow-down', size: 12 })),
+          h(G.IconButton, { title: t('terminal.findClose'), onClick: closeFind, style: { width: 22, height: 22 } }, h(G.Icon, { name: 'close', size: 12 })),
+        )
+      : null,
     notice !== ''
       ? h(
           'div',

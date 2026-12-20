@@ -1455,6 +1455,11 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const [headMenu, setHeadMenu] = useState(null)
   const [rowMenu, setRowMenu] = useState(null)
   const [conflict, setConflict] = useState(null)
+  const [stashOpen, setStashOpen] = useState(false)
+  const [stashes, setStashes] = useState([])
+  const [stashLoading, setStashLoading] = useState(false)
+  const [stashBusy, setStashBusy] = useState(false)
+  const [stashError, setStashError] = useState('')
 
   /* 回调放 ref：避免父级每次重渲染都换 refresh 身份，导致刷新 effect 无限重置 → 一直「加载中」 */
   const onStatusRef = useRef(props.onStatus)
@@ -1528,6 +1533,53 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       setPending(false)
     }
   }
+
+  /* ── stash：列表打开时读取；弹出/丢弃后刷新 stash 列表与工作区状态 ── */
+  const loadStashes = async () => {
+    setStashLoading(true)
+    setStashError('')
+    try {
+      const value = await G.api('git.stashList', { root, repo: repoParam })
+      setStashes(Array.isArray(value?.stashes) ? value.stashes : [])
+    } catch (err) {
+      setStashError(G.errorText(err))
+    } finally {
+      setStashLoading(false)
+    }
+  }
+
+  const runStashAction = async (method, extra) => {
+    setStashBusy(true)
+    setStashError('')
+    try {
+      await G.api(method, { root, repo: repoParam, ...extra })
+      await loadStashes()
+      await refresh()
+      props.onChanged?.()
+    } catch (err) {
+      setStashError(G.errorText(err))
+    } finally {
+      setStashBusy(false)
+    }
+  }
+
+  /* 暂存当前已跟踪改动：只收 tracked，未跟踪文件留在工作区（与 git stash 默认一致） */
+  const stashCurrent = () => void act(async () => {
+    const value = await G.api('git.stashPush', { root, repo: repoParam })
+    if (value?.stashed === false) throw new Error(t('git.stashNone'))
+  })
+
+  useEffect(() => {
+    if (!stashOpen) return undefined
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape' || stashBusy) return
+      event.preventDefault()
+      event.stopPropagation()
+      setStashOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [stashOpen, stashBusy])
 
   /* 推送 / 拉取：点 ↑/↓ 直接执行 */
   const push = () => void act(async () => {
@@ -1731,6 +1783,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
           const rect = event.currentTarget.getBoundingClientRect()
           setRowMenu(null)
           setHeadMenu({ x: rect.right - 200, y: rect.bottom + 4 })
+          void loadStashes()
         },
       }, h('span', { style: { fontSize: 14, lineHeight: 1 } }, '⋯')),
     ),
@@ -1912,6 +1965,28 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                 }),
               })
             : null,
+          changes.length > 0
+            ? h(G.MenuItem, {
+                icon: 'save',
+                label: t('git.stashPush'),
+                onClick: menuAction(stashCurrent),
+              })
+            : null,
+          stashes.length > 0
+            ? h(G.MenuItem, {
+                icon: 'history',
+                label: t('git.stashPop'),
+                onClick: menuAction(() => void act(async () => { await G.api('git.stashPop', { root, repo: repoParam, ref: stashes[0].ref }) })),
+              })
+            : null,
+          h(G.MenuItem, {
+            icon: 'history',
+            label: t('git.stashList'),
+            onClick: menuAction(() => {
+              setStashOpen(true)
+              void loadStashes()
+            }),
+          }),
           h(G.MenuItem, {
             icon: 'arrow-left',
             label: t('git.undoLastCommit'),
@@ -1959,6 +2034,72 @@ G.GitRepoDetail = function GitRepoDetail(props) {
             : null,
           h(G.MenuItem, { icon: 'files', label: t('git.copyPath'), onClick: menuAction(() => copyText(rowMenu.change.path)) }),
         )),
+    stashOpen
+      ? G.portal(h(
+          'div',
+          {
+            className: 'ide-branch-dialog-backdrop',
+            onMouseDown: (event) => {
+              if (event.target === event.currentTarget && !stashBusy) setStashOpen(false)
+            },
+          },
+          h(
+            'div',
+            { className: 'ide-branch-dialog', style: { width: 'min(520px,94vw)' }, onMouseDown: (event) => event.stopPropagation() },
+            h(
+              'div',
+              { className: 'ide-branch-dialog-head' },
+              h(G.Icon, { name: 'history', size: 14 }),
+              h('span', { className: 'ide-panel-head-title' }, t('git.stashListTitle')),
+              h('div', { style: { flex: '1 1 auto' } }),
+              h(G.IconButton, { title: t('common.close'), disabled: stashBusy, onClick: () => setStashOpen(false) }, h(G.Icon, { name: 'close', size: 12 })),
+            ),
+            stashError !== ''
+              ? h('div', { className: 'ide-error-banner', style: { margin: '6px 10px' } }, stashError)
+              : null,
+            h(
+              'div',
+              { className: 'ide-branch-dialog-list ide-scroll' },
+              stashLoading && stashes.length === 0
+                ? h('div', { className: 'ide-graph-loading', style: { height: 80 } }, h(G.Spinner), t('common.loading'))
+                : stashes.length === 0
+                  ? h('div', { className: 'ide-hint', style: { padding: '14px 10px', textAlign: 'center' } }, t('git.stashEmpty'))
+                  : stashes.map((stash) =>
+                      h(
+                        'div',
+                        { key: `${stash.ref}:${stash.hash}`, className: 'ide-branch-row', style: { cursor: 'default', gap: 6 } },
+                        h(G.Icon, { name: 'history', size: 13 }),
+                        h('span', { className: 'ide-branch-name', title: stash.message }, stash.message),
+                        h('span', { className: 'ide-branch-tag' }, stash.ref),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'ide-hunk-btn',
+                            disabled: stashBusy,
+                            onClick: () => void runStashAction('git.stashPop', { ref: stash.ref }),
+                          },
+                          t('git.stashPopItem'),
+                        ),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'ide-hunk-btn ide-hunk-discard',
+                            disabled: stashBusy,
+                            onClick: () => {
+                              if (window.confirm(t('git.stashDropConfirm').replace('{message}', stash.message)) !== true) return
+                              void runStashAction('git.stashDrop', { ref: stash.ref })
+                            },
+                          },
+                          t('git.stashDrop'),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+        ))
+      : null,
   )
 }
 

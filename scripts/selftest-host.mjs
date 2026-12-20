@@ -974,6 +974,105 @@ try {
   check('checkout remote creates tracking branch', trackedBranches.branches.some((branch) => branch.name === 'feature-remote' && branch.current === true), JSON.stringify(trackedBranches.branches))
   await call(router, 'git.checkout', { root, branch: baseBranch })
 
+  /* 分支重命名 / 删除：当前分支禁删、未合并需 force、不覆盖同名分支 */
+  console.log('git.renameBranch / git.deleteBranch')
+  await call(router, 'git.createBranch', { root, name: 'branch-old' })
+  await call(router, 'git.renameBranch', { root, oldName: 'branch-old', newName: 'branch-new' })
+  const renamedBranches = await call(router, 'git.branches', { root })
+  check('renameBranch renames current branch', renamedBranches.branches.some((branch) => branch.name === 'branch-new' && branch.current === true) && !renamedBranches.branches.some((branch) => branch.name === 'branch-old'), JSON.stringify(renamedBranches.branches))
+  let deleteCurrentCode = ''
+  try {
+    await call(router, 'git.deleteBranch', { root, name: 'branch-new' })
+  } catch (error) {
+    deleteCurrentCode = error.code ?? String(error)
+  }
+  check('deleteBranch refuses current branch', deleteCurrentCode === 'branch-current')
+  const renameDoc = await call(router, 'fs.read', { root, path: 'src/main.ts' })
+  await call(router, 'fs.write', { root, path: 'src/main.ts', content: 'branch-only commit\n', expectedRevision: renameDoc.revision })
+  await call(router, 'git.stage', { root, paths: ['src/main.ts'] })
+  await call(router, 'git.commit', { root, message: 'feat: branch only' })
+  await call(router, 'git.checkout', { root, branch: baseBranch })
+  let unmergedMessage = ''
+  try {
+    await call(router, 'git.deleteBranch', { root, name: 'branch-new' })
+  } catch (error) {
+    unmergedMessage = String(error.message ?? error)
+  }
+  const stillThere = await call(router, 'git.branches', { root })
+  check('deleteBranch keeps unmerged branch without force', unmergedMessage.includes('not fully merged') && stillThere.branches.some((branch) => branch.name === 'branch-new'), unmergedMessage)
+  await call(router, 'git.deleteBranch', { root, name: 'branch-new', force: true })
+  const branchesAfterDelete = await call(router, 'git.branches', { root })
+  check('deleteBranch force removes unmerged branch', !branchesAfterDelete.branches.some((branch) => branch.name === 'branch-new'), JSON.stringify(branchesAfterDelete.branches))
+  execFileSync('git', ['branch', 'dup-a'], { cwd: projectDir })
+  execFileSync('git', ['branch', 'dup-b'], { cwd: projectDir })
+  let renameExistsCode = ''
+  try {
+    await call(router, 'git.renameBranch', { root, oldName: 'dup-a', newName: 'dup-b' })
+  } catch (error) {
+    renameExistsCode = error.code ?? String(error)
+  }
+  const dupBranches = await call(router, 'git.branches', { root })
+  check('renameBranch refuses existing target', renameExistsCode === 'branch-exists' && dupBranches.branches.some((branch) => branch.name === 'dup-a') && dupBranches.branches.some((branch) => branch.name === 'dup-b'), renameExistsCode)
+  let renameInvalidCode = ''
+  try {
+    await call(router, 'git.renameBranch', { root, oldName: 'dup-a', newName: 'bad name' })
+  } catch (error) {
+    renameInvalidCode = error.code ?? String(error)
+  }
+  check('renameBranch rejects invalid name', renameInvalidCode === 'branch-invalid', renameInvalidCode)
+  let renameMissingCode = ''
+  try {
+    await call(router, 'git.renameBranch', { root, oldName: 'no-such-branch', newName: 'x-branch' })
+  } catch (error) {
+    renameMissingCode = error.code ?? String(error)
+  }
+  check('renameBranch rejects missing source', renameMissingCode === 'branch-missing', renameMissingCode)
+  execFileSync('git', ['branch', '-D', 'dup-a', 'dup-b'], { cwd: projectDir })
+
+  /* stash：只收已跟踪改动；列表 / 弹出 / 丢弃按 stash ref 精确操作 */
+  console.log('git.stashList / stashPush / stashPop / stashDrop')
+  const baseMain = (await call(router, 'git.show', { root, path: 'src/main.ts', rev: 'head' })).text
+  const nothingToStash = await call(router, 'git.stashPush', { root })
+  check('stashPush on clean tree reports nothing stashed', nothingToStash.ok === true && nothingToStash.stashed === false, JSON.stringify(nothingToStash))
+  await call(router, 'fs.create', { root, path: 'src/stash-untracked.txt', kind: 'file' })
+  await call(router, 'fs.write', { root, path: 'src/stash-untracked.txt', content: 'keep untracked\n' })
+  const stashDoc = await call(router, 'fs.read', { root, path: 'src/main.ts' })
+  await call(router, 'fs.write', { root, path: 'src/main.ts', content: 'stash edit\n', expectedRevision: stashDoc.revision })
+  const pushed = await call(router, 'git.stashPush', { root, message: 'selftest stash one' })
+  check('stashPush saves tracked change', pushed.ok === true && pushed.stashed === true, JSON.stringify(pushed))
+  const stashedMain = await call(router, 'fs.read', { root, path: 'src/main.ts' })
+  check('worktree restored after stashPush', stashedMain.content === baseMain, JSON.stringify(stashedMain.content))
+  const untrackedKept = await call(router, 'fs.read', { root, path: 'src/stash-untracked.txt' })
+  check('stashPush leaves untracked file in worktree', untrackedKept.content === 'keep untracked\n', JSON.stringify(untrackedKept.content))
+  const listOne = await call(router, 'git.stashList', { root })
+  check('stashList returns ref, hash and message', listOne.stashes.length === 1 && listOne.stashes[0].ref === 'stash@{0}' && /^[0-9a-f]{40}$/.test(listOne.stashes[0].hash) && listOne.stashes[0].message.includes('selftest stash one'), JSON.stringify(listOne.stashes))
+  await call(router, 'git.stashPop', { root, ref: listOne.stashes[0].ref })
+  const poppedMain = await call(router, 'fs.read', { root, path: 'src/main.ts' })
+  check('stashPop restores content and drops entry', poppedMain.content === 'stash edit\n' && (await call(router, 'git.stashList', { root })).stashes.length === 0, JSON.stringify(poppedMain.content))
+  await call(router, 'git.stashPush', { root, message: 'first' })
+  const stashEditDoc = await call(router, 'fs.read', { root, path: 'src/main.ts' })
+  await call(router, 'fs.write', { root, path: 'src/main.ts', content: 'second edit\n', expectedRevision: stashEditDoc.revision })
+  await call(router, 'git.stashPush', { root, message: 'second' })
+  const listTwo = await call(router, 'git.stashList', { root })
+  check('stashList is newest first', listTwo.stashes.length === 2 && listTwo.stashes[0].message.includes('second') && listTwo.stashes[1].message.includes('first'), JSON.stringify(listTwo.stashes))
+  await call(router, 'git.stashDrop', { root, ref: listTwo.stashes[1].ref })
+  const listAfterDrop = await call(router, 'git.stashList', { root })
+  check('stashDrop removes only the selected entry', listAfterDrop.stashes.length === 1 && listAfterDrop.stashes[0].message.includes('second'), JSON.stringify(listAfterDrop.stashes))
+  await call(router, 'git.stashPop', { root, ref: listAfterDrop.stashes[0].ref })
+  const secondMain = await call(router, 'fs.read', { root, path: 'src/main.ts' })
+  check('stashPop restores latest remaining entry', secondMain.content === 'second edit\n' && (await call(router, 'git.stashList', { root })).stashes.length === 0, JSON.stringify(secondMain.content))
+  let badStashRefCode = ''
+  try {
+    await call(router, 'git.stashDrop', { root, ref: '--all' })
+  } catch (error) {
+    badStashRefCode = error.code ?? String(error)
+  }
+  check('stash routes reject non-stash refs', badStashRefCode === 'bad-request', badStashRefCode)
+  await call(router, 'git.discard', { root, paths: ['src/main.ts'] })
+  await call(router, 'git.discard', { root, paths: ['src/stash-untracked.txt'] })
+  const restoredBase = await call(router, 'fs.read', { root, path: 'src/main.ts' })
+  check('stash tests leave worktree clean', restoredBase.content === baseMain && (await call(router, 'git.stashList', { root })).stashes.length === 0, JSON.stringify(restoredBase.content))
+
   const gitSearch = await call(router, 'fs.search', { root, query: 'answer' })
   check('search uses git file list', gitSearch.viaGit === true, String(gitSearch.viaGit))
   check('search finds committed file', gitSearch.files.some((file) => file.path === 'src/main.ts'))
