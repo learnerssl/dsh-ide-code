@@ -235,7 +235,7 @@ export function clipboardFilePaths(text) {
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)$/i
 /** 上传文件名清洗：去控制字符、取末段，Windows 额外替换非法字符并去尾部空格/点。 */
 export function safeUploadName(rawName, platform = process.platform) {
-  const leaf = String(rawName ?? '').split(/[/\\]/).filter(Boolean).pop() || ''
+  const leaf = String(rawName ?? '').split(platform === 'win32' ? /[/\\]/ : /\//).filter(Boolean).pop() || ''
   let base = leaf.replace(/[\u0000-\u001f\u007f]/g, '')
   if (platform === 'win32') base = base.replace(/[<>:"/\\|?*]/g, '_').replace(/[ .]+$/g, '')
   base = base.trim()
@@ -312,9 +312,9 @@ function withinRoot(root, target) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
-/** 客户端传入的项目内相对路径可能来自 Windows（反斜杠），进入解析前统一归一为正斜杠。 */
-function normalizePathInput(raw) {
-  return raw.replace(/\\/g, '/')
+/** Windows 客户端传入的相对路径才把反斜杠当分隔符；POSIX 反斜杠是合法文件名字符。 */
+function normalizePathInput(raw, platform = process.platform) {
+  return platform === 'win32' ? raw.replace(/\\/g, '/') : raw
 }
 
 export async function resolveProjectPath(root, raw, { create = false } = {}) {
@@ -338,13 +338,26 @@ export async function resolveProjectPath(root, raw, { create = false } = {}) {
     if (!withinRoot(root, actual)) throw new ApiError('path-outside', '路径超出项目范围', 403)
     return absolute
   }
-  /* macOS/Linux 允许文件名含反斜杠：原始路径安全且真实存在时优先按字面解析，其余回退归一化（Windows 客户端路径）。 */
-  if (!create && raw !== normalized && !raw.split(/[\\/]/).includes('..')) {
+  /* POSIX 兼容既有 Windows 风格调用：字面路径不存在（或新建时斜杠父目录已存在）才回退按 / 解释。 */
+  const legacy = process.platform !== 'win32' && raw.includes('\\') ? raw.replace(/\\/g, '/') : null
+  if (create) {
+    if (legacy !== null) {
+      const legacyParent = dirname(resolve(root, legacy))
+      if (await realpath(legacyParent).then(() => true, () => false)) return resolveWithin(legacy)
+    }
+    return resolveWithin(normalized)
+  }
+  /* macOS/Linux 允许文件名含反斜杠：原始路径安全且真实存在时优先按字面解析。 */
+  if (!raw.split(/[\\/]/).includes('..') && (raw !== normalized || legacy !== null)) {
     const literal = await resolveWithin(raw)
     if (literal !== undefined) return literal
   }
   const resolved = await resolveWithin(normalized)
   if (resolved !== undefined) return resolved
+  if (legacy !== null && legacy !== normalized) {
+    const resolvedLegacy = await resolveWithin(legacy)
+    if (resolvedLegacy !== undefined) return resolvedLegacy
+  }
   throw new ApiError('not-found', `路径不存在：${raw}`, 404)
 }
 
@@ -381,7 +394,15 @@ function draftRecordPath(env, root, path) {
 }
 function draftPathOf(root, raw) {
   if (typeof raw !== 'string' || raw === '' || raw.includes('\0')) return null
-  const normalized = normalizePathInput(raw)
+  let normalized = normalizePathInput(raw)
+  if (process.platform !== 'win32' && raw.includes('\\')) {
+    /* 既有 Windows 风格草稿（win\dir\draft.txt）在斜杠目录已存在时继续按旧键存取；
+       其余保留反斜杠字面路径，避免与 a/b.txt 的草稿互相覆盖 */
+    const literalExists = (() => { try { statSync(resolve(root, raw)); return true } catch { return false } })()
+    const legacy = raw.replace(/\\/g, '/')
+    const legacyParentExists = (() => { try { return statSync(dirname(resolve(root, legacy))).isDirectory() } catch { return false } })()
+    if (!literalExists && legacyParentExists) normalized = legacy
+  }
   if (isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized)) return null
   const absolute = resolve(root, normalized)
   if (!withinRoot(root, absolute) || absolute === root) return null
@@ -438,7 +459,7 @@ async function writeTextAtomic(root, target, text) {
   if (actual === undefined || !withinRoot(root, actual)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const existing = await stat(actual)
   const temp = join(dirname(actual), `.${randomUUID()}.ide.tmp`)
-  await writeFile(temp, text, { encoding: 'utf8', flag: 'wx' })
+  await writeFile(temp, text, { encoding: 'utf8', flag: 'wx', mode: existing.mode & 0o7777 })
   try {
     await chmod(temp, existing.mode & 0o7777)
     await rename(temp, actual)
@@ -495,6 +516,10 @@ function globToRegExp(pattern) {
   let text = String(pattern).replace(/\\/g, '/').trim()
   if (text === '') return null
   if (text.startsWith('./')) text = text.slice(2)
+  /* 前导 / 表示从项目根锚定；body 从去掉前导 / 的相对路径开始，避免拼出 ^// */
+  const rooted = text.startsWith('/')
+  if (rooted) text = text.slice(1)
+  if (text === '') return null
   let body = ''
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index]
@@ -519,7 +544,7 @@ function globToRegExp(pattern) {
     body += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   }
   const hasSlash = text.includes('/')
-  const anchored = text.startsWith('/') ? `^/${body}$` : hasSlash ? `^${body}$` : `(?:^|/)${body}$`
+  const anchored = rooted || hasSlash ? `^${body}$` : `(?:^|/)${body}$`
   try {
     return new RegExp(anchored, 'i')
   } catch {
@@ -536,11 +561,23 @@ function buildPathFilter(options) {
     return true
   }
 }
+const WORD_CHAR = /[\p{L}\p{N}_]/u
+function hasWordBefore(text, index) {
+  if (index <= 0) return false
+  let code = text.codePointAt(index - 1)
+  if (code >= 0xdc00 && code <= 0xdfff && index >= 2) code = text.codePointAt(index - 2)
+  return WORD_CHAR.test(String.fromCodePoint(code))
+}
+function hasWordAfter(text, index) {
+  if (index >= text.length) return false
+  return WORD_CHAR.test(String.fromCodePoint(text.codePointAt(index)))
+}
 /**
  * 搜索与替换共用的匹配器。返回 null 表示走「纯字面量 indexOf」快路径。
- * 整词用 Unicode 字母/数字判边界：`\b` 只认 ASCII 的 \w，中文词会被当成非词字符，
- * 所以 `\b中文\b` 永远匹配不上任意一侧；而 `u` 标志只在本函数构造时加，
- * 不污染用户自己写的正则（用户正则里可能有 `\-` 之类 u 模式下的非法转义）。
+ * 整词用 Unicode 字母/数字判边界：`\b` 只认 ASCII 的 \w，中文词会被当成非词字符。
+ * 用户正则在整词模式下优先用 u（支持 `\p{L}` 等 Unicode 属性），
+ * 遇到 `\-` 等只在 non-u 合法的转义时再回落，边界由命中后逐条校验；
+ * 零宽候选统一在此跳过并推进 lastIndex，避免插入文本或死循环。
  */
 function buildSearchRegex(query, options) {
   const caseSensitive = options.caseSensitive === true
@@ -548,8 +585,35 @@ function buildSearchRegex(query, options) {
   const wholeWord = options.wholeWord === true
   if (!useRegex && !wholeWord) return null
   const body = useRegex ? `(?:${query})` : escapeRegExp(query)
-  const source = wholeWord ? `(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])` : body
-  return new RegExp(source, `${caseSensitive ? 'g' : 'gi'}${wholeWord ? 'u' : ''}`)
+  const flags = caseSensitive ? 'g' : 'gi'
+  if (!useRegex) {
+    return new RegExp(`(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])`, `${flags}u`)
+  }
+  let regex
+  try {
+    regex = new RegExp(body, wholeWord ? `${flags}u` : flags)
+  } catch (error) {
+    if (wholeWord !== true) throw error
+    regex = new RegExp(body, flags)
+  }
+  if (wholeWord) regex.wholeWordBoundary = true
+  return regex
+}
+function nextSearchMatch(regex, text) {
+  for (;;) {
+    const match = regex.exec(text)
+    if (match === null) return null
+    if (match[0].length === 0) {
+      const index = regex.lastIndex
+      const code = regex.unicode === true ? text.codePointAt(index) : undefined
+      regex.lastIndex = index + (code !== undefined && code > 0xffff ? 2 : 1)
+      continue
+    }
+    if (regex.wholeWordBoundary === true) {
+      if (hasWordBefore(text, match.index) || hasWordAfter(text, match.index + match[0].length)) continue
+    }
+    return match
+  }
 }
 /** VS Code 式「保留大小写」：全大写/全小写/首字母大写分别跟随匹配项。 */
 function applyPreserveCase(matched, replacement) {
@@ -877,6 +941,31 @@ export function register(router, env) {
     }
   })
 
+  /** 只读打开用户在终端里明确点击的项目外绝对路径（不经过 LSP 定义白名单）。 */
+  router.method('fs.readExternal', async (body) => {
+    await projectOf(env, body)
+    const rawPath = typeof body.path === 'string' ? body.path : ''
+    if (rawPath === '' || rawPath.includes('\u0000')) throw badRequest('path is required')
+    if (!isAbsolute(rawPath)) throw new ApiError('path-invalid', '外部文件路径必须是绝对路径', 400)
+    const target = resolve(rawPath)
+    let info
+    try {
+      info = await stat(target)
+    } catch {
+      throw new ApiError('not-found', `外部文件不存在：${basename(target)}`, 404)
+    }
+    if (!info.isFile()) throw new ApiError('not-a-file', '外部路径不是普通文件', 400)
+    if (info.size > 2 * 1024 * 1024) throw new ApiError('external-too-large', '外部文件超过 2 MB，无法以只读标签打开', 400)
+    let buffer
+    try {
+      buffer = await readFile(target)
+    } catch (error) {
+      throw new ApiError('read-failed', `读取外部文件失败：${String(error?.message ?? error).slice(0, 200)}`, 500)
+    }
+    if (buffer.includes(0)) throw new ApiError('external-binary', '外部文件是二进制文件，无法以只读标签打开', 400)
+    return { content: buffer.toString('utf8'), absolutePath: target, name: basename(target), size: buffer.length }
+  })
+
   /**
    * 同一文件的并发写必须串行：revision 校验到 rename 之间有 await 窗口，
    * 两条请求同时通过校验会互相覆盖（后完成 rename 的那条用旧内容胜出）。
@@ -929,7 +1018,8 @@ export function register(router, env) {
     const target = await realpath(absolute).catch(() => absolute)
     const existing = await stat(target).catch(() => undefined)
     const temp = join(dirname(target), `.${randomUUID()}.ide.tmp`)
-    await writeFile(temp, body.content, { encoding: 'utf8', flag: 'wx' })
+    /* 临时文件从创建瞬间就沿用原权限位，避免先默认权限写再 chmod 的敏感窗口 */
+    await writeFile(temp, body.content, { encoding: 'utf8', flag: 'wx', mode: existing === undefined ? 0o600 : existing.mode & 0o7777 })
     if (existing !== undefined) await chmod(temp, existing.mode & 0o7777)
     try {
       await rename(temp, target)
@@ -938,7 +1028,7 @@ export function register(router, env) {
       throw error
     }
     const saved = await stat(target)
-    return { revision: revisionOf(Buffer.from(body.content, 'utf8'), saved.mtimeMs), size: saved.size }
+    return { revision: revisionOf(Buffer.from(body.content, 'utf8'), saved.mtimeMs), size: saved.size, mtimeMs: saved.mtimeMs }
   }
 
   router.method('fs.write', async (body) => {
@@ -971,12 +1061,21 @@ export function register(router, env) {
     assertNoWindowsReservedSegment(body.nextPath)
     const source = await resolveProjectPath(root, body.path)
     const target = await resolveProjectPath(root, body.nextPath, { create: true })
-    const occupied = await access(target, constants.F_OK).then(() => true, () => false)
-    /* 大小写不敏感文件系统（APFS / NTFS）上仅改大小写时 target 能访问到同一目录项，必须放行；
-       真正不同的已存在文件仍拒绝覆盖 */
-    if (occupied && !(await sameDirectoryEntry(source, target))) throw new ApiError('target-exists', '目标已存在', 409)
-    await rename(source, target)
-    return { path: relativePath(root, target) }
+    /* 同一目标 key 的「判占 + rename」串行执行；大小写不敏感平台按小写归并别名 */
+    const parent = await realpath(dirname(target)).catch(() => dirname(target))
+    const leaf = process.platform === 'win32' || process.platform === 'darwin' ? basename(target).toLowerCase() : basename(target)
+    return queueWrite(join(parent, leaf), async () => {
+      /* lstat：悬空软链也占着目标名，access 会误判未占用并把它悄悄覆盖成普通文件 */
+      const occupied = await lstat(target).then(() => true, (error) => {
+        if (error !== null && typeof error === 'object' && error.code === 'ENOENT') return false
+        throw error
+      })
+      /* 大小写不敏感文件系统（APFS / NTFS）上仅改大小写时 target 能访问到同一目录项，必须放行；
+         真正不同的已存在文件仍拒绝覆盖 */
+      if (occupied && !(await sameDirectoryEntry(source, target))) throw new ApiError('target-exists', '目标已存在', 409)
+      await rename(source, target)
+      return { path: relativePath(root, target) }
+    })
   })
 
   router.method('fs.delete', async (body) => {
@@ -1131,7 +1230,7 @@ export function register(router, env) {
     }
     const maxFiles = clampInt(options.maxFiles, 200, 1, 500)
     const maxMatches = clampInt(options.maxMatches, 500, 1, 2000)
-    const maxScanned = clampInt(options.maxScanned, 20000, 100, 100000)
+    const maxScanned = clampInt(options.maxScanned, 20000, 1, 100000)
     const fileSizeLimit = 2 * 1024 * 1024
     const timeBudget = 12000
     const startedAt = Date.now()
@@ -1143,7 +1242,9 @@ export function register(router, env) {
       throw new ApiError('bad-regex', `正则表达式无效：${error.message}`, 400)
     }
     if (regex === null) {
-      needle = caseSensitive ? query : query.toLowerCase()
+      /* 大小写不敏感匹配回到原文上做：toLowerCase() 会扩张（İ → i̇）导致命中索引与原文列号错位 */
+      if (caseSensitive) needle = query
+      else regex = new RegExp(escapeRegExp(query), 'gi')
     }
     const EXCLUDED = new Set([
       'node_modules', '.git', 'dist', 'build', 'out', '.next', 'vendor', 'target', '.venv', 'venv',
@@ -1175,20 +1276,15 @@ export function register(router, env) {
       if (regex !== null) {
         regex.lastIndex = 0
         let match
-        while ((match = regex.exec(line)) !== null) {
-          if (match[0].length === 0) {
-            regex.lastIndex += 1
-            continue
-          }
+        while ((match = nextSearchMatch(regex, line)) !== null) {
           raw.push([match.index, match.index + match[0].length])
           if (raw.length >= 50) break
         }
         return raw
       }
-      const haystack = caseSensitive ? line : line.toLowerCase()
       let from = 0
       while (raw.length < 50) {
-        const index = haystack.indexOf(needle, from)
+        const index = line.indexOf(needle, from)
         if (index === -1) break
         raw.push([index, index + needle.length])
         from = index + Math.max(needle.length, 1)
@@ -1286,18 +1382,21 @@ export function register(router, env) {
         candidates = null
       }
     }
+    const searchLimitReached = () => files.length >= maxFiles || total >= maxMatches || scanned >= maxScanned || Date.now() - startedAt > timeBudget
     if (candidates !== null) {
-      /* 有界并发读盘；超限时后续文件不读，已读结果按候选原序消费。 */
-      let stopped = false
-      const results = await mapBounded(candidates, 8, async (rel) => {
-        if (stopped || files.length >= maxFiles || total >= maxMatches || scanned >= maxScanned || Date.now() - startedAt > timeBudget) {
-          stopped = true
-          return null
+      /* 每批只并发读 8 个候选，批后立刻按原序消费并更新计数；限额触达后不再发起下一批读取 */
+      const SEARCH_BATCH = 8
+      for (let offset = 0; offset < candidates.length; offset += SEARCH_BATCH) {
+        const batch = candidates.slice(offset, offset + SEARCH_BATCH)
+        const results = await mapBounded(batch, 8, (rel) => (
+          SKIP_EXT.has(extensionOf(rel)) ? { matches: [], skippedLarge: 0, skippedBinary: 0 } : searchFile(rel)
+        ))
+        acceptResults(batch, results)
+        if (truncated || searchLimitReached()) {
+          truncated = true
+          break
         }
-        if (SKIP_EXT.has(extensionOf(rel))) return { matches: [], skippedLarge: 0, skippedBinary: 0 }
-        return searchFile(rel)
-      })
-      acceptResults(candidates, results)
+      }
     } else {
       const queue = ['']
       let head = 0
@@ -1326,12 +1425,17 @@ export function register(router, env) {
           if (SKIP_EXT.has(extensionOf(rel))) continue
           batch.push(rel)
         }
-        const results = await mapBounded(batch, 8, (rel) => searchFile(rel))
-        acceptResults(batch, results)
-        if (files.length >= maxFiles || total >= maxMatches) {
-          truncated = true
-          break
+        const SEARCH_BATCH = 8
+        for (let offset = 0; offset < batch.length; offset += SEARCH_BATCH) {
+          const slice = batch.slice(offset, offset + SEARCH_BATCH)
+          const results = await mapBounded(slice, 8, (rel) => searchFile(rel))
+          acceptResults(slice, results)
+          if (truncated || searchLimitReached()) {
+            truncated = true
+            break
+          }
         }
+        if (truncated) break
       }
     }
     files.sort((a, b) => a.path.localeCompare(b.path))
@@ -1367,19 +1471,18 @@ export function register(router, env) {
     }
     const fileSizeLimit = 2 * 1024 * 1024
     const pathFilter = buildPathFilter(options)
-    /* 替换文本里的 $& / $1 / $$ 只在正则模式展开（与编辑器一致），字面模式原样写入。
-       单个替换与批量替换必须共用这一份语义，否则同一个输入在两处结果不同 */
+    /* 替换文本里的 $$ / $& / $N / ${N} 只在正则模式展开（与编辑器一致），字面模式原样写入。
+       对原始模板单次扫描：$& 插入的匹配内容里即使含 $1 也不会被二次展开 */
     const expandReplacement = (matched, groups) => {
       let output = replacement
       if (useRegex) {
-        output = output
-          .replace(/\$\$/g, '\u0000')
-          .replace(/\$&/g, matched)
-          .replace(/\$(\d{1,2})/g, (piece, index) => {
-            const group = groups[Number(index) - 1]
-            return group === undefined ? piece : group
-          })
-          .replace(/\u0000/g, '$')
+        output = output.replace(/\$(\$|&|\d{1,2}|\{\d{1,2}\})/g, (piece, token) => {
+          if (token === '$') return '$'
+          if (token === '&') return matched
+          const index = Number(token.startsWith('{') ? token.slice(1, -1) : token)
+          const group = groups[index - 1]
+          return group === undefined ? piece : group
+        })
       }
       if (preserveCase) output = applyPreserveCase(matched, output)
       return output
@@ -1429,11 +1532,7 @@ export function register(router, env) {
         let line = 1
         let lineStart = 0
         let match
-        while ((match = regex.exec(text)) !== null) {
-          if (match[0].length === 0) {
-            regex.lastIndex += 1
-            continue
-          }
+        while ((match = nextSearchMatch(regex, text)) !== null) {
           const index = match.index
           if (index > cursor) {
             const chunk = text.slice(cursor, index)
@@ -1513,35 +1612,18 @@ export function register(router, env) {
         if (buffer.includes(0) || isUtf8(buffer) !== true) return { kind: 'skip' }
         const text = buffer.toString('utf8')
         regex.lastIndex = 0
-        const matches = text.match(regex)
-        if (matches === null || matches.length === 0) return { kind: 'skip' }
-        if (replacedCount + matches.length > maxReplacements) return { kind: 'truncated' }
-        let updated
+        const parts = []
+        let last = 0
+        let cursor = 0
+        let line = 1
+        let lineStart = 0
         let replacedInFile = 0
+        let match
         try {
-          if (dismissed.size === 0) {
-            updated = text.replace(regex, (matched, ...args) => {
-              /* 正则带命名分组时 replace 回调在 offset/string 后多传一个 groups 对象；
-                 直接按 len-2 截断会把 offset 当成捕获组，$N 越界就写入了 match.index */
-              const tail = args.length > 0 && typeof args[args.length - 1] === 'object' ? 3 : 2
-              return expandReplacement(matched, args.slice(0, Math.max(args.length - tail, 0)))
-            })
-            replacedInFile = matches.length
-          } else {
-            /* 有忽略项时逐条走，按行/列跳过被忽略的匹配 */
-            const parts = []
-            let last = 0
-            let cursor = 0
-            let line = 1
-            let lineStart = 0
-            let match
-            regex.lastIndex = 0
-            while ((match = regex.exec(text)) !== null) {
-              if (match[0].length === 0) {
-                regex.lastIndex += 1
-                continue
-              }
-              const index = match.index
+          /* 两种批量路径统一逐条走：零宽候选由 nextSearchMatch 跳过，替换数与实际写入一致 */
+          while ((match = nextSearchMatch(regex, text)) !== null) {
+            const index = match.index
+            if (dismissed.size > 0) {
               if (index > cursor) {
                 const chunk = text.slice(cursor, index)
                 line += chunk.split('\n').length - 1
@@ -1550,25 +1632,22 @@ export function register(router, env) {
                 cursor = index
               }
               const column = index - lineStart + 1
-              if (!dismissed.has(`${rel}:${line}:${column}`)) {
-                parts.push(text.slice(last, index), expandReplacement(match[0], match.slice(1)))
-                last = index + match[0].length
-                replacedInFile += 1
-              }
+              if (dismissed.has(`${rel}:${line}:${column}`)) continue
             }
-            updated = replacedInFile === 0 ? text : parts.join('') + text.slice(last)
+            parts.push(text.slice(last, index), expandReplacement(match[0], match.slice(1)))
+            last = index + match[0].length
+            replacedInFile += 1
           }
         } catch (error) {
           return { kind: 'failed' }
         }
+        if (replacedInFile === 0) return { kind: 'skip' }
+        if (replacedCount + replacedInFile > maxReplacements) return { kind: 'truncated' }
+        const updated = parts.join('') + text.slice(last)
         if (updated === text) return { kind: 'skip' }
-        if (dismissed.size > 0) {
-          /* 逐条路径按实际替换数计数，截断判断也以实际为准 */
-          if (replacedCount + replacedInFile > maxReplacements) return { kind: 'truncated' }
-        }
         try {
           await writeTextAtomic(root, absolute, updated)
-          return { kind: 'replaced', count: dismissed.size > 0 ? replacedInFile : matches.length }
+          return { kind: 'replaced', count: replacedInFile }
         } catch {
           return { kind: 'failed' }
         }

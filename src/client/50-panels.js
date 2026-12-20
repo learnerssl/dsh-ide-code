@@ -56,13 +56,11 @@ G.explorerBuildRows = function explorerBuildRows(dirs, expanded, t) {
       rows.push({ key: `${path}:loading`, type: 'loading' })
       return
     }
-    if (state.status === 'error') {
-      rows.push({ key: `${path}:error`, type: 'error', text: state.error })
-      return
-    }
+    const failed = state.status === 'error'
+    if (failed) rows.push({ key: `${path}:error`, type: 'error', text: state.error })
     const entries = Array.isArray(state.entries) ? state.entries : []
     if (entries.length === 0) {
-      rows.push({ key: `${path}:empty`, type: 'hint', text: t('explorer.empty') })
+      if (!failed) rows.push({ key: `${path}:empty`, type: 'hint', text: t('explorer.empty') })
       return
     }
     for (const entry of entries) {
@@ -104,6 +102,7 @@ G.Explorer = function Explorer(props) {
   /* 切工作区时旧请求可能后到：只认发起请求那一刻的 root，否则会把旧项目文件回填成「幽灵条目」 */
   const rootRef = useRef(root)
   rootRef.current = root
+  const selectionRootRef = useRef(root)
   const flatRows = useMemo(() => G.explorerBuildRows(dirs, expanded, t), [dirs, expanded, t])
   const entryRows = useMemo(() => flatRows.filter((row) => row.type === 'entry'), [flatRows])
   const kindByPathRef = useRef(new Map())
@@ -132,7 +131,7 @@ G.Explorer = function Explorer(props) {
     const requestedRoot = root
     setDirs((current) => {
       const existing = current[path]
-      if (existing !== undefined && existing.status !== 'error' && Array.isArray(existing.entries) && existing.entries !== undefined) {
+      if (existing !== undefined && Array.isArray(existing.entries)) {
         return { ...current, [path]: { ...existing, refreshing: true } }
       }
       return { ...current, [path]: { status: 'loading', entries: [] } }
@@ -143,15 +142,22 @@ G.Explorer = function Explorer(props) {
       setDirs((current) => ({ ...current, [path]: { status: 'ready', entries: value.entries, truncated: value.truncated === true, total: value.total } }))
     } catch (error) {
       if (rootRef.current !== requestedRoot) return
-      setDirs((current) => ({ ...current, [path]: { status: 'error', entries: [], error: G.errorText(error) } }))
+      setDirs((current) => {
+        const existing = current[path]
+        return { ...current, [path]: { ...(existing ?? {}), status: 'error', entries: Array.isArray(existing?.entries) ? existing.entries : [], error: G.errorText(error) } }
+      })
     }
   }, [root])
 
   useEffect(() => {
-    if (!root) return
     setDirs({})
     setExpanded({})
-    void loadDir('')
+    setSelected(null)
+    setMulti([])
+    setClipboard(null)
+    selectionRootRef.current = root
+    kindByPathRef.current.clear()
+    if (root) void loadDir('')
   }, [root, loadDir])
 
   /* 刷新已加载过的所有目录（根 + 展开过的子目录），而不是只刷根目录：
@@ -359,13 +365,15 @@ G.Explorer = function Explorer(props) {
     const files = Array.from(fileList ?? []).filter((file) => file !== null && typeof file === 'object' && typeof file.size === 'number')
     if (files.length === 0) return false
     const total = files.reduce((sum, file) => sum + (file.size || 0), 0)
-    if (total <= 0) {
-      showNotice('这个剪贴板项没有可读取的文件内容（文件夹暂不支持，请拖入文件）')
+    /* 上限与 Host 一致：单个文件 40MB；请求体 64MB 按 base64 后大小预检，免得白读一遍 */
+    const oversized = files.find((file) => file.size > 40 * 1024 * 1024)
+    if (oversized !== undefined) {
+      showNotice(`文件太大（${Math.round(oversized.size / 1024 / 1024)}MB）：${oversized.name || 'file'} 超过 40MB 上限`)
       return true
     }
-    /* 上限与 Host 一致：单个文件 40MB。请求体 64MB 是 base64 后的余量，客户端先拦免得白读一遍 */
-    if (total > 40 * 1024 * 1024) {
-      showNotice(`文件太大（${Math.round(total / 1024 / 1024)}MB），超过 40MB 上限`)
+    const encoded = Math.ceil(total / 3) * 4 + files.reduce((sum, file) => sum + (typeof file.name === 'string' ? file.name.length * 6 : 0) + 64, 0) + 256
+    if (encoded > 64 * 1024 * 1024) {
+      showNotice(`文件总大小过大（base64 后约 ${Math.ceil(encoded / 1024 / 1024)}MB），超过单次上传请求上限`)
       return true
     }
     const targetDir = typeof dir === 'string' ? dir : ''
@@ -498,6 +506,7 @@ G.Explorer = function Explorer(props) {
           if (!isDir) props.onOpenFile?.(entry.path, { preview: false })
         },
         onDragStart: (event) => {
+          rememberKind(entry)
           const dragPaths = multi.length > 0 && multi.includes(entry.path) ? multi.slice() : [entry.path]
           internalDragRef.current = dragPaths
           try {
@@ -586,6 +595,13 @@ G.Explorer = function Explorer(props) {
   const topPad = virtual.start * 24
   const bottomPad = Math.max(0, (flatRows.length - virtual.end) * 24)
 
+  const deleteSelected = () => {
+    if (selectionRootRef.current !== root) return
+    for (const path of selectedPaths()) {
+      if (typeof path === 'string' && path !== '') props.onDelete?.(path)
+    }
+  }
+
   return h(
     'div',
     {
@@ -654,24 +670,31 @@ G.Explorer = function Explorer(props) {
         selectRoot()
       },
       onKeyDown: (event) => {
+        const target = event.target
+        if (target !== null && target !== undefined && target !== event.currentTarget && typeof target.closest === 'function') {
+          if (target.closest('.ide-tree-row') === null && target.closest('button, input, textarea, select, [role="menu"], [role="menuitem"], [contenteditable="true"], .ide-menu, .ide-panel-head') !== null) return
+        }
+        const currentSelection = selectionRootRef.current === root ? selected : null
+        const deletable = selectionRootRef.current === root && (multi.length > 0 || (currentSelection !== null && currentSelection.path !== ''))
         if (event.key === 'Enter') {
-          if (G.isImeEnter(event) || selected === null || selected.path === '') return
+          if (G.isImeEnter(event) || currentSelection === null || currentSelection.path === '') return
           event.preventDefault()
           /* Enter 在资源管理器里是打开/展开；重命名交给 F2。 */
-          if (selected.kind === 'dir') toggleDir(selected.path)
-          else props.onOpenFile?.(selected.path)
+          if (currentSelection.kind === 'dir') toggleDir(currentSelection.path)
+          else props.onOpenFile?.(currentSelection.path)
           return
         }
-        if (event.key === 'F2' && selected !== null && selected.path !== '') {
+        if (event.key === 'F2' && currentSelection !== null && currentSelection.path !== '') {
           event.preventDefault()
-          props.onRename?.(selected.path)
+          if (multi.length > 1) showNotice(`多选时 F2 只重命名当前项：${currentSelection.path}`)
+          props.onRename?.(currentSelection.path)
           return
         }
         const mod = event.metaKey || event.ctrlKey
         if (!mod || event.altKey) {
-          if (event.key === 'Delete' && selected !== null && selected.path !== '') {
+          if (event.key === 'Delete' && deletable) {
             event.preventDefault()
-            props.onDelete?.(selected.path)
+            deleteSelected()
           }
           return
         }
@@ -684,7 +707,7 @@ G.Explorer = function Explorer(props) {
           void pasteInto(selectedDir())
         } else if (key === 'backspace' || event.key === 'Delete') {
           event.preventDefault()
-          if (selected !== null && selected.path !== '') props.onDelete?.(selected.path)
+          if (deletable) deleteSelected()
         }
       },
     },
@@ -2278,18 +2301,29 @@ G.GitPanel = function GitPanel(props) {
   const [repoError, setRepoError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
   const [summaryTick, setSummaryTick] = useState(0)
+  const loadedRootRef = useRef(null)
 
   useEffect(() => {
     let cancelled = false
-    setRepos(null)
     if (!workspaceRoot) {
+      loadedRootRef.current = ''
+      setRepoError('')
       setRepos([])
+      setActivePath(null)
       return () => { cancelled = true }
+    }
+    /* 只有切换工作区才清空列表；全局刷新时静默更新，避免把正在写的提交说明顶掉。 */
+    if (loadedRootRef.current !== workspaceRoot) {
+      loadedRootRef.current = workspaceRoot
+      setRepos(null)
+      setActivePath(null)
+      setRepoError('')
     }
     void G.api('git.repos', { root: workspaceRoot })
       .then((value) => {
         if (cancelled) return
         const list = Array.isArray(value?.repos) ? value.repos : []
+        setRepoError('')
         setRepos(list)
         setActivePath((current) => (list.some((item) => item.path === current) ? current : (list[0]?.path ?? null)))
       })
@@ -2299,7 +2333,7 @@ G.GitPanel = function GitPanel(props) {
            要显示出来，不能悄悄退化成单仓库模式让人以为工作区只有一个仓库 */
         if (!String(error?.message ?? '').includes('未知的接口方法')) {
           setRepoError(G.errorText(error))
-          setRepos([])
+          setRepos((current) => (current === null ? [] : current))
           return
         }
         setRepoError('')
@@ -2308,7 +2342,7 @@ G.GitPanel = function GitPanel(props) {
         setActivePath(workspaceRoot)
       })
     return () => { cancelled = true }
-  }, [workspaceRoot, props.refreshToken, reloadToken])
+  }, [workspaceRoot, reloadToken, props.refreshToken])
 
   useEffect(() => {
     if (!active || !workspaceRoot || repos === null || repos.length === 0) return undefined

@@ -2,7 +2,7 @@
  * 项目：打开 / 新建 / 校验。只有这里登记过的目录，fs/git/terminal 才允许访问。
  */
 import { mkdir, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
 import { debugLog } from './dev.js'
 
@@ -35,11 +35,17 @@ export function register(router, env) {
 
   router.method('project.create', async (body) => {
     if (typeof body.name !== 'string' || body.name.trim() === '') throw badRequest('项目名不能为空')
+    if (/[\x00-\x1f<>:"|?*]/.test(body.name) || /[. ]$/.test(body.name)) throw badRequest('项目名包含非法字符')
     const name = body.name.trim()
     if (name.includes('/') || name.includes('\\') || name === '.' || name === '..') throw badRequest('项目名包含非法字符')
     if (typeof body.parent !== 'string' || !isAbsolute(body.parent)) throw badRequest('parent must be an absolute path')
     const { canonical: parentCanonical } = await describeDirectory(body.parent)
     const target = resolve(parentCanonical, name)
+    const targetParent = dirname(target)
+    const sameParent = process.platform === 'win32'
+      ? targetParent.toLowerCase() === parentCanonical.toLowerCase()
+      : targetParent === parentCanonical
+    if (!sameParent) throw badRequest('项目名包含非法字符')
     try {
       await mkdir(target)
     } catch (error) {

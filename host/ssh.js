@@ -56,6 +56,12 @@ export function parseSshConfig(text) {
       inBlock = current !== null
       continue
     }
+    if (key === 'match') {
+      if (current !== null) hosts.push(current)
+      current = null
+      inBlock = false
+      continue
+    }
     if (!inBlock || current === null) continue
     if (key === 'hostname') current.host = value
     else if (key === 'user') current.user = value

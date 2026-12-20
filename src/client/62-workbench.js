@@ -254,7 +254,7 @@ G.ideTermLinksIn = function ideTermLinksIn(text) {
   /* 路径段允许点号，否则 src/foo.test.js:3、views/home.blade.php:12 只会截到最后一个点后。
      分隔符同时认 `/` 与 `\`，并允许 `C:\` / `C:/` 这样的盘符前缀：Windows 上多数工具打印
      反斜杠绝对路径，只认 `/` 会把整行漏成不可点。 */
-  const pattern = /((?:[A-Za-z]:[\\/]|[\\/])?(?:[\w@+.~-]+[\\/])*[\w@+.~-]+\.[A-Za-z][\w]{0,11}):(\d{1,6})(?::(\d{1,4}))?/gu
+  const pattern = /((?:[A-Za-z]:[\\/]|[\\/]{2}|[\\/])?(?:[\w@+.~-]+[\\/])*[\w@+.~-]+\.[A-Za-z][\w]{0,11}):(\d{1,6})(?::(\d{1,4}))?/gu
   let match
   while ((match = pattern.exec(source)) !== null) {
     out.push({
@@ -268,13 +268,29 @@ G.ideTermLinksIn = function ideTermLinksIn(text) {
   return out
 }
 
+/** 终端路径换算的平台差异：Windows 归一分隔符；Windows/macOS 比较项目根时忽略大小写。 */
+function ideTermPathPlatform() {
+  try {
+    const nav = typeof navigator !== 'undefined' && navigator !== null ? navigator : null
+    const hint = nav === null ? '' : `${typeof nav.platform === 'string' ? nav.platform : ''} ${typeof nav.userAgent === 'string' ? nav.userAgent : ''}`
+    const windows = typeof G.isWindowsPlatform === 'function' ? G.isWindowsPlatform() === true : /win/i.test(hint)
+    const mac = typeof G.isMacPlatform === 'function' ? G.isMacPlatform() === true : /mac/i.test(hint)
+    return { windows, foldCase: windows || mac }
+  } catch {
+    return { windows: false, foldCase: false }
+  }
+}
+
 /** 把终端/日志里的路径换算成项目内相对路径（绝对路径在项目内时也换算）。 */
 G.ideTermRelativePath = function ideTermRelativePath(root, raw) {
-  const path = String(raw ?? '').replace(/\\/g, '/')
+  const platform = ideTermPathPlatform()
+  const path = platform.windows ? String(raw ?? '').replace(/\\/g, '/') : String(raw ?? '')
   if (typeof root !== 'string' || root === '') return path.replace(/^\.\//, '')
-  const base = root.replace(/\\/g, '/').replace(/\/+$/u, '')
-  if (path === base) return '.'
-  if (path.startsWith(`${base}/`)) return path.slice(base.length + 1)
+  const normalizedRoot = platform.windows ? root.replace(/\\/g, '/') : root
+  const base = normalizedRoot.replace(/\/+$/u, '')
+  const fold = (value) => (platform.foldCase ? value.toLowerCase() : value)
+  if (fold(path) === fold(base)) return '.'
+  if (fold(path).startsWith(`${fold(base)}/`)) return path.slice(base.length + 1)
   return path.replace(/^\.\//, '')
 }
 

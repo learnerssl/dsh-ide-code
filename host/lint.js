@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
@@ -31,7 +31,7 @@ const IGNORED_CODES = new Set([
  *  属性类型不匹配（2339 等）在动态 JS/JSON 配置项目里误报太多，直接不展示。 */
 const SEMANTIC_CODES = new Set([2304, 2552, 2448, 2454])
 
-const GLOBALS_FILE = '/__ide_code_globals__.d.ts'
+const GLOBALS_FILE = resolve('/', '__ide_code_globals__.d.ts')
 const GLOBALS_TEXT = [
   'declare var process: any;',
   'declare var require: any;',
@@ -427,34 +427,40 @@ function parsePhpLint(text) {
  * 首次 0.84s → 0.22s）。保存流水线里 php -l 本来占 60%–90% 的时间，这笔省得很值。
  *
  * 容器 `--rm` + 常驻 sleep，进程退出时删掉；`--network none` 与内存上限照旧，
- * 不因为常驻就放松隔离。容器名固定，多个 Host 进程会互相复用同一个容器 ——
- * 这没问题：`php -l` 从 stdin 读、无状态，exec 泄露了就重建。
+ * 不因为常驻就放松隔离。容器名按 Host 实例唯一，只在模块初始化生成一次；
+ * 启动、重建、停止都只操作本实例容器，不再按共享 label 清理其他实例的容器。
  */
-const PHP_CONTAINER = process.env.IDE_PHP_CONTAINER ?? 'ide-php-lint'
-/* 给容器打 label：Host 崩溃（被 kill -9、断电）时 process.once('exit') 根本来不及跑，
-   会留下一个 sleep 3600 的孤儿容器占着内存；下次启动按 label 清掉。 */
+const PHP_CONTAINER = process.env.IDE_PHP_CONTAINER ?? `ide-php-lint-${process.pid}-${randomBytes(4).toString('hex')}`
 const PHP_CONTAINER_LABEL = 'ide=php-lint'
-let phpContainerState = 'unknown' // unknown | starting | ready | unusable
+let phpContainerState = 'unknown' // unknown | starting | ready
 let phpContainerStartedAt = 0
-/* 本次 Host 进程是否已经扫过孤儿容器（只扫一次，不要每次保存都 docker ps） */
 let sweptOrphans = false
 
 /**
- * 清掉上一次 Host 崩溃留下的孤儿容器。
- *
- * 只在 `phpContainerState` 还是 unknown（即本次进程第一次要起容器）时跑一次：
- * `docker ps -aq --filter label=…` 会把「同名但不是我起的」也算进来，所以按 id 删、
- * 不按名字删，避免误伤用户自己起的容器。
+ * 清掉已退出 Host 留下的孤儿 lint 容器：只回收带本工具 label、且记录的所有者 PID 已不存在的容器，
+ * 不碰并行运行的另一个 Host 实例（它的 PID 仍存活）。看不清归属的容器保持不动。
  */
 function sweepOrphanContainers() {
   try {
-    const result = spawnSync('docker', ['ps', '-aq', '--filter', `label=${PHP_CONTAINER_LABEL}`], { encoding: 'utf8', timeout: 5000 })
-    if (result.status !== 0) return
-    const ids = String(result.stdout ?? '').trim().split(/\s+/).filter((id) => id !== '')
-    if (ids.length === 0) return
-    spawnSync('docker', ['rm', '-f', ...ids], { timeout: 10_000 })
+    const listed = spawnSync('docker', ['ps', '-aq', '--filter', `label=${PHP_CONTAINER_LABEL}`], { encoding: 'utf8', timeout: 5000 })
+    if (listed.status !== 0) return
+    const ids = String(listed.stdout ?? '').trim().split(/\s+/).filter((id) => id !== '')
+    for (const id of ids) {
+      const owner = spawnSync('docker', ['inspect', '-f', '{{.Config.Labels.ide_host_pid}}', id], { encoding: 'utf8', timeout: 3000 })
+      if (owner.status !== 0) continue
+      const pid = Number(String(owner.stdout ?? '').trim())
+      if (!Number.isInteger(pid) || pid <= 0) continue
+      let alive = true
+      try {
+        process.kill(pid, 0)
+      } catch (error) {
+        alive = error?.code === 'EPERM'
+      }
+      if (alive) continue
+      spawnSync('docker', ['rm', '-f', id], { timeout: 10_000 })
+    }
   } catch {
-    /* docker 不可用或没有权限：交给后续 run 失败判定 */
+    /* Docker 不可用或权限不足：不阻塞本次 lint */
   }
 }
 
@@ -470,51 +476,47 @@ function containerRunning() {
 /** 起常驻容器（已在跑就复用）。同步起 + 短暂等就绪，避免第一次保存时 exec 打空。 */
 function ensurePhpContainer() {
   if (phpContainerState === 'ready') return true
-  if (phpContainerState === 'unknown' && sweptOrphans !== true) {
+  if (sweptOrphans !== true) {
     sweptOrphans = true
     sweepOrphanContainers()
   }
-  if (phpContainerState === 'unusable') return false
+  if (phpContainerState === 'starting' && Date.now() - phpContainerStartedAt < 10_000) return false
   if (containerRunning()) {
     phpContainerState = 'ready'
     return true
   }
-  if (phpContainerState === 'starting' && Date.now() - phpContainerStartedAt < 10_000) return false
   phpContainerState = 'starting'
   phpContainerStartedAt = Date.now()
+  const start = () => spawnSync('docker', [
+    'run', '-d', '--rm', '--name', PHP_CONTAINER, '--label', PHP_CONTAINER_LABEL, '--label', `ide_host_pid=${process.pid}`,
+    '--network', 'none', '--memory', '256m',
+    '--entrypoint', 'sh', PHP_IMAGE, '-c', 'while true; do sleep 3600; done',
+  ], { encoding: 'utf8', timeout: 20_000 })
   try {
-    const started = spawnSync('docker', [
-      'run', '-d', '--rm', '--name', PHP_CONTAINER, '--label', PHP_CONTAINER_LABEL,
-      '--network', 'none', '--memory', '256m',
-      '--entrypoint', 'sh', PHP_IMAGE, '-c', 'while true; do sleep 3600; done',
-    ], { encoding: 'utf8', timeout: 20_000 })
+    let started = start()
     if (started.status !== 0) {
-      /* 名字被占（上一个 Host 进程留下的）就先删掉再起一次 */
+      /* 同名残留只可能是本实例上一次异常启动留下的：只清自己的名字，再重建一次。 */
       spawnSync('docker', ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
-      const retry = spawnSync('docker', [
-        'run', '-d', '--rm', '--name', PHP_CONTAINER, '--label', PHP_CONTAINER_LABEL,
-        '--network', 'none', '--memory', '256m',
-        '--entrypoint', 'sh', PHP_IMAGE, '-c', 'while true; do sleep 3600; done',
-      ], { encoding: 'utf8', timeout: 20_000 })
-      if (retry.status !== 0) {
-        phpContainerState = 'unusable'
-        return false
-      }
+      started = start()
+    }
+    if (started.status !== 0) {
+      phpContainerState = 'unknown'
+      return false
     }
   } catch {
-    phpContainerState = 'unusable'
+    phpContainerState = 'unknown'
     return false
   }
   /* 实测 `docker run -d` 返回后立刻 `docker exec` 就能成功（4/4，run -d 本身已等容器起来近 100ms），
      不必再小睡 + `docker inspect` 复核，那两步要多花 100ms 左右，正好吃掉省下来的钱。
-     真打空了（容器被别人删掉之类）由 runPhpLint 的 close 分支复位重试。 */
+     真打空了（容器被手动删掉、Docker 重启等）由 runPhpLint 的 close 分支复位重试。 */
   phpContainerState = 'ready'
   return true
 }
 
-/** Host 退出时收掉常驻容器（`--rm` 只管容器自己退出，不管 Host 进程）。 */
+/** Host 退出时收掉本实例的常驻容器（`--rm` 只管容器自己退出，不管 Host 进程）。 */
 export function stopPhpContainer() {
-  if (phpContainerState !== 'ready' && phpContainerState !== 'starting') return
+  if (phpContainerState !== 'ready' && phpContainerState !== 'starting' && phpContainerStartedAt === 0) return
   phpContainerState = 'unknown'
   try {
     spawnSync('docker', ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
@@ -532,11 +534,12 @@ process.once('exit', () => {
 function runPhpLint(content) {
   return new Promise((resolvePromise) => {
     if (dockerUnavailable()) {
-      resolvePromise([])
+      resolvePromise({ diagnostics: [], complete: false })
       return
     }
     let child
-    const args = ensurePhpContainer() === true
+    const persistent = ensurePhpContainer() === true
+    const args = persistent
       ? ['exec', '-i', PHP_CONTAINER, 'php', '-l']
       /* 常驻容器起不来（镜像没拉、docker 刚重启）时回落到一次性容器，行为与以前一致 */
       : ['run', '--rm', '-i', '--network', 'none', '--memory', '256m', PHP_IMAGE, 'php', '-l']
@@ -547,26 +550,28 @@ function runPhpLint(content) {
       })
     } catch {
       markDockerUnavailable()
-      resolvePromise([])
+      if (persistent) phpContainerState = 'unknown'
+      resolvePromise({ diagnostics: [], complete: false })
       return
     }
     let output = ''
     let settled = false
-    const finish = (diagnostics) => {
+    const finish = (diagnostics, complete) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      resolvePromise(diagnostics)
+      if (persistent) phpContainerState = complete ? 'ready' : 'unknown'
+      resolvePromise({ diagnostics, complete })
     }
     /* 冷启动约 0.18s（镜像已在本地）；10s 是 Docker 守护进程异常时的兜底，超时按「无诊断」处理，
-       不能因为环境问题把用户的文件标红。 */
+       不能因为环境问题把用户的文件标红，也不能把这种结果写进缓存。 */
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL')
       } catch {
         /* ignore */
       }
-      finish([])
+      finish([], false)
     }, 10_000)
     child.stdout.on('data', (chunk) => {
       output += chunk
@@ -576,24 +581,26 @@ function runPhpLint(content) {
     })
     child.on('error', (error) => {
       if (error.code === 'ENOENT') markDockerUnavailable()
-      finish([])
+      finish([], false)
     })
     child.on('close', (code) => {
+      if (code === 0) {
+        /* 只要跑成功了就说明 docker 现在可用，清掉冷却标记 */
+        dockerUnavailableAt = 0
+        finish([], true)
+        return
+      }
       /* docker 起不来时是 125（无法运行容器）、126/127（找不到镜像/命令），不是 PHP 语法错 */
-      if (code === 125 || code === 126 || code === 127) {
-        markDockerUnavailable()
-        finish([])
+      const unavailable = code === 125 || code === 126 || code === 127
+      const diagnostics = code === null || unavailable ? [] : parsePhpLint(output)
+      if (diagnostics.length > 0) {
+        dockerUnavailableAt = 0
+        finish(diagnostics, true)
         return
       }
-      /* 常驻容器没了（被手动删掉、docker 重启）：复位状态，下一次保存重新拉起 */
-      if (code !== 0 && /No such container|is not running|not running/i.test(output)) {
-        phpContainerState = 'unknown'
-        finish([])
-        return
-      }
-      /* 只要跑成功了就说明 docker 现在可用，清掉冷却标记 */
-      dockerUnavailableAt = 0
-      finish(code === 0 ? [] : parsePhpLint(output))
+      if (unavailable) markDockerUnavailable()
+      /* 退出码非零却没有解析出 PHP 语法错，属于未完成的检查：复位容器状态，下一次保存重新拉起。 */
+      finish([], false)
     })
     child.stdin.on('error', () => {
       /* 容器提前退出导致 EPIPE：结果以 close 事件为准 */
@@ -611,9 +618,9 @@ async function phpDiagnostics(absolute, content) {
   const job = runPhpLint(content)
   phpInFlight.set(absolute, job)
   try {
-    const diagnostics = await job
-    rememberPhpDiagnostics(key, diagnostics)
-    return diagnostics
+    const result = await job
+    if (result.complete) rememberPhpDiagnostics(key, result.diagnostics)
+    return result.diagnostics
   } finally {
     phpInFlight.delete(absolute)
   }

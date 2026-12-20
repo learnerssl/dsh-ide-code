@@ -28,9 +28,19 @@ function activeSessionId() {
 			return G.mentionOfPath(path);
 		}
 
+		function isWindows() {
+			return typeof G.isWindowsPlatform === "function" && G.isWindowsPlatform() === true;
+		}
+
+		function refPath(path) {
+			const raw = String(path);
+			return isWindows() ? raw.replace(/\\/g, "/") : raw;
+		}
+
 		function labelOf(path) {
-			const parts = String(path).split(/[\\/]/);
-			return parts[parts.length - 1] || String(path);
+			const raw = String(path);
+			const parts = raw.split(isWindows() ? /[\\/]/ : /\//);
+			return parts[parts.length - 1] || raw;
 		}
 
 		function rangeText(startLine, endLine) {
@@ -83,20 +93,23 @@ function activeSessionId() {
 		/** Insert a file/folder reference (optionally with a line range). */
 		function insertRef(ctx, info) {
 			const isDir = info.isDir === true;
-			const mention = mentionOf(info.path);
-			const hasRange = !isDir && Number.isFinite(info.startLine) && Number.isFinite(info.endLine);
+			const path = refPath(info.path);
+			const lines = refLines(info.startLine, info.endLine);
+			const mention = mentionOf(path);
+			const hasRange = !isDir && lines.startLine !== void 0 && lines.endLine !== void 0;
 			const ref = hasRange
-				? mention + (info.startLine === info.endLine ? ` L${info.startLine}` : ` L${Math.min(info.startLine, info.endLine)}-${Math.max(info.startLine, info.endLine)}`)
+				? mention + (lines.startLine === lines.endLine ? ` L${lines.startLine}` : ` L${lines.startLine}-${lines.endLine}`)
 				: mention;
 			const label = hasRange
-				? labelOf(info.path) + " " + rangeText(info.startLine, info.endLine)
-				: labelOf(info.path);
+				? labelOf(path) + " " + rangeText(lines.startLine, lines.endLine)
+				: labelOf(path);
 			const reference = {
 				source: "reference",
 				ref,
 				label,
 				appearance: isDir ? "folder" : "file",
-				clipboardText: mention
+				clipboardText: mention,
+				refKey: refIdentity(currentRefRoot(), path, lines.startLine, lines.endLine)
 			};
 			let input = null;
 			let reason = "";
@@ -215,18 +228,22 @@ function activeSessionId() {
     const text = model.getValueInRange(selection);
     if (!text) return null;
     const rawPath = model.uri && model.uri.path ? String(model.uri.path) : "";
-    const absolute = decodeURIComponent(rawPath.replace(/^\//, "")).replace(/\\/g, "/");
+    const win = isWindows();
+    let absolute = decodeURIComponent(rawPath.replace(/^\//, ""));
+    if (win) absolute = absolute.replace(/\\/g, "/");
     if (absolute === "") return null;
     /* ide 的 model URI 是项目绝对路径；引用 chip 需要项目相对路径。
        Windows 下 Monaco URI 用正斜杠、projectRoot 用反斜杠，统一后再比。 */
     let path = absolute;
     try {
       const normalizeRoot = (value) => {
-        const root = String(value).replace(/\\/g, "/").replace(/\/+$/, "");
-        return /^[A-Za-z]:\//.test(root) ? root[0].toLowerCase() + root.slice(1) : root;
+        let root = String(value);
+        if (win) root = root.replace(/\\/g, "/");
+        if (win && /^[A-Za-z]:/.test(root)) root = root[0].toLowerCase() + root.slice(1);
+        return root.replace(/\/+$/, "");
       };
       const root = typeof G.projectRoot === "string" ? normalizeRoot(G.projectRoot) : "";
-      const absoluteNorm = /^[A-Za-z]:\//.test(absolute) ? absolute[0].toLowerCase() + absolute.slice(1) : absolute;
+      const absoluteNorm = win && /^[A-Za-z]:\//.test(absolute) ? absolute[0].toLowerCase() + absolute.slice(1) : absolute;
       const rootNoSlash = root.replace(/^\//, "");
       if (root !== "" && absoluteNorm.startsWith(root + "/")) path = absoluteNorm.slice(root.length + 1);
       else if (rootNoSlash !== "" && absoluteNorm.startsWith(rootNoSlash + "/")) path = absoluteNorm.slice(rootNoSlash.length + 1);
@@ -285,10 +302,7 @@ function install(ctx) {
 					return;
 				}
 				const result = insertRef(ctx, { path: payload.path, isDir: payload.isDir === true });
-				if (result.ok) {
-					insertedRefs.set(labelOf(payload.path), { path: payload.path, startLine: void 0, endLine: void 0 });
-					saveRefs();
-				}
+				if (result.ok) rememberRef(payload.path, void 0, void 0);
 			if (result.ok) toast("已插入引用：" + labelOf(payload.path), "ok");
 				else toast("插入失败：" + result.reason, "err");
 			};
@@ -323,10 +337,7 @@ const onPaste = (event) => {
 				event.preventDefault();
 				event.stopPropagation();
 				const result = insertRef(ctx, { path: info.path, startLine: info.startLine, endLine: info.endLine, text: info.text });
-				if (result.ok) {
-				insertedRefs.set(labelOf(info.path) + " " + rangeText(info.startLine, info.endLine), { path: info.path, startLine: info.startLine, endLine: info.endLine });
-				saveRefs();
-			}
+				if (result.ok) rememberRef(info.path, info.startLine, info.endLine);
 			if (result.ok) toast("已插入代码引用：" + labelOf(info.path) + " " + rangeText(info.startLine, info.endLine), "ok");
 				else toast("插入失败：" + result.reason, "err");
 			};
@@ -342,22 +353,25 @@ const onPaste = (event) => {
 				if (!(target instanceof Element)) return;
 				let info = null;
 
-				/* 1) chip carrying a title (`@path L12-34` or `@path`). */
+				/* 1) chip carrying a title (`@path L12-34` or `@path`, quoted paths JSON-escaped). */
 				const titleChip = target.closest("[title^=\"@\"]");
 				if (titleChip !== null) {
 					const chipText = (titleChip.textContent || "").trim();
 					if (chipText.length > 80) return;
 					const title = (titleChip.getAttribute("title") || "").trim();
-					if (/^@(?:"[^"\n]+"|\S+)(?:\s+L\d+(?:-\d+)?)?$/u.test(title)) info = parseRefText(title);
-					if (info === null && chipText !== "") info = insertedRefs.get(chipText) || null;
+					info = parseRefText(title);
 					if (info !== null && (info.startLine === void 0 || info.endLine === void 0)) {
 						const sibling = titleChip.nextSibling;
 						const tail = sibling !== null && sibling.nodeType === 3 ? sibling.textContent : "";
 						const range = /^\s*L(\d+)(?:-(\d+))?/u.exec(String(tail || ""));
 						if (range) {
-							info.startLine = Number(range[1]);
-							info.endLine = range[2] === void 0 ? info.startLine : Number(range[2]);
+							info = { path: info.path, startLine: Number(range[1]), endLine: range[2] === void 0 ? Number(range[1]) : Number(range[2]) };
 						}
+					}
+					if (info !== null && info.startLine !== void 0 && info.endLine !== void 0) {
+						const lines = refLines(info.startLine, info.endLine);
+						const stored = recordAt(info.path, lines.startLine, lines.endLine);
+						info = stored || { path: refPath(info.path), startLine: lines.startLine, endLine: lines.endLine };
 					}
 				} else {
 					/* 2) Lexical decorator chip inside the composer (no title attribute). */
@@ -365,7 +379,7 @@ const onPaste = (event) => {
 					if (decorator !== null && decorator.closest("[data-conversation-region=\"composer\"]") !== null) {
 						const label = (decorator.textContent || "").trim();
 						if (label === "" || label.length > 80) return;
-						info = insertedRefs.get(label) || null;
+						info = resolveChipText(ctx, label, decorator);
 					} else {
 						/* 3) inline leaf fallback (never the editable root or a block container). */
 						if (target.getAttribute && target.getAttribute("contenteditable") === "true") return;
@@ -376,7 +390,7 @@ const onPaste = (event) => {
 						if (target.childElementCount > 0) return;
 						const text = (target.textContent || "").trim();
 						if (text === "" || text.length > 80) return;
-						info = insertedRefs.get(text) || null;
+						info = resolveChipText(ctx, text, target);
 					}
 				}
 
@@ -423,47 +437,202 @@ const onPaste = (event) => {
 			};
 		}
 
-				/** Inserted references by chip label, for chips that carry no title attribute. */
+		/** Inserted references keyed by canonical root + workspace-relative path + line range. */
 		const insertedRefs = new Map();
 		const REF_STORE_KEY = "ide-code.refs.v1";
+		const REF_STORE_VERSION = 2;
 
-		/** Restore label → {path,startLine,endLine} from localStorage (drafts survive restarts). */
+		function currentRefRoot() {
+			return typeof G.projectRoot === "string" ? G.projectRoot : "";
+		}
+
+		function canonicalRoot(value) {
+			let root = String(value == null ? "" : value);
+			if (isWindows()) {
+				root = root.replace(/\\/g, "/");
+				if (/^[A-Za-z]:/.test(root)) root = root[0].toLowerCase() + root.slice(1);
+			}
+			while (root.length > 1 && root.endsWith("/")) root = root.slice(0, -1);
+			return root;
+		}
+
+		function refLines(startLine, endLine) {
+			if (startLine === void 0 || endLine === void 0 || startLine === null || endLine === null) {
+				return { startLine: void 0, endLine: void 0 };
+			}
+			const start = Number(startLine);
+			const end = Number(endLine);
+			if (!Number.isFinite(start) || !Number.isFinite(end)) return { startLine: void 0, endLine: void 0 };
+			return { startLine: Math.min(start, end), endLine: Math.max(start, end) };
+		}
+
+		function refIdentity(root, path, startLine, endLine) {
+			const lines = refLines(startLine, endLine);
+			return JSON.stringify([canonicalRoot(root), refPath(path), lines.startLine === void 0 ? null : lines.startLine, lines.endLine === void 0 ? null : lines.endLine]);
+		}
+
+		function refRecord(root, path, startLine, endLine) {
+			const lines = refLines(startLine, endLine);
+			const record = { root: canonicalRoot(root), path: refPath(path) };
+			if (lines.startLine !== void 0 && lines.endLine !== void 0) {
+				record.startLine = lines.startLine;
+				record.endLine = lines.endLine;
+			}
+			return record;
+		}
+
+		function rememberRef(path, startLine, endLine) {
+			const record = refRecord(currentRefRoot(), path, startLine, endLine);
+			const key = refIdentity(record.root, record.path, record.startLine, record.endLine);
+			insertedRefs.delete(key);
+			insertedRefs.set(key, record);
+			saveRefs();
+		}
+
+		function recordAt(path, startLine, endLine) {
+			return insertedRefs.get(refIdentity(currentRefRoot(), path, startLine, endLine)) || null;
+		}
+
+		function refLabel(path, startLine, endLine) {
+			const lines = refLines(startLine, endLine);
+			return lines.startLine === void 0 ? labelOf(path) : labelOf(path) + " " + rangeText(lines.startLine, lines.endLine);
+		}
+
+		function currentInput(ctx) {
+			if (ctx === null || ctx === void 0) return null;
+			try {
+				const sessionId = activeSessionId();
+				const sessions = ctx.get("sessions");
+				const conversation = ctx.get("conversation");
+				if (sessionId === void 0 || sessions === void 0 || conversation === void 0) return null;
+				const actx = typeof sessions.scope === "function" ? sessions.scope(sessionId) : void 0;
+				if (actx === void 0) return null;
+				const input = conversation.input.for(actx);
+				return input === void 0 ? null : input;
+			} catch (_) {
+				return null;
+			}
+		}
+
+		/** Map an untitled DOM chip to its live occurrence, then resolve by stable identity. */
+		function liveRefFromSnapshot(ctx, text, chip) {
+			if (!chip || typeof chip.closest !== "function" || typeof chip.querySelectorAll !== "function") return null;
+			const composer = chip.closest(COMPOSER);
+			if (composer === null) return null;
+			let nodes = [];
+			try {
+				nodes = Array.from(composer.querySelectorAll("[data-lexical-decorator=\"true\"], [contenteditable=\"false\"]"))
+					.filter((node) => (node.textContent || "").trim() === text);
+			} catch (_) {
+				return null;
+			}
+			const index = nodes.indexOf(chip);
+			if (index < 0) return null;
+			const input = currentInput(ctx);
+			let occurrences = [];
+			try { occurrences = Array.from(input.state.getSnapshot().occurrences || []); } catch (_) { return null; }
+			const matched = [];
+			for (const occurrence of occurrences) {
+				if (!occurrence || occurrence.source !== "reference" || occurrence.label !== text) continue;
+				const parsed = parseRefText(occurrence.ref);
+				if (parsed === null || parsed.startLine === void 0 || parsed.endLine === void 0) continue;
+				const lines = refLines(parsed.startLine, parsed.endLine);
+				const record = recordAt(parsed.path, lines.startLine, lines.endLine);
+				if (record !== null) matched.push(record);
+			}
+			if (matched.length === 0 || matched.length !== nodes.length) return null;
+			return matched[index];
+		}
+
+		/** Resolve untitled chips by live identity; exact/@ text or a sole label is the safe fallback. */
+		function resolveChipText(ctx, text, chip) {
+			const keyed = chip && typeof chip.getAttribute === "function"
+				? chip.getAttribute("data-ide-ref-key") || chip.getAttribute("data-ref-key")
+				: "";
+			if (keyed) {
+				const stored = insertedRefs.get(keyed);
+				if (stored) return stored;
+			}
+			const live = liveRefFromSnapshot(ctx, text, chip);
+			if (live !== null) return live;
+			if (text.startsWith("@")) {
+				const parsed = parseRefText(text);
+				if (parsed !== null && parsed.startLine !== void 0 && parsed.endLine !== void 0) {
+					const lines = refLines(parsed.startLine, parsed.endLine);
+					return recordAt(parsed.path, lines.startLine, lines.endLine)
+						|| refRecord(currentRefRoot(), parsed.path, lines.startLine, lines.endLine);
+				}
+			}
+			const root = canonicalRoot(currentRefRoot());
+			let found = null;
+			for (const record of insertedRefs.values()) {
+				if (record.root !== root) continue;
+				if (refLabel(record.path, record.startLine, record.endLine) !== text) continue;
+				if (found !== null) return null;
+				found = record;
+			}
+			return found;
+		}
+
+		/** Restore identity → {root,path,startLine,endLine} from localStorage (drafts survive restarts). */
 		function loadRefs() {
 			try {
 				const raw = localStorage.getItem(REF_STORE_KEY);
 				if (raw === null) return;
 				const parsed = JSON.parse(raw);
-				if (parsed === null || typeof parsed !== "object") return;
-				for (const label of Object.keys(parsed)) {
-					const info = parsed[label];
-					if (info && typeof info.path === "string" && info.path !== "") insertedRefs.set(label, info);
+				if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+				if (parsed.version === REF_STORE_VERSION && parsed.refs !== null && typeof parsed.refs === "object") {
+					for (const stored of Object.values(parsed.refs)) {
+						if (stored === null || typeof stored !== "object") continue;
+						if (typeof stored.root !== "string" || typeof stored.path !== "string" || stored.path === "") continue;
+						const record = refRecord(stored.root, stored.path, stored.startLine, stored.endLine);
+						insertedRefs.set(refIdentity(record.root, record.path, record.startLine, record.endLine), record);
+					}
+					return;
+				}
+				/* 旧版是平铺的 { label: {path,startLine,endLine} }，没有版本号和 root；
+				   当前项目根下迁移成 v2，避免升级后草稿里的无 title chip 失去映射。 */
+				if (parsed.version === void 0) {
+					const root = currentRefRoot();
+					if (root === "") return;
+					let migrated = false;
+					for (const info of Object.values(parsed)) {
+						if (info === null || typeof info !== "object") continue;
+						if (typeof info.path !== "string" || info.path === "") continue;
+						const record = refRecord(root, info.path, info.startLine, info.endLine);
+						insertedRefs.set(refIdentity(record.root, record.path, record.startLine, record.endLine), record);
+						migrated = true;
+					}
+					if (migrated) saveRefs();
 				}
 			} catch (_) {}
 		}
 
-		/** Persist the label map so chips restored from a draft still resolve after a restart. */
+		/** Persist root-scoped identities so restored chips never share a filename-only slot. */
 		function saveRefs() {
 			try {
-				const out = {};
-				let count = 0;
-				for (const [label, info] of insertedRefs) {
-					out[label] = info;
-					if (++count >= 300) break;
-				}
+				const out = { version: REF_STORE_VERSION, refs: {} };
+				const entries = Array.from(insertedRefs.entries());
+				for (const [key, record] of entries.slice(-300)) out.refs[key] = record;
 				localStorage.setItem(REF_STORE_KEY, JSON.stringify(out));
 			} catch (_) {}
 		}
 
-		/** Parse `@path L12-34` / `@"a b" L12` into { path, startLine, endLine }. */
+		/** Parse `@path L12-34` / `@"quoted\\path" L12` into { path, startLine, endLine }. */
 		function parseRefText(text) {
 			const raw = String(text == null ? "" : text).trim();
 			if (!raw.startsWith("@")) return null;
 			let body = raw.slice(1);
 			let path = "";
 			if (body.startsWith('"')) {
-				const end = body.indexOf('"', 1);
+				let end = -1;
+				for (let i = 1; i < body.length; i += 1) {
+					if (body[i] === "\\") { i += 1; continue; }
+					if (body[i] === '"') { end = i; break; }
+				}
 				if (end < 0) return null;
-				path = body.slice(1, end);
+				try { path = JSON.parse(body.slice(0, end + 1)); } catch (_) { return null; }
+				if (typeof path !== "string") return null;
 				body = body.slice(end + 1);
 			} else {
 				const space = body.indexOf(" ");
@@ -471,8 +640,9 @@ const onPaste = (event) => {
 				body = space < 0 ? "" : body.slice(space);
 			}
 			if (path === "") return null;
+			if (body.trim() === "") return { path, startLine: void 0, endLine: void 0 };
 			const range = /^\s*L(\d+)(?:-(\d+))?\s*$/u.exec(body);
-			if (!range) return { path, startLine: void 0, endLine: void 0 };
+			if (!range) return null;
 			const start = Number(range[1]);
 			const end = range[2] === void 0 ? start : Number(range[2]);
 			return { path, startLine: start, endLine: end };
@@ -484,10 +654,15 @@ const onPaste = (event) => {
 			if (!monaco || !monaco.editor || typeof monaco.editor.getModels !== "function") return null;
 			let models = [];
 			try { models = monaco.editor.getModels() || []; } catch (_) { return null; }
-			const wanted = String(path).replace(/\\/g, "/").replace(/^\.\//, "");
+			const wanted = refPath(path).replace(/^\.\//, "");
+			const win = isWindows();
 			for (const model of models) {
 				const raw = model && model.uri && model.uri.path ? String(model.uri.path) : "";
-				const candidate = decodeURIComponent(raw.replace(/^\//, ""));
+				let candidate = decodeURIComponent(raw.replace(/^\//, ""));
+				if (win) {
+					candidate = candidate.replace(/\\/g, "/");
+					if (/^[A-Za-z]:\//.test(candidate)) candidate = candidate[0].toLowerCase() + candidate.slice(1);
+				}
 				if (candidate === wanted || candidate.endsWith("/" + wanted) || wanted.endsWith("/" + candidate)) return model;
 			}
 			return null;
@@ -535,7 +710,7 @@ const onPaste = (event) => {
 				const sessionId = activeSessionId();
 				const sidebarRight = ctx.get("sidebarRight");
 				if (sessionId !== void 0 && sidebarRight !== void 0 && typeof sidebarRight.openResource === "function") {
-					const address = "dsh-resource://file/session/" + encodeURIComponent(sessionId) + "/" + String(path).replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/");
+					const address = "dsh-resource://file/session/" + encodeURIComponent(sessionId) + "/" + refPath(path).split("/").map(encodeURIComponent).join("/");
 					sidebarRight.openResource(address, { params: { line: Number(startLine) || 1 } });
 				} else {
 					const workspaces = ctx.get("workspaces");

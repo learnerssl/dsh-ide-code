@@ -333,7 +333,20 @@ function ideTermLinkProvider(terminal, getRoot) {
         activate() {
           const root = typeof getRoot === 'function' ? getRoot() : ''
           const path = G.ideTermRelativePath(root, link.path)
+          /* 项目外 / 盘符 / UNC 绝对路径不能交给 open-at：app 会把开头的 / 剥掉当项目内相对路径。 */
+          const external = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path) || /^[A-Za-z]:[\\/]/.test(link.path)
           try {
+            if (external) {
+              G.bus.emit('editor:open-external', {
+                root: typeof root === 'string' ? root : '',
+                absolutePath: path,
+                path,
+                line: link.line,
+                column: link.column,
+                source: 'terminal',
+              })
+              return
+            }
             G.bus.emit('editor:open-at', { path, line: link.line, column: link.column })
           } catch {
             /* ignore */
@@ -1637,18 +1650,23 @@ G.TerminalPane = function TerminalPane(props) {
     }
   }, [])
 
-  /** 把队列里的输入写入当前活动终端。 */
+  /** 把队列里的输入写入当前活动终端；旧 root / 旧代次的项直接丢弃。 */
   const drainPending = () => {
-    if (pendingInputRef.current.length === 0) return
+    const queue = pendingInputRef.current
+    if (queue.length === 0) return
+    const currentRoot = rootRef.current
+    const generation = bootRef.current
+    pendingInputRef.current = queue.filter((item) => item.root === currentRoot && item.generation === generation)
+    const live = pendingInputRef.current
+    if (live.length === 0) return
     const id = activeRef.current
-    const channel = id === null ? undefined : channelsRef.current.get(id)
-    if (channel === undefined) return
+    const entry = id === null ? undefined : channelsRef.current.get(id)
+    if (entry === undefined || entry.root !== currentRoot || entry.generation !== generation) return
     if (id !== null && taskTargetRef.current !== null && taskTargetRef.current.channelId === null) {
       taskTargetRef.current = { ...taskTargetRef.current, channelId: id }
     }
-    const queue = pendingInputRef.current
     pendingInputRef.current = []
-    for (const text of queue) channel.send(text)
+    for (const item of live) entry.channel.send(item.text)
   }
 
   const createSession = useCallback(async (generation = bootRef.current) => {
@@ -1677,6 +1695,10 @@ G.TerminalPane = function TerminalPane(props) {
       return created
     } catch (createError) {
       ideTermDebug('terminal-create', `failed ${G.errorText(createError)}`)
+      /* 自动创建失败：为这次创建排队的输入已过期，手动新建会话后不能补发旧命令。 */
+      if (activeRef.current === null) {
+        pendingInputRef.current = pendingInputRef.current.filter((item) => item.root !== targetRoot || item.generation !== generation)
+      }
       if (aliveRef.current) setError(G.errorText(createError))
       return null
     } finally {
@@ -1691,6 +1713,7 @@ G.TerminalPane = function TerminalPane(props) {
     const stale = () => !aliveRef.current || bootRef.current !== generation || rootRef.current !== root
     setError('')
     taskTargetRef.current = null
+    pendingInputRef.current = []
     setLastTask(root !== null && typeof G.readLastTask === 'function' ? G.readLastTask(root) : null)
     if (root === null) {
       setSessions([])
@@ -1765,7 +1788,7 @@ G.TerminalPane = function TerminalPane(props) {
         setLastTask(task)
         taskTargetRef.current = { task, channelId: activeRef.current, exited: false, exitCode: null }
       }
-      pendingInputRef.current.push(text)
+      pendingInputRef.current.push({ text, root: rootRef.current, generation: bootRef.current })
       drainPending()
       if (rootRef.current !== null && sessionsRef.current.length === 0 && !creatingRef.current) void createSession()
     })
@@ -1797,7 +1820,7 @@ G.TerminalPane = function TerminalPane(props) {
   }, [activeId, sessions.length])
 
   const registerChannel = useCallback((id, channel) => {
-    channelsRef.current.set(id, channel)
+    channelsRef.current.set(id, { channel, root: rootRef.current, generation: bootRef.current })
     if (activeRef.current === null || activeRef.current === id) drainPending()
   }, [])
   const unregisterChannel = useCallback((id) => {
@@ -1850,7 +1873,8 @@ G.TerminalPane = function TerminalPane(props) {
   const sendSelectionToChat = useCallback(() => {
     const id = activeRef.current
     if (id === null) return
-    const channel = channelsRef.current.get(id)
+    const entry = channelsRef.current.get(id)
+    const channel = entry === undefined ? undefined : entry.channel
     const text = channel !== null && channel !== undefined && typeof channel.getSelection === 'function' ? channel.getSelection() : ''
     const context = G.terminalContextText(text)
     if (context === '') {
@@ -1872,9 +1896,10 @@ G.TerminalPane = function TerminalPane(props) {
       return
     }
     const targetId = taskTargetRef.current === null ? null : taskTargetRef.current.channelId
-    const target = typeof targetId === 'string' ? channelsRef.current.get(targetId) : null
-    const active = activeRef.current === null ? null : channelsRef.current.get(activeRef.current)
-    const channel = target === null || target === undefined ? active : target
+    const target = typeof targetId === 'string' ? channelsRef.current.get(targetId) : undefined
+    const active = activeRef.current === null ? undefined : channelsRef.current.get(activeRef.current)
+    const entry = target === undefined ? active : target
+    const channel = entry === undefined ? null : entry.channel
     const output = channel !== null && channel !== undefined && typeof channel.getOutput === 'function' ? channel.getOutput() : ''
     const targetState = taskTargetRef.current
     const status = { started: targetId !== null, exited: targetState?.exited === true, exitCode: targetState?.exitCode }

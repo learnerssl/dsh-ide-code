@@ -570,13 +570,18 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
         const originalDispatch = registry.dispatch
         registry.dispatch = function ideIdeDispatch(gesture, context, consume) {
           try {
+            if (gesture?.defaultPrevented === true || gesture?.composing === true) {
+              return originalDispatch.call(this, gesture, context, consume)
+            }
             if (G.mode.get() === true
               && typeof document !== 'undefined'
               && document.querySelector('.ide-overlay-root') !== null
               && typeof window.__ideIdeShortcutDispatch === 'function') {
               const mac = G.isMacPlatform()
-              const primary = mac ? gesture?.meta === true && gesture?.control !== true : gesture?.control === true
-              if (primary && gesture?.code === 'KeyK' && gesture?.shift === true && gesture?.alt !== true) {
+              const primary = mac ? gesture?.meta === true && gesture?.control !== true : gesture?.control === true && gesture?.meta !== true
+              const plainPrimary = primary && gesture?.shift !== true && gesture?.alt !== true
+              const shiftedPrimary = primary && gesture?.shift === true && gesture?.alt !== true
+              if (shiftedPrimary && gesture?.code === 'KeyK') {
                 const active = document.activeElement
                 const inEditor = active !== null && active !== undefined && typeof active.closest === 'function' && active.closest('.monaco-editor') !== null
                 if (inEditor) {
@@ -591,7 +596,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
                   return { status: 'handled', commandId: 'ide.ide.deleteLine' }
                 }
               }
-              if (primary && gesture?.code === 'KeyK' && gesture?.shift !== true && gesture?.alt !== true) {
+              if (plainPrimary && gesture?.code === 'KeyK') {
                 try {
                   if ((window.__ideDispatchRemapLogs ?? 0) < 20) {
                     window.__ideDispatchRemapLogs = (window.__ideDispatchRemapLogs ?? 0) + 1

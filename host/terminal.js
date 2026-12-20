@@ -21,9 +21,9 @@
  *            { type:'exit', code, signal? } / { type:'error', message }
  *   offset 是该段文本在终端输出流中的绝对 UTF-8 字节偏移，客户端据此校准 since。
  */
-import { appendFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, writeSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { ApiError, parseWsJson, wsJson } from './context.js'
 import {
@@ -46,14 +46,32 @@ import {
 } from './terminal-pty.js'
 
 /** 诊断日志：桌面壳的页面在 dsh-app:// 下，排查 WS 问题时把关键信息落到本机文件。 */
-const DEBUG_LOG_PATH = join(tmpdir(), 'ide-code-debug.log')
+const DEBUG_LOG_DIR = join(homedir(), '.dsh', 'ide-code', 'logs')
+const DEBUG_LOG_PATH = join(DEBUG_LOG_DIR, 'ide-code-debug.log')
 function debugLog(...parts) {
+  if (process.env.DEBUG_LOG !== '1' && process.env.DEBUG_LOG !== 'true' && process.env.IDE_CODE_DEBUG !== '1') return
   try {
+    mkdirSync(DEBUG_LOG_DIR, { recursive: true, mode: 0o700 })
+    const dirInfo = lstatSync(DEBUG_LOG_DIR)
+    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return
+    chmodSync(DEBUG_LOG_DIR, 0o700)
+    try {
+      const fileInfo = lstatSync(DEBUG_LOG_PATH)
+      if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) return
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return
+    }
     const line = `[${new Date().toISOString()}] ${parts
       .map((part) => (typeof part === 'string' ? part : JSON.stringify(part)))
       .join(' ')}
 `
-    appendFileSync(DEBUG_LOG_PATH, line, { mode: 0o600 })
+    const fd = openSync(DEBUG_LOG_PATH, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0), 0o600)
+    try {
+      fchmodSync(fd, 0o600)
+      writeSync(fd, line)
+    } finally {
+      closeSync(fd)
+    }
   } catch {
     /* 调试日志失败不影响功能 */
   }
@@ -63,8 +81,27 @@ function debugLog(...parts) {
 const WS_TICKET_TTL_MS = 120_000
 /** ws 的 OPEN 常量（不 import 具体实现，避免与 context.js 的 ws 版本耦合）。 */
 const WS_OPEN = 1
-/** 单条 WS 积压超过该值时跳过输出帧，防止 `yes` 之类刷屏把内存打满。 */
+/** WS 积压达到该值时断开慢连接，客户端重连后按 since 回放。 */
 const MAX_WS_BUFFERED_BYTES = 8 * 1024 * 1024
+const MAX_SSE_BUFFERED_BYTES = 8 * 1024 * 1024
+function writeSseFrame(res, frame, onOverflow) {
+  if (res.writableEnded || res.destroyed) return false
+  if ((res.writableLength ?? 0) + Buffer.byteLength(frame) > MAX_SSE_BUFFERED_BYTES) {
+    onOverflow()
+    return false
+  }
+  try {
+    const ok = res.write(frame)
+    if ((res.writableLength ?? 0) > MAX_SSE_BUFFERED_BYTES) {
+      onOverflow()
+      return false
+    }
+    return ok !== false
+  } catch {
+    onOverflow()
+    return false
+  }
+}
 /** 单次键盘输入上限（字节），异常巨大的输入直接忽略。 */
 const MAX_INPUT_BYTES = 1024 * 1024
 /** 心跳间隔：保活本地长连接。 */
@@ -225,6 +262,14 @@ class TerminalSession {
     }
   }
 
+  dropSubscriber(connection) {
+    if (!this.subscribers.delete(connection)) return
+    try {
+      if (typeof connection.terminate === 'function') connection.terminate()
+      else connection.close(1013, 'output backlog exceeded')
+    } catch {}
+  }
+
   /** 广播一帧给所有 WS 订阅者。 */
   broadcast(payload) {
     if (this.broadcastCount === undefined) this.broadcastCount = 0
@@ -234,11 +279,18 @@ class TerminalSession {
     }
     for (const connection of this.subscribers) {
       try {
-        if (connection.readyState !== WS_OPEN) continue
-        if ((connection.bufferedAmount ?? 0) > MAX_WS_BUFFERED_BYTES) continue
+        if (connection.readyState !== WS_OPEN) {
+          this.subscribers.delete(connection)
+          continue
+        }
+        if ((connection.bufferedAmount ?? 0) >= MAX_WS_BUFFERED_BYTES) {
+          this.dropSubscriber(connection)
+          continue
+        }
         wsJson(connection, payload)
+        if ((connection.bufferedAmount ?? 0) >= MAX_WS_BUFFERED_BYTES) this.dropSubscriber(connection)
       } catch {
-        /* 单个连接异常不影响其他订阅者 */
+        this.dropSubscriber(connection)
       }
     }
   }
@@ -582,7 +634,7 @@ export function register(router, env) {
   })
 
   /* SSE 传输：桌面壳（dsh-app://）里 WS 上行可用、下行帧不达，输出改走 HTTP 流。 */
-  router.stream('terminal.stream', async (body, { send, close, signal }) => {
+  router.stream('terminal.stream', async (body, { send, close, signal, res }) => {
     if (disposed) {
       send({ type: 'error', message: '终端能力已卸载' })
       close()
@@ -594,19 +646,54 @@ export function register(router, env) {
       close()
       return
     }
-    const adapter = {
+    let stopped = false
+    let adapter
+    const dropStream = () => {
+      if (stopped) return
+      stopped = true
+      adapter.readyState = 3
+      session.detach(adapter)
+      try {
+        if (res !== undefined && res !== null && typeof res.destroy === 'function') res.destroy()
+        else if (res !== undefined && res !== null && !res.writableEnded) res.end()
+        else close()
+      } catch {}
+    }
+    adapter = {
       readyState: WS_OPEN,
-      bufferedAmount: 0,
+      get bufferedAmount() {
+        return res?.writableLength ?? 0
+      },
       send(raw) {
+        if (stopped) return
+        let event
         try {
-          send(JSON.parse(String(raw)))
+          event = JSON.parse(String(raw))
+        } catch {
+          return
+        }
+        if (res !== undefined && res !== null && typeof res.write === 'function') {
+          writeSseFrame(res, `data: ${JSON.stringify(event)}\n\n`, dropStream)
+          return
+        }
+        try {
+          send(event)
+        } catch {
+          dropStream()
+        }
+      },
+      close() {
+        if (stopped) return
+        stopped = true
+        adapter.readyState = 3
+        try {
+          if (res !== undefined && res !== null && !res.writableEnded) res.end()
+          else close()
         } catch {
           /* ignore */
         }
       },
-      close() {
-        close()
-      },
+      terminate: dropStream,
       ping() {},
     }
     const sinceRaw = body?.since
@@ -621,6 +708,8 @@ export function register(router, env) {
       }
       if (signal !== undefined) signal.addEventListener('abort', () => resolve(), { once: true })
     })
+    stopped = true
+    adapter.readyState = 3
     session.detach(adapter)
     debugLog('sse-detach', { id: session.id })
   })
@@ -687,7 +776,7 @@ export function register(router, env) {
     let receivedMessages = 0
     const onMessage = (raw) => {
       receivedMessages += 1
-      if (receivedMessages <= 3) debugLog('ws-message', { id: session.id, n: receivedMessages, raw: String(raw).slice(0, 160) })
+      if (receivedMessages <= 3) debugLog('ws-message', { id: session.id, n: receivedMessages, bytes: Buffer.isBuffer(raw) ? raw.length : Buffer.byteLength(String(raw)) })
       const message = parseWsJson(raw)
       if (message === undefined) return
       if (message.type === 'input') {
@@ -773,15 +862,27 @@ export function register(router, env) {
           'x-accel-buffering': 'no',
           'access-control-allow-origin': '*',
         })
-        const writeEvent = (payload) => {
-          if (res.writableEnded) return
-          try {
-            res.write(`data: ${JSON.stringify(payload)}\n\n`)
-          } catch {
-            /* 连接可能已断 */
+        let stopped = false
+        let adapter = null
+        let session = null
+        let heartbeat = null
+        const stopSubscriber = () => {
+          if (stopped) return
+          stopped = true
+          if (heartbeat !== null) clearInterval(heartbeat)
+          if (adapter !== null) {
+            adapter.readyState = 3
+            session?.detach(adapter)
           }
+          try {
+            if (res.writableEnded || res.destroyed) return
+            if (typeof res.destroy === 'function') res.destroy()
+            else res.end()
+          } catch {}
         }
-        res.write(': connected\n\n')
+        const writeFrame = (frame) => writeSseFrame(res, frame, stopSubscriber)
+        const writeEvent = (payload) => writeFrame(`data: ${JSON.stringify(payload)}\n\n`)
+        writeFrame(': connected\n\n')
         if (disposed) {
           writeEvent({ type: 'error', message: '终端能力已卸载' })
           res.end()
@@ -789,16 +890,19 @@ export function register(router, env) {
         }
         const root = url.searchParams.get('root') ?? ''
         const id = url.searchParams.get('id') ?? ''
-        const session = groups.get(root)?.get(id)
+        session = groups.get(root)?.get(id)
         if (session === undefined) {
           writeEvent({ type: 'error', message: '终端不存在或已关闭' })
           res.end()
           return
         }
-        const adapter = {
+        adapter = {
           readyState: WS_OPEN,
-          bufferedAmount: 0,
+          get bufferedAmount() {
+            return res.writableLength ?? 0
+          },
           send(raw) {
+            if (stopped) return
             try {
               writeEvent(JSON.parse(String(raw)))
             } catch {
@@ -806,12 +910,17 @@ export function register(router, env) {
             }
           },
           close() {
+            if (stopped) return
+            stopped = true
+            adapter.readyState = 3
+            if (heartbeat !== null) clearInterval(heartbeat)
             try {
-              res.end()
+              if (!res.writableEnded) res.end()
             } catch {
               /* ignore */
             }
           },
+          terminate: stopSubscriber,
           ping() {},
         }
         writeEvent({ type: 'ready', id: session.id })
@@ -819,21 +928,17 @@ export function register(router, env) {
         const parsedSince = sinceRaw === null ? Number.NaN : Number.parseInt(sinceRaw, 10)
         debugLog('sse2-attach', { id: session.id, origin: req.headers.origin })
         session.attach(adapter, Number.isSafeInteger(parsedSince) && parsedSince >= 0 ? parsedSince : null)
-        const heartbeat = setInterval(() => {
-          if (!res.writableEnded) {
-            try {
-              res.write(': ping\n\n')
-            } catch {
-              /* ignore */
-            }
-          }
+        heartbeat = setInterval(() => {
+          writeFrame(': ping\n\n')
         }, 15000)
         heartbeat.unref?.()
         await new Promise((resolve) => {
           res.once('close', resolve)
           res.once('error', resolve)
         })
-        clearInterval(heartbeat)
+        if (heartbeat !== null) clearInterval(heartbeat)
+        stopped = true
+        adapter.readyState = 3
         session.detach(adapter)
         debugLog('sse2-detach', { id: session.id })
       } catch (error) {

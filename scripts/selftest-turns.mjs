@@ -175,6 +175,12 @@ try {
   await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-d' })
   const afterD = await call(router, 'ai.turnState', { root: repo })
   check('history exposes recent finished turns newest first', afterD.active.length === 0 && afterD.history.length >= 3 && afterD.history[0].turnId !== afterD.history[1].turnId && afterD.history.some((item) => item.turnId === staleEnd.turn.turnId), JSON.stringify(afterD.history.map((item) => item.turnId)))
+  const guardedBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-guard' })
+  const staleGuardEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-guard', turnId: 'stale-turn-id-0001' })
+  const afterStaleGuard = await call(router, 'ai.turnState', { root: repo })
+  check('turnEnd with stale turnId leaves newer turn active', staleGuardEnd.skipped === true && staleGuardEnd.active === true && afterStaleGuard.active.some((item) => item.turnId === guardedBegin.turn.turnId))
+  const guardEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-guard', turnId: guardedBegin.turn.turnId })
+  check('turnEnd with matching turnId ends the turn', guardEnd.active === false && guardEnd.turn?.turnId === guardedBegin.turn.turnId && guardEnd.skipped === undefined)
   const longActive = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-long' })
   for (let index = 0; index < 11; index += 1) {
     await call(router, 'ai.turnBegin', { root: repo, sessionId: `session-r${index}` })

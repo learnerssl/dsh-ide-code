@@ -274,7 +274,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 ```sh
 npm run build:client                      # 重建 client.js
-npm test                                  # 九套全量自测（含 LSP 回归）
+npm test                                  # 全量自测（含 LSP、终端、Git、AI 回合与 lint 容器回归）
 git tag -a v<version> -m "<主题>" && git push origin HEAD --tags
 npm publish --registry=https://registry.npmjs.org
 ```

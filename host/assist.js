@@ -7,7 +7,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
-import { join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { ApiError, badRequest } from './context.js'
 import { detectPhpVersion } from './format.js'
@@ -438,7 +438,7 @@ export async function actions(body, env) {
   if (typeof body?.path !== 'string' || body.path === '') throw badRequest('path is required')
   const absolute = resolve(project.root, body.path)
   const rel = relative(project.root, absolute)
-  if (rel !== '' && (rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  if (rel !== '' && (isAbsolute(rel) || rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const content = typeof body?.content === 'string' ? body.content : ''
   const language = typeof body?.language === 'string' ? body.language : ''
   if (!['php', 'phtml', 'ctp'].includes(String(body.path).split('.').pop()?.toLowerCase() ?? '')) {
@@ -578,7 +578,7 @@ export async function folding(body, env) {
   if (typeof body?.path !== 'string' || body.path === '') throw badRequest('path is required')
   const absolute = resolve(project.root, body.path)
   const rel = relative(project.root, absolute)
-  if (rel !== '' && (rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  if (rel !== '' && (isAbsolute(rel) || rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const content = typeof body?.content === 'string' ? body.content : ''
   const language = typeof body?.language === 'string' ? body.language : ''
   const ranges = [...bracketRanges(content)]

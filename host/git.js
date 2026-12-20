@@ -551,10 +551,23 @@ export function register(router, env) {
     return { ok: true }
   })
 
-  /** 撤销所有改动：已跟踪文件还原到 HEAD，未跟踪的新文件从工作区删除。 */
+  /** 撤销所有改动：先取消暂存，再删除未跟踪的新文件（含刚取消暂存的新文件），有 HEAD 时还原已跟踪文件。 */
   router.method('git.discardAll', async (body) => {
     const { root } = await repoContext(env, body)
-    /* 先删除未跟踪文件（git restore 对它们无效）；--exclude-standard 不会碰 .gitignore 忽略的文件 */
+    const hasHead = (await git(root, ['rev-parse', '--verify', '-q', 'HEAD']).catch(() => '')).trim() !== ''
+    const staged = await git(root, ['diff', '--cached', '--name-only']).catch(() => '')
+    if (staged.trim() !== '') {
+      if (hasHead) {
+        try {
+          await git(root, ['restore', '--staged', '--', '.'], 60_000)
+        } catch {
+          await git(root, ['reset', '-q', 'HEAD', '--', '.'], 60_000)
+        }
+      } else {
+        /* 尚无 HEAD 的新仓库没有可对比树，改用从索引移除（文件保留在工作区） */
+        await git(root, ['rm', '--cached', '-r', '-q', '--', '.'], 60_000)
+      }
+    }
     const removed = []
     const untracked = (await git(root, ['ls-files', '--others', '--exclude-standard', '-z']).catch(() => '')).split('\u0000')
     for (const path of untracked) {
@@ -568,18 +581,11 @@ export function register(router, env) {
       await moveToTrash(target)
       removed.push(path)
     }
-    const staged = await git(root, ['diff', '--cached', '--name-only']).catch(() => '')
-    if (staged.trim() !== '') {
-      try {
-        await git(root, ['restore', '--staged', '--', '.'], 60_000)
-      } catch {
-        /* 尚无 HEAD 的新仓库没有可对比树，改用从索引移除（文件保留在工作区） */
-        await git(root, ['rm', '--cached', '-r', '-q', '--', '.'], 60_000)
-      }
+    if (hasHead) {
+      await git(root, ['restore', '--worktree', '--', '.'], 60_000).catch(async () => {
+        await git(root, ['checkout', '--', '.'], 60_000)
+      })
     }
-    await git(root, ['restore', '--worktree', '--', '.'], 60_000).catch(async () => {
-      await git(root, ['checkout', '--', '.'], 60_000)
-    })
     return { ok: true, removed }
   })
 
@@ -964,6 +970,12 @@ export function register(router, env) {
     if (record === undefined) throw badRequest('隔离工作区不存在')
     if (!record.managed || record.main || record.bare) throw badRequest('只能删除由 IDE 创建的隔离工作区')
     if (record.locked) throw badRequest('隔离工作区已锁定，无法删除')
+    const ignored = (await git(target, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z']))
+      .split('\u0000')
+      .filter((item) => item !== '')
+    if (ignored.length > 0) {
+      throw new ApiError('worktree-ignored', `隔离工作区包含被忽略的文件，请先清理后再删除：${ignored.slice(0, 20).join('、')}`, 409)
+    }
     await git(root, ['worktree', 'remove', record.path], 120_000)
     return { ok: true, path: target }
   })
@@ -997,7 +1009,7 @@ export function register(router, env) {
     const branchOnly = Number(counts[1]) || 0
     if (branchOnly === 0) return { ok: true, merged: false, reason: 'already-up-to-date', branch: record.branch }
     try {
-      await git(root, ['merge', '--no-edit', '--', ref], 120_000)
+      await git(root, ['merge', '--no-overwrite-ignore', '--no-edit', '--', ref], 120_000)
     } catch (error) {
       const unmerged = await git(root, ['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '')
       const files = unmerged.split('\u0000').filter((item) => item !== '')

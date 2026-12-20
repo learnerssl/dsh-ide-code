@@ -650,7 +650,7 @@ function htmlDiagnostics(content, segments, service) {
       const name = scanner.getTokenText().toLowerCase()
       const index = stack.map((item) => item.name).lastIndexOf(name)
       if (index === -1) {
-        out.push({ name, offset: scanner.getTokenOffset(), kind: 'html', unmatched: true })
+        out.push({ name, offset: scanner.getTokenOffset(), kind: 'html', unmatched: true, orphanClose: true })
       } else {
         /* 祖先闭合时，夹在中间没闭合的子标签也要报出来 —— 否则 `<div><span>x</div>`
            里那个 <span> 会被静默丢掉，用户看到的是一条诊断都没有。 */
@@ -674,7 +674,7 @@ function htmlDiagnostics(content, segments, service) {
     return {
       kind: 'html',
       severity: 1,
-      message: `<${item.name}> 没有闭合`,
+      message: item.orphanClose === true ? `</${item.name}> 没有对应开标签` : `<${item.name}> 没有闭合`,
       line: position.line,
       column: position.column,
       endLine: position.line,

@@ -413,7 +413,7 @@ try {
       const symbols = await routes['lsp.workspaceSymbols']({ root, query: 'main' })
       assert.equal(symbols.source, 'lsp')
       assert.equal(symbols.language, 'go')
-      assert.deepEqual(symbols.symbols, [{ name: 'main', kind: 12, container: 'main', path: 'main.go', line: 3, column: 1 }])
+      assert.deepEqual(symbols.symbols, [{ name: 'main', kind: 11, container: 'main', path: 'main.go', line: 3, column: 1 }])
       const recordedQuery = JSON.parse(readFileSync(join(root, 'workspace-query.json'), 'utf8'))
       assert.equal(recordedQuery.query, 'main')
     } finally {

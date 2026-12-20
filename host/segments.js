@@ -118,7 +118,7 @@ function scanPhpEnd(content, start, limit) {
         const label = head[1] ?? head[2] ?? head[3] ?? ''
         if (label !== '') {
           const body = cursor + head[0].length
-          const tail = new RegExp(`\\n${label}(?=[;,]|\\r?\\n)`)
+          const tail = new RegExp(`\\n[ \\t]*${label}(?=[;,]|\\r?\\n)`)
           const match = tail.exec(content.slice(body, limit))
           cursor = match === null ? limit : body + match.index + match[0].length + 1
           continue
@@ -132,7 +132,7 @@ function scanPhpEnd(content, start, limit) {
       cursor = end === -1 || end + 2 > limit ? limit : end + 2
       continue
     }
-    if ((ch === '/' && content[cursor + 1] === '/') || ch === '#') {
+    if ((ch === '/' && content[cursor + 1] === '/') || (ch === '#' && content[cursor + 1] !== '[')) {
       /* 行注释里的 `?>` 真的会结束 PHP 模式，所以先找 `?>` 与行尾，取靠前的那个 */
       const lineEnd = content.indexOf('\n', cursor + 1)
       const stop = lineEnd === -1 || lineEnd > limit ? limit : lineEnd

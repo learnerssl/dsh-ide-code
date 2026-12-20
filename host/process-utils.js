@@ -88,7 +88,7 @@ export function spawnExternal(exe, args, options = {}) {
     /* CreateProcess 不能直接执行 .ps1；交给 PowerShell，参数仍走 argv 不拼命令行。 */
     return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', exe, ...args], { ...options, shell: false })
   }
-  return spawn(exe, args, { ...options, shell: false })
+  return spawn(exe, args, { ...options, shell: false, detached: process.platform !== 'win32' })
 }
 
 /** Windows 超时兜底：构造 taskkill 的参数数组，不经过 shell，避免命令注入。 */
@@ -113,6 +113,14 @@ export function killProcessTree(child, options = {}) {
   if (platform === 'win32' && typeof child?.pid === 'number') {
     taskkill(taskkillArgs(child.pid))
     return
+  }
+  if (platform !== 'win32' && Number.isInteger(child?.pid) && child.pid > 0) {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+      return
+    } catch {
+      /* ignore */
+    }
   }
   try {
     child?.kill('SIGKILL')
@@ -143,28 +151,21 @@ export function runWithStdin(exe, args, input, options = {}) {
       clearTimeout(timer)
       fn()
     }
+    const outputLimitError = () => new Error(`工具输出超限（stdout 超过 maxBytes=${maxBytes} 字节）：${exe}`)
     const timer = setTimeout(() => {
-      if (process.platform === 'win32') {
-        /* .cmd/.bat 经 cmd.exe 包装，child.kill 只会结束 cmd.exe，工具进程树可能变孤儿；
-           taskkill /T /F 结束整棵进程树，失败时忽略（超时仍按原语义 reject）。 */
-        if (typeof child.pid === 'number') {
-          try {
-            spawnSync('taskkill', taskkillArgs(child.pid), { stdio: 'ignore', windowsHide: true })
-          } catch {
-            /* ignore */
-          }
-        }
-      } else {
-        try { child.kill('SIGKILL') } catch { /* ignore */ }
-      }
+      killProcessTree(child)
       finish(() => rejectPromise(new Error(`工具执行超时：${exe}`)))
     }, timeoutMs)
     child.on('error', (error) => finish(() => rejectPromise(error)))
     child.stdout.on('data', (chunk) => {
-      if (outBytes < maxBytes) {
-        out.push(chunk)
-        outBytes += chunk.length
+      if (settled) return
+      if (outBytes + chunk.length > maxBytes) {
+        killProcessTree(child)
+        finish(() => rejectPromise(outputLimitError()))
+        return
       }
+      out.push(chunk)
+      outBytes += chunk.length
     })
     child.stderr.on('data', (chunk) => {
       if (errBytes < 16000) {
@@ -173,7 +174,13 @@ export function runWithStdin(exe, args, input, options = {}) {
       }
     })
     child.on('close', (code) => {
-      finish(() => resolvePromise({ code: code ?? 1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }))
+      finish(() => {
+        if (outBytes > maxBytes) {
+          rejectPromise(outputLimitError())
+          return
+        }
+        resolvePromise({ code: code ?? 1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') })
+      })
     })
     child.stdin.on('error', () => { /* 子进程提前退出时由 close 统一报错 */ })
     child.stdin.end(input)

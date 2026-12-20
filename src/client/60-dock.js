@@ -307,6 +307,8 @@ const IDE_POPUP_TOKENS = [
 let idePopupSaved = null
 let ideBodyDarkSaved = null
 let idePopupProbe = null
+let idePopupProbeFiber = null
+let idePopupProbeColor = Symbol('unset')
 
 /** 各元素上被覆盖 token 的原始值（html 与 body 各存一份，皮肤在 body 上用了 !important）。 */
 function idePopupTargets() {
@@ -323,24 +325,60 @@ function ideRgbToHex(value) {
   return `#${[match[1], match[2], match[3]].map((part) => Number(part).toString(16).padStart(2, '0')).join('')}`
 }
 
+function ideDisposePopupProbe() {
+  const dispose = idePopupProbe
+  const fiber = idePopupProbeFiber
+  idePopupProbe = null
+  idePopupProbeFiber = null
+  idePopupProbeColor = Symbol('unset')
+  if (typeof dispose === 'function') {
+    try {
+      dispose()
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    if (fiber !== null && fiber !== undefined) {
+      if (typeof fiber.dispose === 'function') {
+        const result = fiber.dispose()
+        if (result !== null && result !== undefined && typeof result.catch === 'function') result.catch(() => {})
+      } else if (typeof fiber === 'function') {
+        fiber()
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function ideRestorePopupBodyDark() {
+  try {
+    if (ideBodyDarkSaved === null) return
+    if (ideBodyDarkSaved.had) document.body.setAttribute('data-ds-dark-theme', ideBodyDarkSaved.value ?? '')
+    else document.body.removeAttribute('data-ds-dark-theme')
+  } catch {
+    /* ignore */
+  } finally {
+    ideBodyDarkSaved = null
+  }
+}
+
 function ideRegisterPopupProbe(color) {
   try {
+    if (idePopupProbeColor === color) return
     if (typeof G.ctx?.inject !== 'function') return
-    if (typeof idePopupProbe === 'function') {
+    ideDisposePopupProbe()
+    const fiber = G.ctx.inject(['slots'], (scope) => {
       try {
-        idePopupProbe()
-      } catch {
-        /* ignore */
-      }
-      idePopupProbe = null
-    }
-    G.ctx.inject(['slots'], (scope) => {
-      try {
-        idePopupProbe = scope.slots.register({ name: 'shell.overlay', id: `ide-code-popup-theme-${ideRgbToHex(color)}`, order: 995 }, () => null)
+        const dispose = scope.slots.register({ name: 'shell.overlay', id: `ide-code-popup-theme-${ideRgbToHex(color)}`, order: 995 }, () => null)
+        if (typeof dispose === 'function') idePopupProbe = dispose
       } catch {
         /* ignore */
       }
     })
+    idePopupProbeFiber = fiber
+    idePopupProbeColor = color
   } catch {
     /* ignore */
   }
@@ -374,6 +412,8 @@ G.applyPopupTheme = function applyPopupTheme(palette) {
           ideBodyDarkSaved = { had: document.body.hasAttribute('data-ds-dark-theme'), value: document.body.getAttribute('data-ds-dark-theme') }
         }
         if (!document.body.hasAttribute('data-ds-dark-theme')) document.body.setAttribute('data-ds-dark-theme', '')
+      } else {
+        ideRestorePopupBodyDark()
       }
     } catch {
       /* ignore */
@@ -388,15 +428,8 @@ G.restorePopupTheme = function restorePopupTheme() {
   try {
     if (typeof document === 'undefined' || document.documentElement === undefined) return
     document.documentElement.removeAttribute('data-ide')
-    try {
-      if (ideBodyDarkSaved !== null) {
-        if (ideBodyDarkSaved.had) document.body.setAttribute('data-ds-dark-theme', ideBodyDarkSaved.value ?? '')
-        else document.body.removeAttribute('data-ds-dark-theme')
-        ideBodyDarkSaved = null
-      }
-    } catch {
-      ideBodyDarkSaved = null
-    }
+    ideRestorePopupBodyDark()
+    ideDisposePopupProbe()
     if (idePopupSaved === null) return
     for (const [element, saved] of idePopupSaved) {
       for (const [name, original] of saved) {
@@ -405,14 +438,6 @@ G.restorePopupTheme = function restorePopupTheme() {
       }
     }
     idePopupSaved = null
-    if (typeof idePopupProbe === 'function') {
-      try {
-        idePopupProbe()
-      } catch {
-        /* ignore */
-      }
-    }
-    idePopupProbe = null
   } catch (error) {
     console.error('[ide-code] 还原弹层配色失败', error)
   }
@@ -487,10 +512,10 @@ async function ideOpenMention(mention) {
   let resolved = null
   try {
     resolved = await G.api('code.resolvePath', { root, path: rawPath })
-    /* 完整路径解析不到时，退一步只按 basename 找（Windows 盘符/大小写差异常见） */
-    if (resolved === null || resolved === undefined || typeof resolved.path !== 'string' || resolved.path === '') {
+    /* 只有无目录路径才按 basename 重试，避免把 src/a/index.ts 错配到 src/b/index.ts */
+    if ((resolved === null || resolved === undefined || typeof resolved.path !== 'string' || resolved.path === '') && !rawPath.includes('/')) {
       const base = rawPath.split('/').filter((part) => part !== '').pop() ?? ''
-      if (base !== '' && base !== rawPath) resolved = await G.api('code.resolvePath', { root, path: base })
+      if (base !== '') resolved = await G.api('code.resolvePath', { root, path: base })
     }
   } catch {
     return

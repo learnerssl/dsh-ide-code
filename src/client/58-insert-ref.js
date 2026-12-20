@@ -321,8 +321,8 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
     const inConversation = target instanceof Element && (target.closest('[data-conversation-region="composer"]') !== null || target.closest('[data-conversation-content]') !== null)
     if (!inConversation) return
     const list = Array.from(files)
-    /* 图片保留 DSH 默认的附件粘贴行为 */
-    if (list.every((file) => typeof file.type === 'string' && file.type.startsWith('image/'))) return
+    /* 含图片时整次粘贴保留 DSH 默认附件行为；只有纯非图片文件才转成引用。 */
+    if (list.some((file) => typeof file.type === 'string' && file.type.startsWith('image/'))) return
     event.preventDefault()
     event.stopPropagation()
     void handleFiles(list)

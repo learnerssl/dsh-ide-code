@@ -842,6 +842,7 @@ G.IdeApp = function IdeApp(props) {
   const [definitionPicker, setDefinitionPicker] = useState(null)
   /* ⌘P / ⌘⇧P / ⌥⇧T 共用的选择器状态：{ kind, items, loading } */
   const [picker, setPicker] = useState(null)
+  const taskPickerSeqRef = useRef(0)
   const pickerFilesRef = useRef({ at: 0, root: '', files: null })
   /* ⌘T 工作区符号：输入时防抖重新查询；用 ref 维护序号/定时器，旧请求晚到不能覆盖新查询结果。 */
   const symbolSearchRef = useRef(null)
@@ -878,6 +879,8 @@ G.IdeApp = function IdeApp(props) {
   const [sessionStatuses, setSessionStatuses] = useState(() => new Map())
   const [sessionStatusReady, setSessionStatusReady] = useState(false)
   const aiTurnWatchRef = useRef({ chain: Promise.resolve(), sessions: new Map(), settled: new Set() })
+  const sessionStatusesRef = useRef(new Map())
+  sessionStatusesRef.current = sessionStatuses
   useEffect(() => {
     const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiSession')
     const source = ui?.sessionStatus
@@ -936,6 +939,43 @@ G.IdeApp = function IdeApp(props) {
       setGitRefreshToken((token) => token + 1)
     })
   }, [sessionStatuses, currentSessionId, project?.root])
+  /* 清理崩溃/关页遗留且已不在活跃会话列表中的 AI 回合，避免永久阻断该工作区的撤销。 */
+  useEffect(() => {
+    const root = typeof project?.root === 'string' ? project.root : ''
+    if (sessionStatusReady !== true || root === '') return undefined
+    const watch = aiTurnWatchRef.current
+    let cancelled = false
+    watch.chain = watch.chain.then(async () => {
+      if (cancelled) return
+      let state = null
+      try { state = await G.api('ai.turnState', { root }) } catch { return }
+      const active = Array.isArray(state?.active) ? state.active : []
+      const statuses = sessionStatusesRef.current instanceof Map ? sessionStatusesRef.current : new Map()
+      const pending = active.filter((item) => item !== null && typeof item?.sessionId === 'string' && item.sessionId !== '' && statuses.get(item.sessionId)?.running !== true)
+      if (pending.length === 0) return
+      let list = null
+      try { list = await G.api('workspaces.sessions', { path: root, currentSessionId: '' }) } catch { list = null }
+      if (list === null || list?.error) return
+      const known = new Set()
+      const remember = (value) => { if (typeof value === 'string' && value !== '') known.add(value) }
+      for (const id of Array.isArray(list.sessionIds) ? list.sessionIds : []) remember(id)
+      for (const item of Array.isArray(list.sessions) ? list.sessions : []) remember(item?.id)
+      for (const group of Array.isArray(list.groups) ? list.groups : []) {
+        for (const item of Array.isArray(group?.sessions) ? group.sessions : []) remember(item?.id)
+      }
+      let ended = false
+      for (const item of pending) {
+        const status = statuses.get(item.sessionId)
+        const knownIdle = status !== undefined && status.running !== true
+        const missing = status === undefined && item.sessionId !== currentSessionId && !known.has(item.sessionId)
+        if (!knownIdle && !missing) continue
+        const result = await G.api('ai.turnEnd', { root, sessionId: item.sessionId, turnId: item.turnId }).catch(() => undefined)
+        if (result?.skipped !== true) ended = true
+      }
+      if (ended) setGitRefreshToken((token) => token + 1)
+    })
+    return () => { cancelled = true }
+  }, [sessionStatusReady, sessionStatuses, project?.root, currentSessionId, setGitRefreshToken])
   const [sessionGroupOpen, setSessionGroupOpen] = useState({})
   const [workspaceBusy, setWorkspaceBusy] = useState(false)
   const [branchInput, setBranchInput] = useState('')
@@ -1964,7 +2004,13 @@ G.IdeApp = function IdeApp(props) {
         if (!force) return false
       }
       const latestMerge = latest.kind === 'diff' && latest.diff?.merge === true
-      if (!latestMerge && latest.revision === doc.revision && latest.content === doc.content) return false
+      if (!latestMerge && latest.revision === doc.revision && latest.content === doc.content) {
+        /* 内容没变但 stat 元数据变了：只补丁元数据，避免每 1.6s 轮询重复读全文 */
+        if (Number(latest.mtimeMs) !== Number(doc.mtimeMs) || Number(latest.size) !== Number(doc.size)) {
+          patchTab(path, { size: doc.size, mtimeMs: doc.mtimeMs })
+        }
+        return false
+      }
       dropEditorBuffer(path)
       const patch = {
         content: doc.content,
@@ -2159,6 +2205,7 @@ G.IdeApp = function IdeApp(props) {
         savedContent: content,
         dirty: false,
         size: result.size,
+        mtimeMs: result.mtimeMs,
       })
       cancelDraftTimer(path)
       void removeDraft(root, path)
@@ -2234,6 +2281,12 @@ G.IdeApp = function IdeApp(props) {
       ? options.content
       : readEditorBuffer(path, tab.content)
     if (content === tab.savedContent) {
+      const newer = typeof options?.content === 'string' ? readEditorBuffer(path, undefined) : undefined
+      if (newer !== undefined && newer !== content) {
+        /* 显式保存的是旧快照（如整理结果恰好等于已保存文本），期间的新输入不能被当干净缓冲丢掉 */
+        patchTab(path, { content: newer, dirty: true })
+        return true
+      }
       dropEditorBuffer(path)
       if (tab.dirty === true) patchTab(path, { content, dirty: false })
       cancelDraftTimer(path)
@@ -2252,13 +2305,13 @@ G.IdeApp = function IdeApp(props) {
       const pending = readEditorBuffer(path, undefined)
       if (pending === undefined || pending === content) {
         dropEditorBuffer(path)
-        patchTab(path, { content, revision: result.revision, savedRevision: result.revision, savedContent: content, dirty: false, size: result.size })
+        patchTab(path, { content, revision: result.revision, savedRevision: result.revision, savedContent: content, dirty: false, size: result.size, mtimeMs: result.mtimeMs })
         cancelDraftTimer(path)
         void removeDraft(root, path)
       } else {
         /* 写盘往返期间用户又敲了字：磁盘上是这次写的旧内容，新输入必须仍是脏的，
            否则下一次保存会拿「已保存」当基线，把这段输入当成无改动吞掉 */
-        patchTab(path, { content: pending, revision: result.revision, savedRevision: result.revision, savedContent: content, dirty: true, size: result.size })
+        patchTab(path, { content: pending, revision: result.revision, savedRevision: result.revision, savedContent: content, dirty: true, size: result.size, mtimeMs: result.mtimeMs })
       }
       setBanner('')
       // 内容保存不改变目录结构：只刷新 Git 状态，不重载文件树（避免整页闪烁）
@@ -2278,7 +2331,7 @@ G.IdeApp = function IdeApp(props) {
         if (latest !== null && latest !== undefined && typeof latest.content === 'string') {
           if (localDraft === latest.content) {
             dropEditorBuffer(path)
-            patchTab(path, { content: localDraft, revision: latest.revision, savedRevision: latest.revision, savedContent: localDraft, dirty: false, size: latest.size })
+            patchTab(path, { content: localDraft, revision: latest.revision, savedRevision: latest.revision, savedContent: localDraft, dirty: false, size: latest.size, mtimeMs: latest.mtimeMs })
             cancelDraftTimer(path)
             void removeDraft(root, path)
             setBanner('')
@@ -2457,9 +2510,11 @@ G.IdeApp = function IdeApp(props) {
       return
     }
     if (prepared.preview !== null) {
-      setModal({ type: 'pipelinePreview', path, content: prepared.content, changed: prepared.preview.changedLines, total: prepared.preview.total })
+      setModal({ type: 'pipelinePreview', path, source: content, content: prepared.content, changed: prepared.preview.changedLines, total: prepared.preview.total })
       return
     }
+    /* prepare 期间用户继续输入：旧快照整理结果已过期，不能拿它写盘/盖掉新输入 */
+    if (readEditorBuffer(path, content) !== content) return
     const ok = await saveFile(path, { content: prepared.content })
     if (ok === true) setBannerAction(null)
     /* 整理改了文本：磁盘写成功后再把同一份文本回灌编辑器，否则 model 与 tabs 不一致，
@@ -2484,16 +2539,20 @@ G.IdeApp = function IdeApp(props) {
     setModal(null)
     setModalError('')
     if (pending === null || pending === undefined || pending.type !== 'pipelinePreview') return
-    G.savePipeline.markPreviewed(pending.path)
-    pipelineBlockedRef.current.delete(pending.path)
     const tab = tabsRef.current.find((item) => item !== null && item.path === pending.path)
     if (tab === undefined || tab === null) return
+    if (project === null || G.projectRoot !== project.root) return
+    const before = readEditorBuffer(pending.path, typeof tab.content === 'string' ? tab.content : '')
+    if (typeof pending.source === 'string' && before !== pending.source) return
+    /* 只有真正按这份预览继续保存时才标记已看过，且必须带项目根。 */
+    G.savePipeline.markPreviewed(project.root, pending.path)
+    pipelineBlockedRef.current.delete(pending.path)
     const ok = await saveFile(pending.path, { content: pending.content })
-    const current = readEditorBuffer(pending.path, typeof tab.content === 'string' ? tab.content : '')
-    if (ok === true && pending.content !== current && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
+    const buffer = readEditorBuffer(pending.path, undefined)
+    if (ok === true && (buffer === undefined || buffer === pending.content) && pending.content !== (typeof tab.content === 'string' ? tab.content : '') && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
       G.bus.emit('editor:external-reload', { path: pending.path, content: pending.content })
     }
-  }, [modal, saveFile, readEditorBuffer])
+  }, [modal, project, saveFile, readEditorBuffer])
 
   /* 搜索面板批量替换前：先把所有未落盘的编辑器缓冲保存掉，避免磁盘旧内容覆盖用户输入 */
   const beforeSearchReplace = useCallback(async () => {
@@ -2546,7 +2605,7 @@ G.IdeApp = function IdeApp(props) {
     const root = project?.root ?? null
     const generation = sessionGenerationRef.current
     if (project !== null && Array.isArray(paths) && paths.length > 0) {
-      for (const path of paths.slice(0, 30)) {
+      for (const path of paths) {
         const tab = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
         if (tab === undefined) continue
         const identity = tab.identity
@@ -2703,15 +2762,28 @@ G.IdeApp = function IdeApp(props) {
     const repoRel = repoCtx !== null && repoCtx !== undefined && typeof repoCtx.rel === 'string' ? repoCtx.rel : ''
     try {
       const [leftResult, rightResult] = await Promise.all([
-        G.api('git.fileVersion', { root: project.root, repo: repoRoot, path: file.path, hash: commit.hash, parent: true }).catch(() => ({ text: '' })),
-        G.api('git.fileVersion', { root: project.root, repo: repoRoot, path: file.path, hash: commit.hash }).catch(() => ({ text: '' })),
+        G.api('git.fileVersion', { root: project.root, repo: repoRoot, path: file.path, hash: commit.hash, parent: true }),
+        G.api('git.fileVersion', { root: project.root, repo: repoRoot, path: file.path, hash: commit.hash }),
       ])
       if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
-      const path = `ide-commit:${commit.hash.slice(0, 10)}:${file.path}`
+      for (const side of [leftResult, rightResult]) {
+        if (side?.binary === true || side?.tooLarge === true) {
+          setBanner(G.translate(side.tooLarge === true ? 'graph.fileVersionTooLarge' : 'graph.fileVersionBinary'))
+          return
+        }
+      }
+      const leftMissing = leftResult?.missing === true
+      const rightMissing = rightResult?.missing === true
+      if ((leftMissing && file.status !== 'A') || (rightMissing && file.status !== 'D')) {
+        setBanner(G.translate('graph.fileVersionMissing'))
+        return
+      }
+      const path = `ide-commit:${repoRel !== '' ? `${repoRel}:` : ''}${commit.hash.slice(0, 10)}:${file.path}`
       const leftText = typeof leftResult?.text === 'string' ? leftResult.text : ''
       const rightText = typeof rightResult?.text === 'string' ? rightResult.text : ''
       const tab = {
         path,
+        identity: ++tabIdentityRef.current,
         title: `${G.basename(file.path)}（${commit.short ?? commit.hash.slice(0, 7)}）`,
         kind: 'diff',
         content: rightText,
@@ -3160,6 +3232,7 @@ G.IdeApp = function IdeApp(props) {
       const path = `ide-diff:${leftPath}::${rightPath}`
       const tab = {
         path,
+        identity: ++tabIdentityRef.current,
         title: `${G.basename(leftPath)} ↔ ${G.basename(rightPath)}`,
         kind: 'diff',
         content: rightFile.content ?? '',
@@ -3220,33 +3293,56 @@ G.IdeApp = function IdeApp(props) {
   /* 两文件对比：左右两侧都可编辑，⌘S / 自动保存时写回两个文件 */
   const saveCompareTab = useCallback(async (path) => {
     if (project === null) return
-    const tab = tabs.find((item) => item.path === path)
-    if (tab === undefined || tab.kind !== 'diff' || tab.diff === null || tab.diff === undefined || tab.diff.compare !== true) return
-    const leftChanged = String(tab.compareLeft ?? '') !== String(tab.compareSavedLeft ?? '')
-    const rightChanged = String(tab.content ?? '') !== String(tab.savedContent ?? '')
+    const root = project.root
+    const generation = sessionGenerationRef.current
+    if (G.projectRoot !== root) return
+    const findTab = () => (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path && item.kind === 'diff' && item.diff?.compare === true)
+    const initial = findTab()
+    if (initial === undefined) return
+    const identity = initial.identity
+    const sameTab = () => G.projectRoot === root && sessionGenerationRef.current === generation
+      && (tabsRef.current ?? []).some((item) => item !== null && item !== undefined && item.path === path && item.identity === identity && item.kind === 'diff' && item.diff?.compare === true)
+    const leftChanged = String(initial.compareLeft ?? '') !== String(initial.compareSavedLeft ?? '')
+    const rightChanged = String(initial.content ?? '') !== String(initial.savedContent ?? '')
     if (!leftChanged && !rightChanged) return
     try {
-      const patch = {}
-      if (leftChanged && typeof tab.diff.leftPath === 'string') {
-        const result = await G.api('fs.write', { root: project.root, path: tab.diff.leftPath, content: tab.compareLeft ?? '', expectedRevision: tab.leftRevision })
-        patch.leftRevision = result.revision
-        patch.compareSavedLeft = tab.compareLeft ?? ''
+      if (leftChanged && typeof initial.diff.leftPath === 'string') {
+        const content = String(initial.compareLeft ?? '')
+        const result = await G.api('fs.write', { root, path: initial.diff.leftPath, content, expectedRevision: initial.leftRevision })
+        if (!sameTab()) return
+        const latest = findTab()
+        if (latest === undefined) return
+        patchTab(path, {
+          leftRevision: result.revision,
+          compareSavedLeft: content,
+          dirty: String(latest.compareLeft ?? '') !== content || String(latest.content ?? '') !== String(latest.savedContent ?? ''),
+        })
       }
-      if (rightChanged && typeof tab.diff.rightPath === 'string') {
-        const result = await G.api('fs.write', { root: project.root, path: tab.diff.rightPath, content: tab.content ?? '', expectedRevision: tab.rightRevision })
-        patch.rightRevision = result.revision
-        patch.revision = result.revision
-        patch.savedContent = tab.content ?? ''
+      if (rightChanged && typeof initial.diff.rightPath === 'string') {
+        const before = findTab()
+        if (before === undefined || !sameTab()) return
+        const content = String(before.content ?? '')
+        const result = await G.api('fs.write', { root, path: initial.diff.rightPath, content, expectedRevision: before.rightRevision })
+        if (!sameTab()) return
+        const latest = findTab()
+        if (latest === undefined) return
+        patchTab(path, {
+          rightRevision: result.revision,
+          revision: result.revision,
+          savedContent: content,
+          size: result.size,
+          mtimeMs: result.mtimeMs,
+          dirty: String(latest.compareLeft ?? '') !== String(latest.compareSavedLeft ?? '') || String(latest.content ?? '') !== content,
+        })
       }
-      patch.dirty = false
-      patchTab(path, patch)
       setBanner('')
       setGitRefreshToken((token) => token + 1)
       void refreshGit()
     } catch (error) {
+      if (!sameTab()) return
       setBanner(error.code === 'revision-conflict' ? t('editor.saveConflict') : G.errorText(error))
     }
-  }, [project, tabs, patchTab, refreshGit, t])
+  }, [project, patchTab, refreshGit, t])
 
   /* 项目外定义以只读标签打开：TS 内置 lib 走 code.readTsLib，外部 LSP 定义（Python stdlib、JDK、
      Go module cache、系统头等）走 lsp.readExternal；两者都不落盘，也不会覆盖项目内文件。 */
@@ -3258,8 +3354,10 @@ G.IdeApp = function IdeApp(props) {
     const root = typeof detail.root === 'string' && detail.root !== '' ? detail.root : (typeof G.projectRoot === 'string' ? G.projectRoot : '')
     const generation = sessionGenerationRef.current
     const isLspExternal = detail.source === 'lsp' && absolutePath !== ''
+    const isTerminalExternal = detail.source === 'terminal' && absolutePath !== ''
+    const isExternal = isLspExternal || isTerminalExternal
     let pseudoPath = ''
-    if (isLspExternal) {
+    if (isExternal) {
       const normalized = absolutePath.replace(/\\/g, '/')
       pseudoPath = `~external/${normalized.replace(/^\/+/, '')}`
     } else {
@@ -3282,14 +3380,16 @@ G.IdeApp = function IdeApp(props) {
       return
     }
     let doc
-    if (isLspExternal) {
+    if (isTerminalExternal) {
+      doc = await G.api('fs.readExternal', { root, path: absolutePath })
+    } else if (isLspExternal) {
       doc = await G.api('lsp.readExternal', { root, path: absolutePath })
     } else {
       doc = await G.api('code.readTsLib', libName !== '' ? { libName } : { absolutePath })
     }
     if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
     const content = doc !== null && doc !== undefined && typeof doc.content === 'string' ? doc.content : ''
-    const externalLanguage = isLspExternal
+    const externalLanguage = isExternal
       ? (doc?.language === 'string' && doc.language !== '' ? doc.language : (typeof G.languageOfPath === 'function' ? G.languageOfPath(absolutePath) : 'plaintext'))
       : (doc?.language === 'string' && doc.language !== '' ? doc.language : 'typescript')
     const tab = {
@@ -4288,7 +4388,14 @@ G.IdeApp = function IdeApp(props) {
       setBanner(t('app.noProject'))
       return
     }
-    setPicker({ kind: 'tasks', items: [], loading: true })
+    const seq = ++taskPickerSeqRef.current
+    const generation = sessionGenerationRef.current
+    setPicker({ kind: 'tasks', seq, items: [], loading: true })
+    const alive = () => G.projectRoot === root && sessionGenerationRef.current === generation
+    const setTaskPicker = (next) => {
+      if (!alive()) return
+      setPicker((current) => (current !== null && current !== undefined && current.kind === 'tasks' && current.seq === seq ? next : current))
+    }
     const readText = async (path) => {
       try {
         const value = await G.api('fs.read', { root, path })
@@ -4342,15 +4449,17 @@ G.IdeApp = function IdeApp(props) {
       const retry = failures.length > 0
         ? [{ key: '__retry__', id: '__retry__', label: t('tasks.retry'), detail: t('tasks.retryDetail') }]
         : []
-      setPicker({
+      setTaskPicker({
         kind: 'tasks',
+        seq,
         items: [...retry, ...rerun, ...items],
         loading: false,
         noticeText: failures.length > 0 ? t('tasks.partialFailed', { error: failures[0] }) : undefined,
       })
     } catch (error) {
-      setPicker({
+      setTaskPicker({
         kind: 'tasks',
+        seq,
         items: [{ key: '__retry__', id: '__retry__', label: t('tasks.retry'), detail: t('tasks.retryDetail') }],
         loading: false,
         noticeText: t('tasks.loadFailed', { error: G.errorText(error) }),

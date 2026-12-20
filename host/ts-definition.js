@@ -12,7 +12,7 @@ import ts from 'typescript'
 
 import { ApiError, badRequest } from './context.js'
 
-const GLOBALS_FILE = '/__ide_code_tsdef_globals__.d.ts'
+const GLOBALS_FILE = resolve('/', '__ide_code_tsdef_globals__.d.ts')
 const GLOBALS_TEXT = 'declare var process: any;\ndeclare var require: any;\ndeclare var module: any;\ndeclare var exports: any;\n'
 
 function inside(root, target) {

@@ -1339,6 +1339,18 @@ function ideCompletionIsCurrent(model, sequence) {
   return sequence === IDE_COMPLETION_SEQUENCES.get(model)
 }
 
+function ideFormatRequestIsCurrent(model, version, token) {
+  if (token !== null && token !== undefined && token.isCancellationRequested === true) return false
+  if (model === null || model === undefined) return false
+  try {
+    if (typeof model.isDisposed === 'function' && model.isDisposed() === true) return false
+    if (typeof model.getVersionId === 'function' && model.getVersionId() !== version) return false
+  } catch {
+    return false
+  }
+  return true
+}
+
 function ideRegisterFormattingInfrastructure(monaco) {
   try {
     if (monaco === null || monaco === undefined) return
@@ -1372,12 +1384,14 @@ function ideRegisterFormattingInfrastructure(monaco) {
       try {
         slots.add(monaco.languages.registerDocumentFormattingEditProvider(language, {
           displayName: 'Prettier',
-          async provideDocumentFormattingEdits(model) {
+          async provideDocumentFormattingEdits(model, options, token) {
             const info = pathOfModel(model)
             if (info === null) return []
             const before = model.getValue()
+            const version = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
             try {
               const result = await G.api('format.document', { root: info.root, path: info.path, content: before })
+              if (!ideFormatRequestIsCurrent(model, version, token)) return []
               const after = result !== null && result !== undefined && typeof result.content === 'string' ? result.content : null
               if (after === null || after === before) return []
               return [{ range: model.getFullModelRange(), text: after }]
@@ -1400,15 +1414,17 @@ function ideRegisterFormattingInfrastructure(monaco) {
       try {
         slots.add(monaco.languages.registerDocumentRangeFormattingEditProvider(language, {
           displayName: 'Prettier (selection)',
-          async provideDocumentRangeFormattingEdits(model, range) {
+          async provideDocumentRangeFormattingEdits(model, range, options, token) {
             const info = pathOfModel(model)
             if (info === null) return []
             const before = model.getValue()
+            const version = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
             const startOffset = model.getOffsetAt(range.getStartPosition())
             const endOffset = model.getOffsetAt(range.getEndPosition())
             if (endOffset <= startOffset) return []
             try {
               const result = await G.api('format.range', { root: info.root, path: info.path, content: before, rangeStart: startOffset, rangeEnd: endOffset })
+              if (!ideFormatRequestIsCurrent(model, version, token)) return []
               const after = result !== null && result !== undefined && typeof result.content === 'string' ? result.content : null
               if (after === null || after === before) return []
               return [{ range: model.getFullModelRange(), text: after }]
@@ -1774,7 +1790,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
    *  Prettier provider 分数相同时按「后注册者优先」，FormattingConflicts 又固定取 [0]，
    *  结果内置 formatter 会抢在 Prettier 前面。直接调 Host 保证用的是同一套 Prettier 配置。
    *  有选区时调 format.range（Host 只保留与选区相交的差异块），无选区调 format.document。 */
-  async function ideFormatModel(model, selection) {
+  async function ideFormatModel(model, selection, token, isCurrent) {
     const info = ideFormatTarget(model)
     if (info === null) {
       try {
@@ -1785,6 +1801,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       return false
     }
     const before = model.getValue()
+    const version = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
     const useRange = selection !== null && selection !== undefined && !selection.isEmpty()
     /* 留一条诊断：用户报「按了没反应」时，靠这条区分「快捷键没触发」和「触发了但没改动」 */
     try {
@@ -1816,6 +1833,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       }
       return false
     }
+    if (!ideFormatRequestIsCurrent(model, version, token)) return false
+    if (typeof isCurrent === 'function') {
+      try {
+        if (isCurrent() !== model) return false
+      } catch {
+        return false
+      }
+    }
     const after = result !== null && result !== undefined && typeof result.content === 'string' ? result.content : null
     if (after === null) return false
     if (after === before) {
@@ -1846,7 +1871,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           const model = typeof editor.getModel === 'function' ? editor.getModel() : null
           if (model === null || model === undefined) return
           const selection = typeof editor.getSelection === 'function' ? editor.getSelection() : null
-          void ideFormatModel(model, selection).catch(() => {})
+          void ideFormatModel(model, selection, undefined, () => editor.getModel()).catch(() => {})
         },
       )
     } catch {
@@ -2538,6 +2563,86 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       }
       setExtraPending(true)
       setExtraError('')
+      /* 重命名请求在途时用户可能继续编辑：记录请求前所有已打开文档的版本，
+         响应回来只应用到版本未变化的模型，避免按旧行列改坏新内容。 */
+      const openVersionsBefore = new Map()
+      for (const [path, openModel] of modelsRef.current) {
+        if (openModel !== null && openModel !== undefined && typeof openModel.getVersionId === 'function') {
+          openVersionsBefore.set(path, { model: openModel, version: openModel.getVersionId() })
+        }
+      }
+      const snapshotOpenVersions = () => {
+        const versions = new Map()
+        for (const [path, openModel] of modelsRef.current) {
+          if (openModel !== null && openModel !== undefined && typeof openModel.getVersionId === 'function') {
+            versions.set(path, { model: openModel, version: openModel.getVersionId() })
+          }
+        }
+        return versions
+      }
+      /* 两分支共用：先算完整个计划并校验到请求前的模型版本，再写盘；写中确认模型已变就显式报 stale。 */
+      const applyRenamePlan = async (byPath, versions, compute) => {
+        const planned = []
+        for (const [path, list] of byPath) {
+          const openModel = modelsRef.current.get(path) ?? null
+          if (openModel !== null && openModel !== undefined) {
+            const before = versions.get(path)
+            if (before === undefined || before.model !== openModel
+              || !ideFormatRequestIsCurrent(openModel, before.version, null)) {
+              throw new Error(G.t('problems.renameStale'))
+            }
+            const applied = compute(openModel.getValue(), list)
+            if (applied.count === 0) continue
+            planned.push({ path, openModel, version: before.version, revision: '', applied })
+          } else {
+            const doc = await G.api('fs.read', { root: info.root, path })
+            const content = typeof doc?.content === 'string' ? doc.content : ''
+            if (content === '') continue
+            const applied = compute(content, list)
+            if (applied.count === 0) continue
+            planned.push({
+              path,
+              openModel: null,
+              version: undefined,
+              revision: typeof doc?.revision === 'string' ? doc.revision : '',
+              applied,
+            })
+          }
+        }
+        if (planned.length === 0) throw new Error(G.t('problems.renameNone'))
+        const checkOpen = () => {
+          for (const item of planned) {
+            if (item.openModel === null || item.openModel === undefined) continue
+            if (modelsRef.current.get(item.path) !== item.openModel
+              || !ideFormatRequestIsCurrent(item.openModel, item.version, null)) {
+              throw new Error(G.t('problems.renameStale'))
+            }
+          }
+        }
+        checkOpen()
+        /* 先写未打开文件（Host 的 expectedRevision 会拒绝并发外部修改）；再同步改打开的模型，
+           避免编辑与 await 交错导致前一个文件已改、后一个文件悄悄放弃。 */
+        for (const item of planned) {
+          if (item.openModel !== null && item.openModel !== undefined) continue
+          await G.api('fs.write', {
+            root: info.root,
+            path: item.path,
+            content: item.applied.content,
+            expectedRevision: item.revision,
+          })
+        }
+        checkOpen()
+        let total = 0
+        let touched = 0
+        for (const item of planned) {
+          total += item.applied.count
+          touched += 1
+          if (item.openModel !== null && item.openModel !== undefined) {
+            item.openModel.pushEditOperations([], [{ range: item.openModel.getFullModelRange(), text: item.applied.content }], () => null)
+          }
+        }
+        return { total, touched }
+      }
       try {
         let lspResult = null
         let lspError = null
@@ -2564,37 +2669,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             list.push(edit)
             byPath.set(path, list)
           }
-          /* 先把所有文件的编辑算好再落盘：任一文件区间非法/重叠就整批不动，
-             不会出现前两个文件改完、第三个文件报错的半套重命名。 */
-          const planned = []
-          for (const [path, list] of byPath) {
-            const openModel = modelsRef.current.get(path) ?? null
-            let content = ''
-            let revision = ''
-            if (openModel !== null && openModel !== undefined) {
-              content = openModel.getValue()
-            } else {
-              const doc = await G.api('fs.read', { root: info.root, path })
-              content = typeof doc?.content === 'string' ? doc.content : ''
-              revision = typeof doc?.revision === 'string' ? doc.revision : ''
-              if (content === '') continue
-            }
-            const applied = ideApplyWorkspaceEdits(content, list)
-            if (applied.count === 0) continue
-            planned.push({ path, openModel, revision, applied })
-          }
-          if (planned.length === 0) throw new Error(G.t('problems.renameNone'))
-          let total = 0
-          for (const item of planned) {
-            total += item.applied.count
-            if (item.openModel !== null && item.openModel !== undefined) {
-              item.openModel.pushEditOperations([], [{ range: item.openModel.getFullModelRange(), text: item.applied.content }], () => null)
-            } else {
-              await G.api('fs.write', { root: info.root, path: item.path, content: item.applied.content, expectedRevision: item.revision })
-            }
-          }
+          const { total, touched } = await applyRenamePlan(byPath, openVersionsBefore, (content, list) => ideApplyWorkspaceEdits(content, list))
           closeExtraDialog()
-          const toast = ideRenameToast(total, planned.length)
+          const toast = ideRenameToast(total, touched)
           G.refToast(toast.text, toast.kind)
           return
         }
@@ -2602,6 +2679,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
            无法安全应用」或超时这类错误必须让用户看到，不能悄悄换一种语义去改。 */
         if (lspError !== null && lspError.code !== 'lsp-rename-unsupported') throw lspError
         /* ── 回退：LSP 不支持 rename 或没有给出编辑时，用引用位置做文本替换 ── */
+        const fallbackVersionsBefore = snapshotOpenVersions()
         const result = await G.api('lsp.references', {
           root: info.root,
           path: info.path,
@@ -2622,35 +2700,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           list.push(match)
           byPath.set(path, list)
         }
-        let total = 0
-        let touched = 0
-        for (const [path, list] of byPath) {
-          const openModel = modelsRef.current.get(path) ?? null
-          let content = ''
-          let revision = ''
-          if (openModel !== null && openModel !== undefined) {
-            content = openModel.getValue()
-          } else {
-            const doc = await G.api('fs.read', { root: info.root, path })
-            content = typeof doc?.content === 'string' ? doc.content : ''
-            revision = typeof doc?.revision === 'string' ? doc.revision : ''
-            if (content === '') continue
-          }
+        const { total, touched } = await applyRenamePlan(byPath, fallbackVersionsBefore, (content, list) => {
           const edits = ideRenameEdits(content, list, dialog.word)
-          if (edits.length === 0) continue
-          const applied = ideApplyRenames(content, edits, name)
-          total += applied.count
-          touched += 1
-          if (openModel !== null && openModel !== undefined) {
-            /* 编辑器里走 pushEditOperations：撤销栈保留，文件变 dirty 由保存流程处理 */
-            openModel.pushEditOperations([], [{ range: openModel.getFullModelRange(), text: applied.content }], () => null)
-          } else {
-            /* 带 expectedRevision：读与写之间文件若被 AI/其他进程改过，Host 抛 revision-conflict，
-               不会把别人的改动整篇盖掉。改名是多文件批量操作，盖掉一个就是静默丢数据。 */
-            await G.api('fs.write', { root: info.root, path, content: applied.content, expectedRevision: revision })
-          }
-        }
-        if (total === 0) throw new Error(G.t('problems.renameNone'))
+          return edits.length === 0 ? { content, count: 0 } : ideApplyRenames(content, edits, name)
+        })
         closeExtraDialog()
         const toast = ideRenameToast(total, touched)
         G.refToast(toast.text, toast.kind)
@@ -2679,6 +2732,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       }
       setExtraPending(true)
       setExtraError('')
+      const version = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
       try {
         const result = await G.api('emmet.wrap', {
           root: info.root,
@@ -2689,6 +2743,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           end: dialog.end,
           abbreviation: abbr,
         })
+        if (!ideFormatRequestIsCurrent(model, version, null)) return
         const expanded = typeof result?.content === 'string' ? result.content : ''
         if (expanded === '') throw new Error('Emmet 没有产出内容')
         const indent = ideLineIndentAt(model, dialog.start)
@@ -2722,12 +2777,21 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         G.refToast(G.t('problems.fixNone'), 'err')
         return
       }
+      const before = model.getValue()
+      const version = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
       try {
         const result = await G.api('lint.javascriptFix', {
           root: info.root,
           path: info.path,
-          content: model.getValue(),
+          content: before,
         })
+        if (!ideFormatRequestIsCurrent(model, version, null)) return
+        try {
+          const editor = editorRef.current
+          if (editor !== null && editor !== undefined && typeof editor.getModel === 'function' && editor.getModel() !== model) return
+        } catch {
+          return
+        }
         if (result === null || result === undefined || result.fixed !== true || typeof result.content !== 'string') {
           G.refToast(G.t('problems.fixNone'), 'err')
           return
@@ -3554,11 +3618,13 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                  编辑期间的旧结果作废，复用同一份内容不改变行为。 */
               const content = model.getValue()
               let result = { diagnostics: [] }
+              let localOk = lintCaps.local !== true
               if (lintCaps.local) {
                 try {
                   result = await G.api('lint.javascript', { root, path, language, content })
+                  localOk = true
                 } catch {
-                  return
+                  result = { diagnostics: [] }
                 }
               }
               /* PHP 再叠一层语义诊断（intelephense）：php -l 只查语法，
@@ -3568,7 +3634,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               if (lintCaps.lsp) {
                 try {
                   const extra = await G.api('lsp.diagnostics', { root, path, language, content })
-                  semantic = Array.isArray(extra?.diagnostics) ? extra.diagnostics : []
+                  let list = Array.isArray(extra?.diagnostics) ? extra.diagnostics : []
+                  if (language === 'php' && localOk) {
+                    const syntaxNoise = G.savePipeline?.internals?.syntaxNoise
+                    if (syntaxNoise !== null && syntaxNoise !== undefined && typeof syntaxNoise.test === 'function') {
+                      list = list.filter((item) => syntaxNoise.test(String(item?.message ?? '')) !== true)
+                    }
+                  }
+                  semantic = list
                 } catch {
                   semantic = []
                 }
@@ -4618,6 +4691,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     symbolKind: ideSymbolKind,
     lspLanguages: IDE_LSP_LANGUAGES,
     formatTarget: ideFormatTarget,
+    formatRequestIsCurrent: ideFormatRequestIsCurrent,
+    registerFormattingInfrastructure: ideRegisterFormattingInfrastructure,
     lineHistoryRange: ideLineHistoryRange,
     formatModel: ideFormatModel,
     formatLanguages: IDE_FORMAT_LANGUAGES,

@@ -7,7 +7,7 @@
  * 优先当前文件，其次同类语言文件，返回带行列号的结果供客户端跳转或列表选择。
  */
 import { execFile } from 'node:child_process'
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -356,20 +356,24 @@ function findDefinitionsInText(text, relPath, word, patterns, results, current) 
 export async function definition(body, env) {
     const project = env.projects.ensure(typeof body.root === 'string' ? body.root : '')
     const root = project.root
+    const realRoot = await realpath(root).catch(() => root)
     const rawPath = typeof body.path === 'string' ? body.path : ''
     if (rawPath === '') throw badRequest('path is required')
     const line = Number(body.line)
     const column = Number(body.column)
     if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) throw badRequest('line/column is invalid')
     const absolute = await resolveInsideProject(root, rawPath)
+    /* 直接路径也要解软链：项目内指向根外的 symlink 不能把正文读进来 */
+    const real = await realpath(absolute).catch(() => undefined)
+    if (real !== undefined && !insideProject(realRoot, real)) throw new ApiError('path-outside', '路径超出项目范围', 403)
     const relPath = relative(root, absolute).split(sep).join('/')
     let text = ''
     if (typeof body.content === 'string' && Buffer.byteLength(body.content, 'utf8') <= 4 * 1024 * 1024) {
       text = body.content
-    } else {
+    } else if (real !== undefined) {
       try {
-        const info = await stat(absolute)
-        if (info.size <= 4 * 1024 * 1024) text = await readFile(absolute, 'utf8')
+        const info = await stat(real)
+        if (info.size <= 4 * 1024 * 1024) text = await readFile(real, 'utf8')
       } catch {
         text = ''
       }
@@ -414,11 +418,14 @@ export async function definition(body, env) {
       if (results.length >= MAX_MATCHES) break
       if (Date.now() - startedAt > TIME_BUDGET) break
       const candidateAbs = join(root, candidate)
-      const info = await stat(candidateAbs).catch(() => undefined)
+      /* git 跟踪的 symlink 可能是根外文件：候选读取同样按 realpath 围栏过滤 */
+      const actual = await realpath(candidateAbs).catch(() => undefined)
+      if (actual === undefined || !insideProject(realRoot, actual)) continue
+      const info = await stat(actual).catch(() => undefined)
       if (info === undefined || !info.isFile() || info.size > MAX_FILE_SIZE) continue
       let buffer
       try {
-        buffer = await readFile(candidateAbs)
+        buffer = await readFile(actual)
       } catch {
         continue
       }
@@ -466,6 +473,7 @@ function insideProject(root, target) {
 export async function resolvePath(body, env) {
   const project = env.projects.ensure(typeof body.root === 'string' ? body.root : '')
   const root = project.root
+  const realRoot = await realpath(root).catch(() => root)
   let hint = String(body.path ?? '').trim()
   if (hint === '') return { path: null, matches: [] }
   /* 会话里的文件引用在 Windows 上可能是 file:///C:/... 或反斜杠绝对路径；
@@ -485,7 +493,13 @@ export async function resolvePath(body, env) {
   }
   hint = hint.replace(/^\/+/, '')
   if (hint === '' || hint.split('/').some((segment) => segment === '..')) return { path: null, matches: [] }
-  const candidates = await listCandidates(root, null)
+  const listedCandidates = await listCandidates(root, null)
+  /* 只保留解析后仍在根内的真实文件；根外 symlink 不作为可跳转/引用路径返回 */
+  const candidates = []
+  for (const candidate of listedCandidates) {
+    const actual = await realpath(join(root, candidate)).catch(() => undefined)
+    if (actual !== undefined && insideProject(realRoot, actual)) candidates.push(candidate)
+  }
   const activePath = String(body.activePath ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
   const activeDir = activePath.includes('/') ? activePath.slice(0, activePath.lastIndexOf('/')) : ''
   let pool = candidates.filter((candidate) => candidate === hint)

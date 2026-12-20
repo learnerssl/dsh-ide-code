@@ -186,6 +186,8 @@ class JsonRpcClient {
     this.closed = false
     /* uri → 最近一次 publishDiagnostics 的内容 */
     this.diagnostics = new Map()
+    /* uri → 收到推送的次数；诊断等待用它识别「本次同步之后的新推送」 */
+    this.diagnosticSeq = new Map()
     /* uri → 等待该 uri 下一次推送的 resolve 列表 */
     this.diagnosticWaiters = new Map()
     /* Intelephense 的整库索引状态：indexingEnded 之前查定义会返回空 */
@@ -218,7 +220,7 @@ class JsonRpcClient {
   flushDiagnosticWaiters() {
     const waiters = [...this.diagnosticWaiters.values()].flat()
     this.diagnosticWaiters.clear()
-    for (const wake of waiters) wake()
+    for (const wake of waiters) wake.abort()
   }
 
   onData(chunk) {
@@ -309,17 +311,20 @@ class JsonRpcClient {
        而「空数组 + 索引已建完」就是真的没错误，必须复用（否则干净文件每次诊断都白等 4s）。 */
     const items = Array.isArray(params.diagnostics) ? params.diagnostics : []
     this.diagnostics.set(uri, { items, at: Date.now() })
+    this.diagnosticSeq.set(uri, (this.diagnosticSeq.get(uri) ?? 0) + 1)
     const waiters = this.diagnosticWaiters.get(uri)
     if (waiters === undefined) return
     this.diagnosticWaiters.delete(uri)
     for (const wake of waiters) wake()
   }
 
-  /** 等某个 uri 的下一次推送；超时返回 false，不抛错。 */
-  waitForDiagnostics(uri, timeoutMs) {
+  /** 等某个 uri 在 afterSeq 之后的下一次推送；超时或进程退出返回 false，不抛错。 */
+  waitForDiagnostics(uri, timeoutMs, afterSeq = 0) {
+    if ((this.diagnosticSeq.get(uri) ?? 0) > afterSeq) return Promise.resolve(true)
     return new Promise((resolvePromise) => {
       let settled = false
       const wake = () => finish(true)
+      wake.abort = () => finish(false)
       const finish = (value) => {
         if (settled) return
         settled = true
@@ -631,7 +636,7 @@ function syncDocument(session, absolutePath, content, languageId) {
  * 统一解析请求参数并把文档同步给语言服务。
  * 返回 {session, root, absolute, uri, content, language, line, column}。
  */
-async function openDocument(body, env, beforeSync) {
+async function openDocument(body, env, beforeSync, holdLock = false) {
   if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
   const project = env.projects.ensure(body.root)
   const root = project.root
@@ -653,13 +658,27 @@ async function openDocument(body, env, beforeSync) {
     }
   }
   const session = await getSession(root, language)
-  /* 诊断接口必须在下发 didOpen/didChange 之前就把等待者登记好，
-     否则推送可能比订阅更早到达而被错过，只能白等到超时。 */
-  if (typeof beforeSync === 'function') await beforeSync(session, pathToFileURL(absolute).href, content)
-  const changed = syncDocument(session, absolute, content, languageIdOf(language))
-  /* Intelephense 建完索引前定义/补全一律空，先等（上限 8s，超时照常查）。 */
+  const uri = pathToFileURL(absolute).href
+  /* 索引是整库状态：在拿文档锁之前等，避免所有请求排队各等一次 8s。 */
   if (server === 'intelephense') await session.rpc.waitForIndex(8000)
-  return { session, root, absolute, uri: pathToFileURL(absolute).href, content, language, server, changed }
+  const existing = session.documents.get(uri)
+  /* 内容没变时不会发 didChange，也就没有文档同步需要串行；请求可直接并发。 */
+  if (holdLock !== true && existing !== undefined && existing.content === content) {
+    return { session, root, absolute, uri, content, language, server, changed: false, release: () => {} }
+  }
+  /* 需要 didOpen/didChange 的请求拿同一 URI 的锁并持有到操作结束，保证请求按文档版本有序：
+     别的请求不能在诊断等待期间同步别的内容，也不能在它之后插队触发推送。 */
+  const release = await lockDocument(session.rpc, uri)
+  try {
+    /* 诊断接口必须在下发 didOpen/didChange 之前就把等待者登记好，
+       否则推送可能比订阅更早到达而被错过，只能白等到超时。 */
+    if (typeof beforeSync === 'function') await beforeSync(session, uri, content)
+    const changed = syncDocument(session, absolute, content, languageIdOf(language))
+    return { session, root, absolute, uri, content, language, server, changed, release }
+  } catch (error) {
+    release()
+    throw error
+  }
 }
 
 function positionOf(body) {
@@ -776,154 +795,179 @@ function hoverText(contents) {
 
 async function definition(body, env) {
   const context = await openDocument(body, env)
-  const position = positionOf(body)
-  let result = null
   try {
-    result = await context.session.rpc.request('textDocument/definition', {
-      textDocument: { uri: context.uri },
-      position,
-    }, 25000)
-  } catch (error) {
-    if (error instanceof ApiError) throw error
-    throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
-  }
-  const matches = normalizeLocations(context.root, result, true)
-  return {
-    matches,
-    unsupported: unsupportedLocationCount(result),
-    current: { path: relative(context.root, context.absolute).split(sep).join('/'), line: position.line + 1, column: position.character + 1 },
-    language: context.language,
-    server: context.server,
+    const position = positionOf(body)
+    let result = null
+    try {
+      result = await context.session.rpc.request('textDocument/definition', {
+        textDocument: { uri: context.uri },
+        position,
+      }, 25000)
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
+    }
+    const matches = normalizeLocations(context.root, result, true)
+    return {
+      matches,
+      unsupported: unsupportedLocationCount(result),
+      current: { path: relative(context.root, context.absolute).split(sep).join('/'), line: position.line + 1, column: position.character + 1 },
+      language: context.language,
+      server: context.server,
+    }
+  } finally {
+    context.release()
   }
 }
 
 async function hover(body, env) {
   const context = await openDocument(body, env)
-  const position = positionOf(body)
-  let result = null
   try {
-    result = await context.session.rpc.request('textDocument/hover', {
-      textDocument: { uri: context.uri },
-      position,
-    }, 20000)
-  } catch (error) {
-    if (error instanceof ApiError) throw error
-    throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
-  }
-  const range = result !== null && typeof result === 'object' && result.range !== null && typeof result.range === 'object' ? result.range : null
-  return {
-    contents: hoverText(result?.contents),
-    line: range !== null && Number.isFinite(Number(range.start?.line)) ? Number(range.start.line) + 1 : null,
-    column: range !== null && Number.isFinite(Number(range.start?.character)) ? Number(range.start.character) + 1 : null,
-    endLine: range !== null && Number.isFinite(Number(range.end?.line)) ? Number(range.end.line) + 1 : null,
-    endColumn: range !== null && Number.isFinite(Number(range.end?.character)) ? Number(range.end.character) + 1 : null,
-    language: context.language,
-    server: context.server,
+    const position = positionOf(body)
+    let result = null
+    try {
+      result = await context.session.rpc.request('textDocument/hover', {
+        textDocument: { uri: context.uri },
+        position,
+      }, 20000)
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
+    }
+    const range = result !== null && typeof result === 'object' && result.range !== null && typeof result.range === 'object' ? result.range : null
+    return {
+      contents: hoverText(result?.contents),
+      line: range !== null && Number.isFinite(Number(range.start?.line)) ? Number(range.start.line) + 1 : null,
+      column: range !== null && Number.isFinite(Number(range.start?.character)) ? Number(range.start.character) + 1 : null,
+      endLine: range !== null && Number.isFinite(Number(range.end?.line)) ? Number(range.end.line) + 1 : null,
+      endColumn: range !== null && Number.isFinite(Number(range.end?.character)) ? Number(range.end.character) + 1 : null,
+      language: context.language,
+      server: context.server,
+    }
+  } finally {
+    context.release()
   }
 }
 
 async function signature(body, env) {
   const context = await openDocument(body, env)
-  const position = positionOf(body)
-  let result = null
   try {
-    result = await context.session.rpc.request('textDocument/signatureHelp', {
-      textDocument: { uri: context.uri },
-      position,
-    }, 20000)
-  } catch (error) {
-    if (error instanceof ApiError) throw error
-    throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
+    const position = positionOf(body)
+    let result = null
+    try {
+      result = await context.session.rpc.request('textDocument/signatureHelp', {
+        textDocument: { uri: context.uri },
+        position,
+      }, 20000)
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
+    }
+    const raw = Array.isArray(result?.signatures) ? result.signatures : []
+    const signatures = raw.slice(0, 20).map((item) => ({
+      label: String(item?.label ?? ''),
+      documentation: typeof item?.documentation === 'string' ? item.documentation : String(item?.documentation?.value ?? ''),
+      parameters: Array.isArray(item?.parameters)
+        ? item.parameters.slice(0, 40).map((param) => ({
+          label: typeof param?.label === 'string' ? param.label : (Array.isArray(param?.label) ? String(param.label) : ''),
+          documentation: typeof param?.documentation === 'string' ? param.documentation : String(param?.documentation?.value ?? ''),
+        }))
+        : [],
+    }))
+    return {
+      signatures,
+      activeSignature: Number.isInteger(result?.activeSignature) ? result.activeSignature : 0,
+      activeParameter: Number.isInteger(result?.activeParameter) ? result.activeParameter : 0,
+      language: context.language,
+      server: context.server,
+    }
+  } finally {
+    context.release()
   }
-  const raw = Array.isArray(result?.signatures) ? result.signatures : []
-  const signatures = raw.slice(0, 20).map((item) => ({
-    label: String(item?.label ?? ''),
-    documentation: typeof item?.documentation === 'string' ? item.documentation : String(item?.documentation?.value ?? ''),
-    parameters: Array.isArray(item?.parameters)
-      ? item.parameters.slice(0, 40).map((param) => ({
-        label: typeof param?.label === 'string' ? param.label : (Array.isArray(param?.label) ? String(param.label) : ''),
-        documentation: typeof param?.documentation === 'string' ? param.documentation : String(param?.documentation?.value ?? ''),
-      }))
-      : [],
-  }))
-  return {
-    signatures,
-    activeSignature: Number.isInteger(result?.activeSignature) ? result.activeSignature : 0,
-    activeParameter: Number.isInteger(result?.activeParameter) ? result.activeParameter : 0,
-    language: context.language,
-    server: context.server,
-  }
+}
+
+/** LSP 的 CompletionItemKind / SymbolKind 是 1-based 枚举；客户端按 0-based 数组取名称，输出边界统一转成索引。 */
+function kindIndexOf(kind) {
+  return Number.isInteger(kind) && kind > 0 ? kind - 1 : 0
 }
 
 async function completion(body, env) {
   const context = await openDocument(body, env)
-  const position = positionOf(body)
-  let result = null
   try {
-    result = await context.session.rpc.request('textDocument/completion', {
-      textDocument: { uri: context.uri },
-      position,
-    }, 20000)
-  } catch (error) {
-    if (error instanceof ApiError) throw error
-    throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
-  }
-  const raw = Array.isArray(result) ? result : (Array.isArray(result?.items) ? result.items : [])
-  /* intelephense 在短前缀 + 大候选集时会给出同名同 kind 的两条（类与函数同名、类型与函数同名），
-     Monaco 的 suggest 合并层不做同标签折叠，界面就会重复。这里先去重再截断，
-     否则重复项还会白白占掉 300 条的预算。 */
-  const seen = new Set()
-  const items = []
-  for (const item of raw) {
-    const label = String(item?.label ?? '')
-    if (label === '') continue
-    const kind = Number.isInteger(item?.kind) ? item.kind : 0
-    const next = {
-      label,
-      kind,
-      detail: typeof item?.detail === 'string' ? item.detail : '',
-      documentation: typeof item?.documentation === 'string' ? item.documentation : String(item?.documentation?.value ?? ''),
-      insertText: typeof item?.insertText === 'string' ? item.insertText : label,
-      insertTextFormat: Number.isInteger(item?.insertTextFormat) && item.insertTextFormat > 0 ? item.insertTextFormat : 1,
-      filterText: typeof item?.filterText === 'string' ? item.filterText : '',
-      sortText: typeof item?.sortText === 'string' ? item.sortText : '',
-      preselect: item?.preselect === true,
+    const position = positionOf(body)
+    let result = null
+    try {
+      result = await context.session.rpc.request('textDocument/completion', {
+        textDocument: { uri: context.uri },
+        position,
+      }, 20000)
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
     }
-    /* textEdit 可能是 TextEdit 或 InsertReplaceEdit：只透传可安全重建为 Monaco 编辑的普通区间形式；
-       其它字段保持不变，由客户端决定 snippet 规则。 */
-    const edit = item?.textEdit !== null && typeof item?.textEdit === 'object' ? item.textEdit : null
-    if (edit !== null && typeof edit.newText === 'string' && edit.insert !== null && typeof edit.insert === 'object' && edit.replace !== null && typeof edit.replace === 'object') {
-      next.textEdit = { insert: edit.insert, replace: edit.replace, newText: edit.newText }
-    } else if (edit !== null && typeof edit.newText === 'string' && edit.range !== null && typeof edit.range === 'object') {
-      next.textEdit = { range: edit.range, newText: edit.newText }
-    } else if (typeof item?.textEditText === 'string') {
-      next.textEditText = item.textEditText
+    const raw = Array.isArray(result) ? result : (Array.isArray(result?.items) ? result.items : [])
+    /* intelephense 在短前缀 + 大候选集时会给出同名同 kind 的两条（类与函数同名、类型与函数同名），
+       Monaco 的 suggest 合并层不做同标签折叠，界面就会重复。这里先去重再截断，
+       否则重复项还会白白占掉 300 条的预算。 */
+    const seen = new Set()
+    const items = []
+    for (const item of raw) {
+      const label = String(item?.label ?? '')
+      if (label === '') continue
+      const kind = kindIndexOf(item?.kind)
+      const next = {
+        label,
+        kind,
+        detail: typeof item?.detail === 'string' ? item.detail : '',
+        documentation: typeof item?.documentation === 'string' ? item.documentation : String(item?.documentation?.value ?? ''),
+        insertText: typeof item?.insertText === 'string' ? item.insertText : label,
+        insertTextFormat: Number.isInteger(item?.insertTextFormat) && item.insertTextFormat > 0 ? item.insertTextFormat : 1,
+        filterText: typeof item?.filterText === 'string' ? item.filterText : '',
+        sortText: typeof item?.sortText === 'string' ? item.sortText : '',
+        preselect: item?.preselect === true,
+      }
+      /* textEdit 可能是 TextEdit 或 InsertReplaceEdit：只透传可安全重建为 Monaco 编辑的普通区间形式；
+         其它字段保持不变，由客户端决定 snippet 规则。 */
+      const edit = item?.textEdit !== null && typeof item?.textEdit === 'object' ? item.textEdit : null
+      if (edit !== null && typeof edit.newText === 'string' && edit.insert !== null && typeof edit.insert === 'object' && edit.replace !== null && typeof edit.replace === 'object') {
+        next.textEdit = { insert: edit.insert, replace: edit.replace, newText: edit.newText }
+      } else if (edit !== null && typeof edit.newText === 'string' && edit.range !== null && typeof edit.range === 'object') {
+        next.textEdit = { range: edit.range, newText: edit.newText }
+      } else if (typeof item?.textEditText === 'string') {
+        next.textEditText = item.textEditText
+      }
+      /* 只按 label+kind 去重会把同名重载（不同签名/textEdit）折掉；按完整归一结果做稳定 key。 */
+      const key = JSON.stringify(next)
+      if (seen.has(key)) continue
+      seen.add(key)
+      items.push(next)
+      if (items.length >= 300) break
     }
-    /* 只按 label+kind 去重会把同名重载（不同签名/textEdit）折掉；按完整归一结果做稳定 key。 */
-    const key = JSON.stringify(next)
-    if (seen.has(key)) continue
-    seen.add(key)
-    items.push(next)
-    if (items.length >= 300) break
+    return { items, language: context.language, server: context.server }
+  } finally {
+    context.release()
   }
-  return { items, language: context.language, server: context.server }
 }
 
 async function references(body, env) {
   const context = await openDocument(body, env)
-  const position = positionOf(body)
-  let result = null
   try {
-    result = await context.session.rpc.request('textDocument/references', {
-      textDocument: { uri: context.uri },
-      position,
-      context: { includeDeclaration: body.includeDeclaration !== false },
-    }, 25000)
-  } catch (error) {
-    if (error instanceof ApiError) throw error
-    throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
+    const position = positionOf(body)
+    let result = null
+    try {
+      result = await context.session.rpc.request('textDocument/references', {
+        textDocument: { uri: context.uri },
+        position,
+        context: { includeDeclaration: body.includeDeclaration !== false },
+      }, 25000)
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
+    }
+    return { matches: normalizeLocations(context.root, result), language: context.language, server: context.server }
+  } finally {
+    context.release()
   }
-  return { matches: normalizeLocations(context.root, result), language: context.language, server: context.server }
 }
 
 function rangeOf(body) {
@@ -1011,32 +1055,38 @@ export function normalizeWorkspaceEdit(root, result) {
 
 async function rename(body, env) {
   const context = await openDocument(body, env)
-  const position = positionOf(body)
-  const newName = typeof body.newName === 'string' ? body.newName : ''
-  if (newName.trim() === '' || /[\u0000-\u001f]/.test(newName) || Array.from(newName).length > 200) {
-    throw badRequest('newName is invalid')
-  }
-  let result = null
   try {
-    result = await context.session.rpc.request('textDocument/rename', {
-      textDocument: { uri: context.uri },
-      position,
-      newName,
-    }, 25000)
-  } catch (error) {
-    const detail = String(error?.message ?? error)
-    /* 只有语言服务明确不支持 rename 时才允许客户端回退到文本替换；
-       超时、进程退出或服务内部报错必须展示给用户，避免悄悄换语义。 */
-    if (error instanceof ApiError && error.code === 'lsp-error' && /method not found|not supported|not implemented|unsupported|不支持/i.test(detail)) {
-      throw new ApiError('lsp-rename-unsupported', `语言服务不支持重命名：${detail}`, 501)
+    const position = positionOf(body)
+    const newName = typeof body.newName === 'string' ? body.newName : ''
+    if (newName.trim() === '' || /[\u0000-\u001f]/.test(newName) || Array.from(newName).length > 200) {
+      throw badRequest('newName is invalid')
     }
-    throw new ApiError('lsp-failed', `语言服务重命名失败：${detail}`, 500)
+    let result = null
+    try {
+      result = await context.session.rpc.request('textDocument/rename', {
+        textDocument: { uri: context.uri },
+        position,
+        newName,
+      }, 25000)
+    } catch (error) {
+      const detail = String(error?.message ?? error)
+      /* 只有语言服务明确不支持 rename 时才允许客户端回退到文本替换；
+         超时、进程退出或服务内部报错必须展示给用户，避免悄悄换语义。 */
+      if (error instanceof ApiError && error.code === 'lsp-error' && /method not found|not supported|not implemented|unsupported|不支持/i.test(detail)) {
+        throw new ApiError('lsp-rename-unsupported', `语言服务不支持重命名：${detail}`, 501)
+      }
+      throw new ApiError('lsp-failed', `语言服务重命名失败：${detail}`, 500)
+    }
+    const normalized = normalizeWorkspaceEdit(context.root, result)
+    if (normalized.skipped > 0) {
+      throw new ApiError('lsp-unsupported-edit', '语言服务返回了无法安全应用的编辑（含文件级操作或非法范围）', 422)
+    }
+    /* 原文档版本：LSP 返回的编辑基于本次同步的文档内容计算，客户端应用前应确认本地文档仍是这一版。 */
+    const version = context.session.documents.get(context.uri)?.version ?? null
+    return { edits: normalized.edits, version, language: context.language, server: context.server }
+  } finally {
+    context.release()
   }
-  const normalized = normalizeWorkspaceEdit(context.root, result)
-  if (normalized.skipped > 0) {
-    throw new ApiError('lsp-unsupported-edit', '语言服务返回了无法安全应用的编辑（含文件级操作或非法范围）', 422)
-  }
-  return { edits: normalized.edits, language: context.language, server: context.server }
 }
 
 function normalizeContextDiagnostics(raw) {
@@ -1084,46 +1134,50 @@ function editsOverlap(edits) {
 
 async function codeActions(body, env) {
   const context = await openDocument(body, env)
-  const range = rangeOf(body)
-  const only = Array.isArray(body.only) ? body.only.filter((kind) => typeof kind === 'string' && kind !== '') : []
-  const requestContext = {
-    diagnostics: normalizeContextDiagnostics(body.diagnostics),
-    triggerKind: Number.isInteger(body.triggerKind) ? body.triggerKind : 1,
-  }
-  if (only.length > 0) requestContext.only = only
-  let result = null
   try {
-    result = await context.session.rpc.request('textDocument/codeAction', {
-      textDocument: { uri: context.uri },
-      range,
-      context: requestContext,
-    }, 15000)
-  } catch (error) {
-    if (error instanceof ApiError) throw error
-    throw new ApiError('lsp-failed', `语言服务代码操作失败：${String(error?.message ?? error)}`, 500)
+    const range = rangeOf(body)
+    const only = Array.isArray(body.only) ? body.only.filter((kind) => typeof kind === 'string' && kind !== '') : []
+    const requestContext = {
+      diagnostics: normalizeContextDiagnostics(body.diagnostics),
+      triggerKind: Number.isInteger(body.triggerKind) ? body.triggerKind : 1,
+    }
+    if (only.length > 0) requestContext.only = only
+    let result = null
+    try {
+      result = await context.session.rpc.request('textDocument/codeAction', {
+        textDocument: { uri: context.uri },
+        range,
+        context: requestContext,
+      }, 15000)
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      throw new ApiError('lsp-failed', `语言服务代码操作失败：${String(error?.message ?? error)}`, 500)
+    }
+    const currentPath = relative(context.root, context.absolute).split(sep).join('/')
+    const actions = []
+    const seen = new Set()
+    for (const raw of Array.isArray(result) ? result : []) {
+      if (raw === null || typeof raw !== 'object' || raw.disabled === true) continue
+      const title = typeof raw.title === 'string' ? raw.title.trim() : ''
+      if (title === '') continue
+      const kind = typeof raw.kind === 'string' ? raw.kind : ''
+      if (!allowedCodeActionKind(kind)) continue
+      if (raw.edit === null || typeof raw.edit !== 'object') continue
+      const normalized = normalizeWorkspaceEdit(context.root, raw.edit)
+      /* 当前客户端只原地应用当前文件；跨文件或带资源操作的动作不能假装已经执行 */
+      if (normalized.skipped > 0 || normalized.edits.length === 0) continue
+      const edits = normalized.edits.filter((edit) => edit.path === currentPath)
+      if (edits.length !== normalized.edits.length || editsOverlap(edits)) continue
+      const key = `${kind}\u0000${title}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      actions.push({ title, kind, isPreferred: raw.isPreferred === true, edits })
+      if (actions.length >= 50) break
+    }
+    return { actions, language: context.language, server: context.server }
+  } finally {
+    context.release()
   }
-  const currentPath = relative(context.root, context.absolute).split(sep).join('/')
-  const actions = []
-  const seen = new Set()
-  for (const raw of Array.isArray(result) ? result : []) {
-    if (raw === null || typeof raw !== 'object' || raw.disabled === true) continue
-    const title = typeof raw.title === 'string' ? raw.title.trim() : ''
-    if (title === '') continue
-    const kind = typeof raw.kind === 'string' ? raw.kind : ''
-    if (!allowedCodeActionKind(kind)) continue
-    if (raw.edit === null || typeof raw.edit !== 'object') continue
-    const normalized = normalizeWorkspaceEdit(context.root, raw.edit)
-    /* 当前客户端只原地应用当前文件；跨文件或带资源操作的动作不能假装已经执行 */
-    if (normalized.skipped > 0 || normalized.edits.length === 0) continue
-    const edits = normalized.edits.filter((edit) => edit.path === currentPath)
-    if (edits.length !== normalized.edits.length || editsOverlap(edits)) continue
-    const key = `${kind}\u0000${title}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    actions.push({ title, kind, isPreferred: raw.isPreferred === true, edits })
-    if (actions.length >= 50) break
-  }
-  return { actions, language: context.language, server: context.server }
 }
 
 /** DocumentSymbol 是嵌套树，摊平成「类 + 方法」的线性列表。 */
@@ -1137,7 +1191,7 @@ function flattenSymbols(list, depth, out) {
     const selection = item.selectionRange !== null && typeof item.selectionRange === 'object' ? item.selectionRange : null
     out.push({
       name,
-      kind: Number.isInteger(item.kind) ? item.kind : 0,
+      kind: kindIndexOf(item.kind),
       detail: String(item.detail ?? ''),
       depth,
       line: range !== null && Number.isFinite(Number(range.start?.line)) ? Number(range.start.line) + 1 : 1,
@@ -1151,16 +1205,20 @@ function flattenSymbols(list, depth, out) {
 
 async function symbols(body, env) {
   const context = await openDocument(body, env)
-  let result = null
   try {
-    result = await context.session.rpc.request('textDocument/documentSymbol', {
-      textDocument: { uri: context.uri },
-    }, 20000)
-  } catch (error) {
-    if (error instanceof ApiError) throw error
-    throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
+    let result = null
+    try {
+      result = await context.session.rpc.request('textDocument/documentSymbol', {
+        textDocument: { uri: context.uri },
+      }, 20000)
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
+    }
+    return { symbols: flattenSymbols(result, 0, []), language: context.language, server: context.server }
+  } finally {
+    context.release()
   }
-  return { symbols: flattenSymbols(result, 0, []), language: context.language, server: context.server }
 }
 
 const SYMBOL_SKIP_DIRS = new Set([
@@ -1296,7 +1354,7 @@ async function scanWorkspaceSymbols(root) {
           const column = match.index + match[0].lastIndexOf(name) + 1
           symbols.push({
             name,
-            kind,
+            kind: kindIndexOf(kind),
             container: file.lang,
             path: file.rel,
             line: i + 1,
@@ -1367,7 +1425,7 @@ function normalizeLspWorkspaceSymbols(root, result) {
     let column = Number(range?.start?.character)
     if (!Number.isInteger(line) || line < 0) line = 0
     if (!Number.isInteger(column) || column < 0) column = 0
-    const kind = Number.isInteger(item.kind) && item.kind >= 1 && item.kind <= 26 ? item.kind : 0
+    const kind = Number.isInteger(item.kind) && item.kind >= 1 && item.kind <= 26 ? item.kind - 1 : 0
     const key = `${rel}:${line}:${column}:${name}`
     if (seen.has(key)) continue
     seen.add(key)
@@ -1485,6 +1543,28 @@ function diagnosticsOf(root, raw) {
   return out
 }
 
+/** 丢掉范围超出当前文档的迟到诊断：语言服务的旧内容推送可能在新内容同步之后才到。 */
+function validDiagnosticsForContent(raw, content) {
+  const lines = content.split('\n')
+  const valid = []
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const range = item?.range
+    if (range === null || typeof range !== 'object') continue
+    const startLine = Number(range.start?.line)
+    const startChar = Number(range.start?.character)
+    const endLine = Number(range.end?.line)
+    const endChar = Number(range.end?.character)
+    if (!Number.isInteger(startLine) || !Number.isInteger(startChar) || !Number.isInteger(endLine) || !Number.isInteger(endChar)) continue
+    if (startLine < 0 || startLine >= lines.length || endLine < startLine || endLine >= lines.length) continue
+    const startLength = lines[startLine].replace(/\r$/, '').length
+    const endLength = lines[endLine].replace(/\r$/, '').length
+    if (startChar < 0 || startChar > startLength || endChar < 0 || endChar > endLength) continue
+    if (startLine === endLine && endChar < startChar) continue
+    valid.push(item)
+  }
+  return valid
+}
+
 /**
  * Intelephense 不认识 Swoft/Laravel 这类「文档注释即用法」的框架注解：
  * use 进来的类只出现在 `@ExceptionHandler(MpException::class)`、`@Middleware(ApiAppMiddleware::class)`
@@ -1527,15 +1607,16 @@ function dropAnnotationNoise(diagnostics, content) {
 /** 空诊断的稳定窗口：短于此值就当作「还在分析」，先等下一次推送再下结论。 */
 const DIAGNOSTIC_SETTLE_MS = 1500
 
-/** 同一会话同一 URI 的诊断串行化：从同步文档到读完结果由一把异步锁覆盖。
- *  不依赖 publishDiagnostics 的 version（intelephense 不返回，无法区分迟到推送属于哪一代）。 */
-const diagnosticLocks = new WeakMap()
+/** 同一会话同一 URI 的同步与诊断等待共享一把异步锁：从 didOpen/didChange 前拿到操作结束（诊断要拿到结果）。
+ *  不依赖 publishDiagnostics 的 version（intelephense 不返回，无法区分迟到推送属于哪一代）；
+ *  锁只护文档同步与请求，不等待语言服务反压，任何路径都不在持锁时再次获取同一把锁。 */
+const documentLocks = new WeakMap()
 
-async function lockDiagnostics(rpc, uri) {
-  let locks = diagnosticLocks.get(rpc)
+async function lockDocument(rpc, uri) {
+  let locks = documentLocks.get(rpc)
   if (locks === undefined) {
     locks = new Map()
-    diagnosticLocks.set(rpc, locks)
+    documentLocks.set(rpc, locks)
   }
   const previous = locks.get(uri) ?? Promise.resolve()
   let release
@@ -1567,39 +1648,37 @@ async function lockDiagnostics(rpc, uri) {
  * 也不会让干净文件每次白等 4s（内容没变时根本不发 didChange，推送对象自然就是上一份）。
  */
 async function diagnostics(body, env) {
-  let prior = null
-  let release = null
+  let priorSeq = 0
+  const context = await openDocument(body, env, (session, uri) => {
+    priorSeq = session.rpc.diagnosticSeq.get(uri) ?? 0
+  }, true)
   try {
-    const context = await openDocument(body, env, async (session, uri) => {
-      release = await lockDiagnostics(session.rpc, uri)
-      prior = session.rpc.diagnostics.get(uri) ?? null
-    })
     const rpc = context.session.rpc
-    const delivered = rpc.diagnostics.get(context.uri) ?? null
-    /* 同步之后是否真的收到了新推送（推送对象换过）。内容没变时不发 didChange，
-       所以「对象没换」是常态，不能当作「还没分析完」。 */
-    const fresh = delivered !== null && delivered !== prior
-    /* 空结果要多等一会儿再信：intelephense 在索引还没建完时会先推一次空数组，
-       随后才推真结果；刚拿到空就复用会让有错误的文件看起来是干净的。 */
-    const emptyAge = delivered === null ? -1 : Date.now() - delivered.at
-    const staleEmpty = delivered !== null && delivered.items.length === 0 && emptyAge < DIAGNOSTIC_SETTLE_MS
-    /* 等多久：只有「本次同步产生了新内容」才值得等满 4s —— 那时服务端确实在分析。
-       内容没变还空着，说明这一份要么早就分析过（推送丢了/没推），要么根本不会推；
-       实测干净文件连查 5 次会出现一次 4004ms 打满，就是在白等一个不会来的推送。
-       给 1.2s 让「刚好在路上的推送」落袋，剩下的直接返回手里已有的结果。 */
-    const waitMs = context.changed === true ? 4000 : 1200
-    /* 内容没变、手里又已经有一份「够旧」的结果：这已经是最终答案，不必再等。
-       典型场景是保存流水线的基线（磁盘原文）与正文交替调用，双方都把对方的推送顶掉，
-       每轮都要白等 1.2s —— 实测连按三次 ⌘S，基线各花 1100/1093/1098ms，全耗在这。 */
-    const settled = delivered !== null && staleEmpty !== true && context.changed !== true
-    if (settled !== true && (delivered === null || (context.changed === true && fresh !== true) || staleEmpty)) {
-      await rpc.waitForDiagnostics(context.uri, waitMs)
+    const deadline = Date.now() + (context.changed === true ? 4000 : 1200)
+    let seenSeq = priorSeq
+    let delivered = rpc.diagnostics.get(context.uri) ?? null
+    while (Date.now() < deadline) {
+      const valid = delivered === null ? [] : validDiagnosticsForContent(delivered.items, context.content)
+      const fresh = delivered !== null && (context.changed !== true || seenSeq > priorSeq)
+      if (fresh === true && valid.length > 0) break
+      const now = Date.now()
+      /* 新推送为空（或全是越界噪声）时，在稳定窗口内继续等后续非空推送；
+         窗口过后仍为空就认定是真干净。内容没变且已有非空结果则直接复用。 */
+      let waitUntil = deadline
+      if (fresh === true && valid.length === 0) waitUntil = Math.min(waitUntil, delivered.at + DIAGNOSTIC_SETTLE_MS)
+      if (waitUntil <= now) break
+      const woken = await rpc.waitForDiagnostics(context.uri, waitUntil - now, seenSeq)
+      if (woken !== true) break
+      seenSeq = rpc.diagnosticSeq.get(context.uri) ?? seenSeq
+      delivered = rpc.diagnostics.get(context.uri) ?? null
     }
-    const raw = rpc.diagnostics.get(context.uri)?.items ?? []
+    /* 已被更新内容顶掉，或本次同步后没有收到新推送：旧诊断不能套到新内容上。 */
+    const freshEnough = context.changed !== true || seenSeq > priorSeq
+    const raw = freshEnough !== true ? [] : validDiagnosticsForContent(delivered?.items ?? [], context.content)
     const diagnostics = dropAnnotationNoise(diagnosticsOf(context.root, raw), context.content)
     return { diagnostics, language: context.language, server: context.server }
   } finally {
-    if (release !== null) release()
+    context.release()
   }
 }
 

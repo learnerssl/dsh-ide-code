@@ -27,12 +27,12 @@ G.gitGraphLayout = function gitGraphLayout(commits) {
     const firstParent = commit.parents[0]
     /* 第一父已在其他活跃泳道时不再复制，避免重复挂起和残留竖线 */
     lanes[lane] = firstParent !== undefined && lanes.indexOf(firstParent) === -1 ? firstParent : null
-    let insertAt = lane + 1
-    for (const parent of commit.parents.slice(1)) {
-      if (lanes.indexOf(parent) === -1) {
-        lanes.splice(insertAt, 0, parent)
-        insertAt += 1
+    const extraParents = commit.parents.slice(1).filter((parent) => lanes.indexOf(parent) === -1)
+    if (extraParents.length > 0) {
+      for (let index = lanes.length - 1; index >= 0; index -= 1) {
+        if (lanes[index] === null) lanes.splice(index, 1)
       }
+      for (const parent of extraParents) lanes.push(parent)
     }
     while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop()
   }

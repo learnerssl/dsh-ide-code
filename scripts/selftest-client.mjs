@@ -876,6 +876,11 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     && winAbs[0].path === 'C:\\Users\\x\\bar.js' && winAbs[0].column === 2
     && winAbs[1].path === 'C:/Users/x/baz.md' && winAbs[1].column === 1)
   check('terminal link still ignores windows timestamps', G.ideTermLinksIn('started 12:30:44 C:\\dir').length === 0)
+  const unc = G.ideTermLinksIn('open \\\\fileserver\\share\\dir\\app.ts:12:3 done')
+  check('terminal link keeps UNC double leading backslash', unc.length === 1
+    && unc[0].start === 5
+    && unc[0].path === '\\\\fileserver\\share\\dir\\app.ts'
+    && unc[0].line === 12 && unc[0].column === 3, JSON.stringify(unc))
   const pathQuery = G.pickerFilter([{ id: 'src/main.js', label: 'main.js', detail: 'src' }, { id: 'src/other.js', label: 'other.js', detail: 'src' }], 'src/main.js', 'fuzzy')
   check('picker matches path query', pathQuery.length === 1 && pathQuery[0].id === 'src/main.js')
   check('terminal relative path strips root', G.ideTermRelativePath('/repo', '/repo/src/a.ts') === 'src/a.ts')
@@ -1365,6 +1370,16 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('git 状态自推进 token 跳过一次 effect 避免双发', appSource.includes('gitSelfTokenRef.current = true') && appSource.includes('if (gitSelfTokenRef.current)') && appSource.includes('}, [refreshGit, gitRefreshToken])'))
   check('错误游标随标签关闭清理', appSource.includes('pipelineErrorCursorRef.current.keys()'))
   check('hover 移除未使用 cache Map', !editorSource.includes('cache: new Map()'))
+  const dragRefSource = readFileSync(new URL('../src/client/58b-drag-ref.js', import.meta.url), 'utf8')
+  const hostFsSource = readFileSync(new URL('../host/fs.js', import.meta.url), 'utf8')
+  const hostTurnsSource = readFileSync(new URL('../host/turns.js', import.meta.url), 'utf8')
+  const terminalAuditSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
+  check('终端外部链接走独立只读入口', terminalAuditSource.includes("source: 'terminal'") && appSource.includes("G.api('fs.readExternal'") && appSource.includes('isTerminalExternal') && hostFsSource.includes("router.method('fs.readExternal'"))
+  check('Git 仓库列表跟随全局刷新且切换根才清空', panelSource.includes('[workspaceRoot, reloadToken, props.refreshToken]') && panelSource.includes('loadedRootRef') && panelSource.includes('setRepos(null)'))
+  check('旧版插入引用缓存迁移到当前项目根', dragRefSource.includes('parsed.version === void 0') && dragRefSource.includes('if (migrated) saveRefs()') && dragRefSource.includes('const root = currentRefRoot()'))
+  check('流水线预览在守卫通过后才标记已预览', appSource.includes('G.savePipeline.markPreviewed(project.root, pending.path)') && !appSource.includes('G.savePipeline.markPreviewed(pending.path)'))
+  check('重命名两分支共用计划校验且 stale 显式报错', editorSource.includes('applyRenamePlan') && editorSource.includes('problems.renameStale') && !editorSource.includes('ideFormatRequestIsCurrent(item.openModel, item.version, null)) return'))
+  check('崩溃取消回合携带 turnId 且复制异步不跨卸载', appSource.includes('turnId: item.turnId') && hostTurnsSource.includes('expectedTurnId') && hostTurnsSource.includes('active.turnId !== expectedTurnId') && chatSource.includes('aliveRef.current === true') && chatSource.includes('if (aliveRef.current !== true) return'))
   /* 易用性 1–6：首次引导、快捷键上手指南、插入反馈、非 Git AI 改动弹窗、LSP 引导、命令别名分组。 */
   const terminalSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
   const workbenchSource = readFileSync(new URL('../src/client/62-workbench.js', import.meta.url), 'utf8')

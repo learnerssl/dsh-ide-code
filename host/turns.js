@@ -5,7 +5,7 @@
  */
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -51,6 +51,35 @@ function safeJoin(root, rel) {
   const absolute = resolve(root, ...rel.split('/'))
   if (!within(root, absolute)) throw badRequest('path is outside workspace')
   return absolute
+}
+
+async function assertRestorePath(abs, realRoot) {
+  let parent = dirname(abs)
+  let info = await lstat(parent).catch((error) => {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    throw error
+  })
+  while (info === null) {
+    const up = dirname(parent)
+    if (up === parent) break
+    parent = up
+    info = await lstat(parent).catch((error) => {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+      throw error
+    })
+  }
+  const realParent = await realpath(parent)
+  const parentInfo = await stat(realParent)
+  if (!parentInfo.isDirectory() || !within(realRoot, realParent)) {
+    throw new ApiError('turn-restore-failed', `目标父目录不在真实工作区内：${abs}`, 500)
+  }
+  const targetInfo = await lstat(abs).catch((error) => {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    throw error
+  })
+  if (targetInfo !== null && !targetInfo.isFile()) {
+    throw new ApiError('turn-restore-failed', `目标不是普通文件或为符号链接：${abs}`, 500)
+  }
 }
 
 function sha256(buffer) {
@@ -414,11 +443,15 @@ async function beginLocked(root, sessionId) {
   return { active: true, turn: publicSummary(manifest, true) }
 }
 
-async function endLocked(root, sessionId) {
+async function endLocked(root, sessionId, expectedTurnId = '') {
   const active = await readActive(root, sessionId)
   if (active === null) {
     await clearActive(root, sessionId)
     return { active: false, turn: null }
+  }
+  /* 崩溃清理可能拿着旧回合 ID 迟到；同会话若已开了新回合，不能按 sessionId 误结束新回合。 */
+  if (expectedTurnId !== '' && active.turnId !== expectedTurnId) {
+    return { active: true, turn: null, skipped: true }
   }
   const finished = await finalizeLocked(root, active)
   return { active: false, turn: publicSummary(finished, false) }
@@ -453,9 +486,12 @@ async function restoreLocked(root, turnId, rawPath) {
   if (targets.length === 0) return { ok: true, restored: [], alreadyRestored: true, status: manifest.status }
 
   /* 先整批核对，再动手：只要有一个目标在回合结束后被用户改过，整批拒绝，不留下半套撤销。 */
+  const realRoot = await realpath(root)
   const conflicts = []
   for (const path of targets) {
-    const current = await hashCurrentFile(safeJoin(root, path))
+    const abs = safeJoin(root, path)
+    await assertRestorePath(abs, realRoot)
+    const current = await hashCurrentFile(abs)
     const expected = manifest.final?.[path]?.hash ?? null
     if (current !== expected) conflicts.push(path)
   }
@@ -467,6 +503,7 @@ async function restoreLocked(root, turnId, rawPath) {
   try {
     for (const path of targets) {
       const abs = safeJoin(root, path)
+      await assertRestorePath(abs, realRoot)
       const base = manifest.baseline?.[path]
       if (base === undefined) {
         await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
@@ -523,7 +560,9 @@ export function register(router, env) {
   router.method('ai.turnEnd', async (body) => {
     const root = projectRoot(body)
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
-    const result = await withLock(root, () => endLocked(root, sessionId))
+    const turnId = typeof body.turnId === 'string' ? body.turnId : ''
+    if (turnId !== '' && !validTurnId(turnId)) throw badRequest('turnId is invalid')
+    const result = await withLock(root, () => endLocked(root, sessionId, turnId))
     void garbageCollectOldBlobs().catch(() => {})
     return result
   })

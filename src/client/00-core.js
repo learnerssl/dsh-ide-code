@@ -254,6 +254,7 @@ const DICT_ZH = {
   'problems.renameReserved': '{word} 是伪变量或语言关键字，不能重命名',
   'problems.renameDone': '已重命名 {count} 处',
   'problems.renameDoneFiles': '已重命名 {count} 处，涉及 {files} 个文件',
+  'problems.renameStale': '文件在重命名期间被修改，已取消；请重试',
   'problems.wrapTitle': 'Emmet 包裹选区',
   'problems.wrapDescription': '输入缩写，例如 div / ul>li / section.card',
   'problems.wrapDone': '已包裹选区',
@@ -445,6 +446,9 @@ const DICT_ZH = {
   'graph.changedFiles': '改动的文件',
   'graph.noChangedFiles': '这次提交没有改动文件',
   'graph.openFileDiff': '打开该文件的差异',
+  'graph.fileVersionMissing': '无法打开该提交中的差异：文件在这个版本中不存在',
+  'graph.fileVersionBinary': '无法打开该提交中的差异：文件是二进制',
+  'graph.fileVersionTooLarge': '无法打开该提交中的差异：文件过大',
   'history.menu': '查看选中行的 Git 历史',
   'history.title': '行历史',
   'history.range': '{path}（第 {start}-{end} 行）',
@@ -826,6 +830,7 @@ const DICT_EN = {
   'problems.renameReserved': '{word} is a pseudo-variable or keyword and cannot be renamed',
   'problems.renameDone': 'Renamed {count}',
   'problems.renameDoneFiles': 'Renamed {count} across {files} files',
+  'problems.renameStale': 'Files changed while rename was in flight; cancelled. Please try again.',
   'problems.wrapTitle': 'Wrap with Emmet',
   'problems.wrapDescription': 'Type an abbreviation, e.g. div / ul>li / section.card',
   'problems.wrapDone': 'Selection wrapped',
@@ -1017,6 +1022,9 @@ const DICT_EN = {
   'graph.changedFiles': 'Changed files',
   'graph.noChangedFiles': 'This commit changed no files',
   'graph.openFileDiff': 'Open the diff for this file',
+  'graph.fileVersionMissing': 'Cannot open this commit diff: the file does not exist in this version',
+  'graph.fileVersionBinary': 'Cannot open this commit diff: the file is binary',
+  'graph.fileVersionTooLarge': 'Cannot open this commit diff: the file is too large',
   'history.menu': 'Show Git history for the selected lines',
   'history.title': 'Line history',
   'history.range': '{path} (lines {start}-{end})',
@@ -1963,23 +1971,34 @@ G.savePipeline = {
     const prefs = this.read()
     return prefs.format === true || prefs.lint === true
   },
-  /** 本会话是否已为「整理将产生大改动」的文件展示过预览。 */
-  previewed(path) {
+  previewKey(root, path) {
+    return path === undefined ? String(root ?? '') : `${String(root ?? '')}\u0000${String(path ?? '')}`
+  },
+  /** 本会话是否已为「整理将产生大改动」的文件展示过预览（按工作区根 + 相对路径隔离）。 */
+  previewed(root, path) {
     try {
+      const legacy = path === undefined
+      const target = legacy ? String(root ?? '') : String(path ?? '')
+      const legacyRoot = legacy && typeof G.projectRoot === 'string' && G.projectRoot !== '' ? G.projectRoot : undefined
+      const key = legacyRoot === undefined ? this.previewKey(root, path) : this.previewKey(legacyRoot, target)
       const raw = localStorage.getItem(IDE_PIPELINE_PREVIEW_KEY)
       if (raw === null || raw === '') return false
       const list = JSON.parse(raw)
-      return Array.isArray(list) && list.includes(path)
+      return Array.isArray(list) && (list.includes(key) || list.includes(target))
     } catch {
       return false
     }
   },
-  markPreviewed(path) {
+  markPreviewed(root, path) {
     try {
+      const legacy = path === undefined
+      const target = legacy ? String(root ?? '') : String(path ?? '')
+      const legacyRoot = legacy && typeof G.projectRoot === 'string' && G.projectRoot !== '' ? G.projectRoot : undefined
+      const key = legacyRoot === undefined ? this.previewKey(root, path) : this.previewKey(legacyRoot, target)
       const raw = localStorage.getItem(IDE_PIPELINE_PREVIEW_KEY)
       const list = raw === null || raw === '' ? [] : JSON.parse(raw)
-      const next = Array.isArray(list) ? list.filter((item) => typeof item === 'string' && item !== path) : []
-      next.push(path)
+      const next = Array.isArray(list) ? list.filter((item) => typeof item === 'string' && item !== key && item !== target) : []
+      next.push(key)
       /* 只留最近 300 个，避免 localStorage 无限增长 */
       localStorage.setItem(IDE_PIPELINE_PREVIEW_KEY, JSON.stringify(next.slice(-300)))
     } catch {
@@ -2127,7 +2146,7 @@ G.savePipeline = {
     const total = baseline.split('\n').length
     const preview = changedLines >= this.previewLines()
       && changedLines >= Math.ceil(total * this.previewRatio())
-      && this.previewed(path) !== true
+      && this.previewed(root, path) !== true
       ? { changedLines, total }
       : null
     return { content, original, errors, existing, changedLines, preview }

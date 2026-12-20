@@ -74,7 +74,7 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node scripts/selftest-client.mjs && node scripts/selftest-host.mjs && node scripts/selftest-host-fixes.mjs && node scripts/selftest-worktree.mjs && node scripts/selftest-turns.mjs && node scripts/selftest-languages.mjs && node scripts/selftest-lsp-fixes.mjs && node scripts/test-editor.mjs && node scripts/test-client-races.mjs && node scripts/selftest-regression-lsp.mjs && node scripts/selftest-terminal.mjs && node scripts/selftest-terminal-client.mjs && node scripts/test-chat-render.mjs",
+    "test": "node scripts/selftest-client.mjs && node scripts/selftest-host.mjs && node scripts/selftest-host-fixes.mjs && node scripts/selftest-audit3.mjs && node scripts/selftest-lint.mjs && node scripts/selftest-worktree.mjs && node scripts/selftest-turns.mjs && node scripts/selftest-languages.mjs && node scripts/selftest-lsp-fixes.mjs && node scripts/test-editor.mjs && node scripts/test-client-races.mjs && node scripts/selftest-regression-lsp.mjs && node scripts/selftest-terminal.mjs && node scripts/selftest-terminal-client.mjs && node scripts/test-chat-render.mjs",
     "build:client": "node scripts/build-client.mjs"
   },
   "repository": {

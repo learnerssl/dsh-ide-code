@@ -213,7 +213,11 @@ try {
     mkdirSync(join(rootDir, 'newdir'))
     const created = await target(canonicalRoot, 'newdir\\new.txt', { create: true })
     check('create 使用归一化路径', created === join(canonicalRoot, 'newdir', 'new.txt'), created)
-    check('create 父目录缺失仍报 parent-missing', await codeOf(canonicalRoot, 'nodir\\new.txt', { create: true }) === 'parent-missing')
+    if (process.platform === 'win32') {
+      check('create 父目录缺失仍报 parent-missing', await codeOf(canonicalRoot, 'nodir\\new.txt', { create: true }) === 'parent-missing')
+    } else {
+      check('POSIX create 保留反斜杠字面文件名', await target(canonicalRoot, 'nodir\\new.txt', { create: true }) === join(canonicalRoot, 'nodir\\new.txt'))
+    }
   }
 
   console.log('终端默认 shell 回退')

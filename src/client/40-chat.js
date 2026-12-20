@@ -392,12 +392,12 @@ function ideChatEnsureStyles() {
 }
 
 /** 复制文本：优先 Clipboard API，失败时回落到临时 textarea。 */
-function ideChatCopyText(text) {
+async function ideChatCopyText(text) {
   const value = typeof text === 'string' ? text : String(text ?? '')
   if (value === '') return false
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(value).catch(() => {})
+      await navigator.clipboard.writeText(value)
       return true
     }
   } catch {
@@ -455,18 +455,25 @@ function IdeChatCode(props) {
   const t = G.useT()
   const [copied, setCopied] = useState(false)
   const timerRef = useRef(0)
-  useEffect(() => () => {
-    if (timerRef.current !== 0) window.clearTimeout(timerRef.current)
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      if (timerRef.current !== 0) window.clearTimeout(timerRef.current)
+      timerRef.current = 0
+    }
   }, [])
   const code = typeof props.code === 'string' ? props.code : ''
   const canInsert = typeof props.onInsert === 'function'
-  const onCopy = useCallback(() => {
-    if (!ideChatCopyText(code)) return
+  const onCopy = useCallback(async () => {
+    if (!(await ideChatCopyText(code))) return
+    if (aliveRef.current !== true) return
     setCopied(true)
     if (timerRef.current !== 0) window.clearTimeout(timerRef.current)
     timerRef.current = window.setTimeout(() => {
       timerRef.current = 0
-      setCopied(false)
+      if (aliveRef.current === true) setCopied(false)
     }, 1500)
   }, [code])
   const onInsert = useCallback(() => {
@@ -700,11 +707,12 @@ G.ChatPanel = function ChatPanel(props) {
         if (conversation.id !== current.conversationId) return conversation
         return {
           ...conversation,
-          messages: conversation.messages.map((message) => (
-            message.id === current.assistantId && typeof message.content === 'string' && message.content === ''
-              ? { ...message, content: IDE_CHAT_LABELS.stopped }
-              : message
-          )),
+          messages: conversation.messages.map((message) => {
+            if (message.id !== current.assistantId) return message
+            const content = typeof message.content === 'string' ? message.content : ''
+            return { ...message, content: content === '' ? IDE_CHAT_LABELS.stopped : content, stopped: true }
+          }),
+          updatedAt: Date.now(),
         }
       })
       conversationsRef.current = finalized
