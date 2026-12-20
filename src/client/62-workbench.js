@@ -44,6 +44,7 @@ G.pickerFilter = function pickerFilter(items, query, mode) {
     if (item === null || item === undefined) continue
     const label = String(item.label ?? '')
     const detail = String(item.detail ?? '')
+    const keywords = Array.isArray(item.keywords) ? item.keywords.join(' ') : String(item.keywords ?? '')
     let score = 0
     if (mode === 'fuzzy') {
       score = Math.max(G.fuzzyScore(needle, label), G.fuzzyScore(needle, detail) * 0.9)
@@ -67,6 +68,8 @@ G.pickerFilter = function pickerFilter(items, query, mode) {
       }
     } else if (label.toLowerCase().includes(needle)) {
       score = 10
+    } else if (keywords.toLowerCase().includes(needle)) {
+      score = 8
     } else if (detail.toLowerCase().includes(needle)) {
       score = 5
     }
@@ -392,8 +395,14 @@ G.PickerOverlay = function PickerOverlay(props) {
       h(
         'div',
         { ref: listRef, style: { overflowY: 'auto', padding: '0 6px 8px' } },
-        ...filtered.map((item, itemIndex) =>
-          h(
+        ...filtered.flatMap((item, itemIndex) => {
+          const rows = []
+          const group = typeof item.group === 'string' ? item.group : ''
+          const previousGroup = itemIndex > 0 && typeof filtered[itemIndex - 1].group === 'string' ? filtered[itemIndex - 1].group : ''
+          if (group !== '' && group !== previousGroup) {
+            rows.push(h('div', { key: `group-${group}-${itemIndex}`, className: 'ide-picker-group' }, group))
+          }
+          rows.push(h(
             'div',
             {
               key: item.key ?? item.id ?? `${itemIndex}`,
@@ -418,8 +427,9 @@ G.PickerOverlay = function PickerOverlay(props) {
             item.hint === undefined || item.hint === ''
               ? null
               : h('span', { className: 'ide-hint', style: { flex: '0 0 auto' } }, String(item.hint)),
-          ),
-        ),
+          ))
+          return rows
+        }),
       ),
     ),
   )

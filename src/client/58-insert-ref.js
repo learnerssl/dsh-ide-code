@@ -115,6 +115,34 @@ G.sha256OfFile = async function sha256OfFile(file) {
   return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+/** 让当前对话输入框短暂高亮，提示内容已插入。 */
+G.flashComposer = function flashComposer() {
+  try {
+    const editor = document.querySelector('[data-conversation-region="composer"] [contenteditable="true"]') || document.querySelector('[data-conversation-region="composer"]')
+    if (editor === null) return false
+    editor.classList.remove('ide-composer-attention')
+    void editor.offsetWidth
+    editor.classList.add('ide-composer-attention')
+    clearTimeout(G.flashComposer.timer)
+    G.flashComposer.timer = window.setTimeout(() => editor.classList.remove('ide-composer-attention'), 1400)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 聚焦当前对话输入框。 */
+G.focusComposer = function focusComposer() {
+  try {
+    const editor = document.querySelector('[data-conversation-region="composer"] [contenteditable="true"]') || document.querySelector('[data-conversation-region="composer"]')
+    if (editor === null) return false
+    editor.focus()
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** 把文本插入当前对话输入框：优先官方 input 服务，失败退回 contenteditable 插入。 */
 G.insertIntoComposer = function insertIntoComposer(text) {
   if (typeof text !== 'string' || text === '') return false
@@ -131,10 +159,16 @@ G.insertIntoComposer = function insertIntoComposer(text) {
         if (snapshot !== undefined && input !== null && input !== undefined) {
           const offset = String(snapshot.draft ?? '').length
           const span = { start: offset, end: offset, draftRev: snapshot.draftRev }
-          if (typeof input.insertText === 'function' && input.insertText(text, span) === true) return true
+          if (typeof input.insertText === 'function' && input.insertText(text, span) === true) {
+            G.flashComposer()
+            return true
+          }
           if (typeof input.insertReference === 'function') {
             const mention = G.mentionOfPath(text.replace(/^@/, ''))
-            if (mention !== '' && input.insertReference({ source: 'reference', ref: mention, label: text.replace(/^@/, ''), appearance: 'file', clipboardText: mention }, span) === true) return true
+            if (mention !== '' && input.insertReference({ source: 'reference', ref: mention, label: text.replace(/^@/, ''), appearance: 'file', clipboardText: mention }, span) === true) {
+              G.flashComposer()
+              return true
+            }
           }
         }
       }
@@ -146,7 +180,10 @@ G.insertIntoComposer = function insertIntoComposer(text) {
     const editor = document.querySelector('[data-conversation-region="composer"] [contenteditable="true"]') || document.querySelector('[data-conversation-region="composer"]')
     if (editor === null) return false
     editor.focus()
-    if (document.execCommand('insertText', false, text)) return true
+    if (document.execCommand('insertText', false, text)) {
+      G.flashComposer()
+      return true
+    }
   } catch {
     /* ignore */
   }

@@ -1413,6 +1413,139 @@ G.SearchPanel = function SearchPanel(props) {
   )
 }
 
+/**
+ * AI 回合改动卡：Git 面板与非 Git 工作区的「AI 改动」弹窗共用。
+ * 自己读取 ai.turnState（非 Git 目录也由 Host 建快照），撤销后通知父级刷新。
+ */
+G.AiTurnsPanel = function AiTurnsPanel(props) {
+  const t = G.useT()
+  const root = typeof props.root === 'string' ? props.root : ''
+  const [state, setState] = useState(null)
+  const [selectedId, setSelectedId] = useState('')
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const seqRef = useRef(0)
+  const refresh = useCallback(async () => {
+    if (root === '') {
+      setState(null)
+      return
+    }
+    const seq = seqRef.current + 1
+    seqRef.current = seq
+    try {
+      const value = await G.api('ai.turnState', { root })
+      if (seq !== seqRef.current) return
+      setState(value ?? null)
+      setError('')
+    } catch (err) {
+      if (seq === seqRef.current) setError(G.errorText(err))
+    }
+  }, [root])
+  useEffect(() => {
+    setState(null)
+    setSelectedId('')
+    setError('')
+    void refresh()
+  }, [refresh])
+  useEffect(() => {
+    if (props.refreshToken === undefined) return
+    void refresh()
+  }, [props.refreshToken, refresh])
+  const active = state !== null && typeof state === 'object' && Array.isArray(state.active) && state.active.length > 0
+  const history = state !== null && typeof state === 'object' && Array.isArray(state.history)
+    ? state.history.filter((item) => item !== null && typeof item === 'object' && Array.isArray(item.files))
+    : []
+  const last = !active ? (history.find((item) => item.turnId === selectedId) ?? history[0] ?? null) : null
+  const restore = async (turn, path) => {
+    if (turn === null || turn === undefined || typeof turn.turnId !== 'string') return
+    const files = Array.isArray(turn.files) ? turn.files : []
+    const pendingFiles = files.filter((item) => item.restored !== true)
+    if (pendingFiles.length === 0) return
+    const message = typeof path === 'string' && path !== ''
+      ? t('ai.restoreFileConfirm', { path })
+      : t('ai.restoreAllConfirm', { count: pendingFiles.length })
+    if (typeof window.confirm === 'function' && !window.confirm(message)) return
+    setPending(true)
+    setError('')
+    try {
+      await G.api('ai.turnRestore', { root, turnId: turn.turnId, ...(typeof path === 'string' && path !== '' ? { path } : {}) })
+      await refresh()
+      props.onRestored?.()
+    } catch (err) {
+      setError(G.errorText(err))
+    } finally {
+      setPending(false)
+    }
+  }
+  const hint = active
+    ? h('div', { className: 'ide-hint' }, t('ai.changesRunning'))
+    : last === null
+      ? (props.showEmpty === true && error === '' ? h('div', { className: 'ide-hint' }, t('ai.turnsEmpty')) : null)
+      : h(
+          'div',
+          { style: { border: '1px solid var(--ide-border)', borderRadius: 6, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 4 } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 600, color: 'var(--ide-text-dim)' } },
+            h(G.Icon, { name: 'sparkles', size: 12 }),
+            h('span', { style: { flex: '1 1 auto' } }, t('ai.changesTitle', { count: last.files.length })),
+            last.status === 'restored' ? h('span', { className: 'ide-branch-tag' }, t('ai.restoredAll')) : null,
+          ),
+          history.length > 1
+            ? h(
+                'select',
+                {
+                  className: 'ide-select',
+                  'aria-label': t('ai.recentTurns'),
+                  title: t('ai.recentTurns'),
+                  value: last.turnId,
+                  disabled: pending,
+                  onChange: (event) => setSelectedId(event.target.value),
+                  style: { width: '100%', height: 24, fontSize: 12 },
+                },
+                ...history.map((item, index) => {
+                  const time = new Date(item.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                  return h('option', { key: item.turnId, value: item.turnId }, index === 0 ? t('ai.turnOptionLatest', { count: item.files.length }) : t('ai.turnOption', { time, count: item.files.length }))
+                }),
+              )
+            : null,
+          ...last.files.map((item) =>
+            h(
+              'div',
+              { key: item.path, style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+              h('span', { className: 'ide-branch-tag' }, item.status === 'A' ? 'A' : item.status === 'D' ? 'D' : 'M'),
+              h('span', { title: item.path, style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 } }, item.path),
+              item.restored === true
+                ? h('span', { className: 'ide-hint' }, t('ai.restored'))
+                : h(G.IconButton, {
+                    title: t('ai.restoreFile'),
+                    disabled: pending,
+                    onClick: () => void restore(last, item.path),
+                  }, h(G.Icon, { name: 'undo', size: 12 })),
+            ),
+          ),
+          last.status !== 'restored' && last.files.some((item) => item.restored !== true)
+            ? h(
+                'div',
+                { className: 'ide-row', style: { justifyContent: 'flex-end' } },
+                h(G.Button, { disabled: pending, onClick: () => void restore(last) }, t('ai.restoreAll')),
+              )
+            : null,
+        )
+  if (hint === null && error === '') return null
+  return h(
+    'div',
+    { className: 'ide-ai-turns', style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+    props.showHint === true ? h('div', { className: 'ide-hint' }, t('ai.turnsHint')) : null,
+    hint,
+    error === '' ? null : h('div', { className: 'ide-search-error' }, error),
+    props.showRefresh === true
+      ? h('div', { className: 'ide-row', style: { justifyContent: 'flex-end' } },
+          h(G.IconButton, { title: t('ai.refresh'), disabled: pending, onClick: () => void refresh() }, h(G.Icon, { name: 'refresh', size: 12 })))
+      : null,
+  )
+}
+
 /* ── 源代码管理（Git） ─────────────────────────────────────────────────── */
 G.GitRepoDetail = function GitRepoDetail(props) {
   const t = G.useT()
@@ -1421,8 +1554,6 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const repoParam = repo !== null && typeof repo.path === 'string' && repo.path !== '' ? repo.path : undefined
   const changeWithRepo = (change) => (repoParam !== undefined && change !== null && typeof change === 'object' ? { ...change, repo: repoParam, repoRel: repo.rel ?? '' } : change)
   const [status, setStatus] = useState(null)
-  const [aiTurn, setAiTurn] = useState(null)
-  const [aiTurnId, setAiTurnId] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
@@ -1450,21 +1581,16 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     if (!target) {
       statusSeqRef.current += 1
       setStatus(null)
-      setAiTurn(null)
       return
     }
     const seq = statusSeqRef.current + 1
     statusSeqRef.current = seq
     setError('')
     try {
-      const [value, turn] = await Promise.all([
-        G.api('git.status', { root: target, repo: repoParam }),
-        G.api('ai.turnState', { root: target }).catch(() => null),
-      ])
+      const value = await G.api('git.status', { root: target, repo: repoParam })
       /* 项目或仓库已切换：旧仓库的状态不能显示到新面板，也不能回传给父级 */
       if (seq !== statusSeqRef.current || rootRef.current !== target || repoRef.current !== repoParam) return
       setStatus(value)
-      setAiTurn(turn)
       try {
         onStatusRef.current?.(repoParam !== undefined ? { ...value, repo: repoParam } : value)
       } catch {
@@ -1490,7 +1616,6 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   /* 项目变化：清空并重新拉取 */
   useEffect(() => {
     setStatus(null)
-    setAiTurn(null)
     setMessage('')
     void refresh()
   }, [root, repoParam, refresh])
@@ -1692,9 +1817,6 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const changes = status?.changes ?? []
   const staged = changes.filter((item) => item.staged)
   const unstaged = changes.filter((item) => !item.staged)
-  const aiActive = aiTurn !== null && typeof aiTurn === 'object' && Array.isArray(aiTurn.active) && aiTurn.active.length > 0
-  const aiHistory = aiTurn !== null && typeof aiTurn === 'object' && Array.isArray(aiTurn.history) ? aiTurn.history.filter((item) => item !== null && typeof item === 'object' && Array.isArray(item.files)) : []
-  const aiLast = !aiActive ? (aiHistory.find((item) => item.turnId === aiTurnId) ?? aiHistory[0] ?? null) : null
   const askAiAboutStaged = (kind) => {
     if (staged.length === 0) {
       setError(t('git.aiNeedsStaged'))
@@ -1705,22 +1827,13 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       return
     }
     const prompt = G.aiCommitPrompt(kind, repoParam ?? root ?? '', staged.map((item) => item.path))
-    if (prompt === '' || G.insertIntoComposer(prompt) !== true) setError(t('git.aiInsertFailed'))
+    if (prompt === '' || G.insertIntoComposer(prompt) !== true) {
+      setError(t('git.aiInsertFailed'))
+      return
+    }
+    if (typeof G.focusComposer === 'function') G.focusComposer()
+    if (typeof G.refToast === 'function') G.refToast(t('ai.promptInserted'), 'ok')
   }
-  const restoreAiTurn = (turn, path) => {
-    if (turn === null || turn === undefined || typeof turn.turnId !== 'string') return
-    const files = Array.isArray(turn.files) ? turn.files : []
-    const pendingFiles = files.filter((item) => item.restored !== true)
-    if (pendingFiles.length === 0) return
-    const message = typeof path === 'string' && path !== ''
-      ? t('ai.restoreFileConfirm', { path })
-      : t('ai.restoreAllConfirm', { count: pendingFiles.length })
-    if (typeof window.confirm === 'function' && !window.confirm(message)) return
-    void act(async () => {
-      await G.api('ai.turnRestore', { root, turnId: turn.turnId, ...(typeof path === 'string' && path !== '' ? { path } : {}) })
-    })
-  }
-
   const askAiResolveConflict = () => {
     if (conflict === null || conflict === undefined || typeof conflict.path !== 'string' || conflict.path === '') return
     if (typeof G.aiConflictPrompt !== 'function' || typeof G.insertIntoComposer !== 'function') {
@@ -1732,6 +1845,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       setError(t('git.aiInsertFailed'))
       return
     }
+    if (typeof G.focusComposer === 'function') G.focusComposer()
+    if (typeof G.refToast === 'function') G.refToast(t('ai.promptInserted'), 'ok')
     setConflict(null)
   }
 
@@ -1877,62 +1992,11 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                       },
                     )
                   : null,
-                aiActive
-                  ? h('div', { className: 'ide-hint' }, t('ai.changesRunning'))
-                  : null,
-                aiLast !== null && Array.isArray(aiLast.files) && aiLast.files.length > 0
-                  ? h(
-                      'div',
-                      { style: { border: '1px solid var(--ide-border)', borderRadius: 6, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 4 } },
-                      h(
-                        'div',
-                        { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 600, color: 'var(--ide-text-dim)' } },
-                        h(G.Icon, { name: 'sparkles', size: 12 }),
-                        h('span', { style: { flex: '1 1 auto' } }, t('ai.changesTitle', { count: aiLast.files.length })),
-                        aiLast.status === 'restored' ? h('span', { className: 'ide-branch-tag' }, t('ai.restoredAll')) : null,
-                      ),
-                      aiHistory.length > 1
-                        ? h(
-                            'select',
-                            {
-                              className: 'ide-select',
-                              'aria-label': t('ai.recentTurns'),
-                              title: t('ai.recentTurns'),
-                              value: aiLast.turnId,
-                              disabled: pending,
-                              onChange: (event) => setAiTurnId(event.target.value),
-                              style: { width: '100%', height: 24, fontSize: 12 },
-                            },
-                            ...aiHistory.map((item, index) => {
-                              const time = new Date(item.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                              return h('option', { key: item.turnId, value: item.turnId }, index === 0 ? t('ai.turnOptionLatest', { count: item.files.length }) : t('ai.turnOption', { time, count: item.files.length }))
-                            }),
-                          )
-                        : null,
-                      ...aiLast.files.map((item) =>
-                        h(
-                          'div',
-                          { key: item.path, style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
-                          h('span', { className: 'ide-branch-tag' }, item.status === 'A' ? 'A' : item.status === 'D' ? 'D' : 'M'),
-                          h('span', { title: item.path, style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 } }, item.path),
-                          item.restored === true
-                            ? h('span', { className: 'ide-hint' }, t('ai.restored'))
-                            : h(G.IconButton, {
-                                title: t('ai.restoreFile'),
-                                disabled: pending,
-                                onClick: () => restoreAiTurn(aiLast, item.path),
-                              }, h(G.Icon, { name: 'undo', size: 12 })),
-                        ),
-                      ),
-                      aiLast.status !== 'restored' && aiLast.files.some((item) => item.restored !== true)
-                        ? h(
-                            'div',
-                            { className: 'ide-row', style: { justifyContent: 'flex-end' } },
-                            h(G.Button, { disabled: pending, onClick: () => restoreAiTurn(aiLast) }, t('ai.restoreAll')),
-                          )
-                        : null,
-                    )
-                  : null,
+                h(G.AiTurnsPanel, {
+                  root,
+                  refreshToken: props.refreshToken,
+                  onRestored: () => { void refresh(); props.onChanged?.() },
+                }),
                 changes.length > 0 && (staged.length === 0 || unstaged.length > 0)
                   ? h('div', { className: 'ide-hint' }, staged.length === 0 ? t('git.autoStageHint') : t('git.commitStagedOnlyHint'))
                   : null,

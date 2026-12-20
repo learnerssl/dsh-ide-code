@@ -1841,7 +1841,9 @@ G.TerminalPane = function TerminalPane(props) {
       props.onContext(context)
       return
     }
-    if (typeof G.insertIntoComposer === 'function') G.insertIntoComposer(context)
+    if (typeof G.insertIntoComposer === 'function' && G.insertIntoComposer(context) === true) {
+      if (typeof G.focusComposer === 'function') G.focusComposer()
+    }
   }, [props, t])
 
   const sendTaskOutputToChat = useCallback(() => {
@@ -1861,6 +1863,7 @@ G.TerminalPane = function TerminalPane(props) {
     }
     if (typeof props.onContext === 'function') {
       props.onContext(context)
+      if (typeof G.focusComposer === 'function') G.focusComposer()
       if (typeof G.refToast === 'function') G.refToast(t('tasks.outputSent'), 'ok')
       return
     }
@@ -1868,6 +1871,7 @@ G.TerminalPane = function TerminalPane(props) {
       if (typeof G.refToast === 'function') G.refToast(t('tasks.outputInsertFailed'), 'err')
       return
     }
+    if (typeof G.focusComposer === 'function') G.focusComposer()
     if (typeof G.refToast === 'function') G.refToast(t('tasks.outputSent'), 'ok')
   }, [lastTask, props, t])
 

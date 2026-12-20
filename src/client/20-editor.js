@@ -747,8 +747,24 @@ function ideRegisterDefinitionInfrastructure(monaco) {
                   /* ignore */
                 }
               }
+              if (locations.length === 0 && !(Number(result?.unsupported) > 0) && !(token !== null && token !== undefined && token.isCancellationRequested === true)) {
+                try {
+                  if (G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
+                    G.bus.emit('lsp:definition-missing', { language, root: info.root, path: info.path })
+                  }
+                } catch {
+                  /* ignore */
+                }
+              }
               return locations
             } catch {
+              try {
+                if (G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function' && !(token !== null && token !== undefined && token.isCancellationRequested === true)) {
+                  G.bus.emit('lsp:definition-missing', { language, root: info.root, path: info.path, error: true })
+                }
+              } catch {
+                /* ignore */
+              }
               return []
             }
           },

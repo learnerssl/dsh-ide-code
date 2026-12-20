@@ -1236,12 +1236,40 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('新增文案中英成对', newKeys.every((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length === 2), newKeys.filter((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length !== 2).join(','))
   const panelSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
-  check('Git 面板接线 AI 回合列表与撤销', panelSource.includes("G.api('ai.turnState'") && panelSource.includes("G.api('ai.turnRestore'") && panelSource.includes('aiLast.files') && panelSource.includes('ai.restoreAll') && panelSource.includes('ai.restoreFile'))
+  check('Git 面板接线 AI 回合列表与撤销', panelSource.includes('G.AiTurnsPanel = function') && panelSource.includes("G.api('ai.turnState'") && panelSource.includes("G.api('ai.turnRestore'") && panelSource.includes('last.files') && panelSource.includes('ai.restoreAll') && panelSource.includes('ai.restoreFile'))
   check('Git 提交区只把已暂存文件交给 AI', panelSource.includes("G.api('git.status'") && panelSource.includes('staged.map((item) => item.path)') && panelSource.includes('askAiAboutStaged') && panelSource.includes('G.insertIntoComposer(prompt)'))
-  check('Git 面板支持切换最近 AI 回合并按会话列表显示', panelSource.includes('aiTurnId') && panelSource.includes('aiHistory.length > 1') && panelSource.includes("'aria-label': t('ai.recentTurns')") && panelSource.includes('ai.turnOptionLatest'))
+  check('Git 面板支持切换最近 AI 回合并按会话列表显示', panelSource.includes('selectedId') && panelSource.includes('history.length > 1') && panelSource.includes("'aria-label': t('ai.recentTurns')") && panelSource.includes('ai.turnOptionLatest'))
   check('Git 冲突弹窗接线让 AI 解决冲突', panelSource.includes('askAiResolveConflict') && panelSource.includes('G.aiConflictPrompt') && panelSource.includes('git.aiResolveConflict'))
   check('客户端按会话独立记录 AI 回合快照', appSource.includes("G.api('ai.turnBegin'") && appSource.includes("G.api('ai.turnEnd'") && appSource.includes('aiTurnWatchRef') && appSource.includes('sessions: new Map()') && appSource.includes('sessions.has(key)') && appSource.includes('status?.running === true') && !appSource.includes('previous.running === true'))
   check('工作区弹窗接线隔离工作区合回', appSource.includes("G.api('git.worktreeMerge'") && appSource.includes('mergeWorktree') && appSource.includes('worktree.mergeConfirm'))
+  /* 易用性 1–6：首次引导、快捷键上手指南、插入反馈、非 Git AI 改动弹窗、LSP 引导、命令别名分组。 */
+  const insertSource = readFileSync(new URL('../src/client/58-insert-ref.js', import.meta.url), 'utf8')
+  const editorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
+  const terminalSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
+  const workbenchSource = readFileSync(new URL('../src/client/62-workbench.js', import.meta.url), 'utf8')
+  const usabilityCounts = new Map()
+  for (const match of coreSource.matchAll(/^\s*'((?:onboarding|shortcuts\.tab|shortcuts\.guide|ai\.turns|ai\.promptInserted|lspGuide|commands\.group)\.[^']+)':/gm)) {
+    usabilityCounts.set(match[1], (usabilityCounts.get(match[1]) ?? 0) + 1)
+  }
+  check('易用性新增文案中英成对', usabilityCounts.size >= 30 && [...usabilityCounts.values()].every((count) => count === 2), [...usabilityCounts].filter(([, count]) => count !== 2).map(([key, count]) => `${key}:${count}`).join(','))
+  check('首次引导与 LSP 引导组件暴露', typeof G3?.FirstRunGuide === 'function' && typeof G3?.LspGuideDialog === 'function' && typeof G3?.onboarding?.dismiss === 'function' && G3?.ONBOARDING_KEY === 'ide-code:onboarding:v1')
+  check('空编辑器接线首次引导并可关闭', appSource.includes('G.FirstRunGuide') && appSource.includes('onboardingDismissed') && appSource.includes('G.onboarding.dismiss') && appSource.includes('onboardingAi'))
+  check('快捷键弹窗有快捷键与上手指南两页', appSource.includes('shortcutsTab') && appSource.includes("setShortcutsTab('guide')") && appSource.includes("t('shortcuts.tabGuide')") && appSource.includes("t('shortcuts.guide.title')"))
+  check('AI 插入反馈 helpers 与样式接线', typeof G3?.flashComposer === 'function' && typeof G3?.focusComposer === 'function' && coreSource.includes('.ide-composer-attention') && insertSource.includes('G.flashComposer()') && panelSource.includes("G.refToast(t('ai.promptInserted'), 'ok')") && appSource.includes("t('context.inserted')") && terminalSource.includes('G.focusComposer()'))
+  check('非 Git 工作区可从状态栏/活动栏打开 AI 改动弹窗', appSource.includes('aiTurnsOpen') && appSource.includes('renderAiTurnsDialog') && appSource.includes("t('ai.turnsTitle')") && panelSource.includes('G.AiTurnsPanel = function') && panelSource.includes('showEmpty'))
+  check('AI 回合结束/恢复后刷新改动卡', appSource.includes('setGitRefreshToken((token) => token + 1)') && panelSource.includes('props.onRestored?.()') && panelSource.includes('props.refreshToken'))
+  check('LSP 缺失引导可从状态栏、命令与跳转失败触发', appSource.includes('openLspGuide') && appSource.includes("G.bus.on('lsp:definition-missing'") && appSource.includes('G.LspGuideDialog') && editorSource.includes("G.bus.emit('lsp:definition-missing'") && appSource.includes('silentReady'))
+  check('命令面板命令带中文别名与分组', Array.isArray(G3?.COMMAND_ENTRIES) && G3.COMMAND_ENTRIES.every((entry) => Array.isArray(entry) && entry.length >= 4 && typeof entry[2] === 'string' && Array.isArray(entry[3])) && appSource.includes('commands.group.${group') && workbenchSource.includes("item.group === 'string'"))
+  if (typeof G3?.pickerFilter === 'function') {
+    const items = [
+      { id: 'explorer', label: 'Explorer', hint: '⌘⇧E' },
+      { id: 'terminal', label: 'Terminal', detail: 'Panel', keywords: ['终端', '命令行'], hint: '⌘`' },
+      { id: 'search', label: 'Search', detail: '终端搜索' },
+    ]
+    const alias = G3.pickerFilter(items, '终端', 'text')
+    const detail = G3.pickerFilter(items, '终端', 'text')
+    check('命令面板可按中文别名与分组搜索', alias[0]?.id === 'terminal' && detail.some((item) => item.id === 'search'))
+  }
 }
 
 /* 图标悬浮提示：title 暂存、定位、第二次悬停不丢目标、离开还原 */

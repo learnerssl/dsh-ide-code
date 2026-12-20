@@ -98,6 +98,28 @@ const DICT_ZH = {
   'session.status.question': '等待回答',
   'dock.sessionsTitle': '切换会话',
   'shortcuts.title': 'IDE编程 快捷键',
+  'shortcuts.tabKeys': '快捷键',
+  'shortcuts.tabGuide': '上手指南',
+  'shortcuts.guide.title': '四步上手 IDE编程',
+  'shortcuts.guide.open.title': '打开文件',
+  'shortcuts.guide.open.desc': '用快速打开搜索文件名，或在左侧资源管理器点击文件。',
+  'shortcuts.guide.ai.title': '把代码交给 AI',
+  'shortcuts.guide.ai.desc': '选中代码后按 {key} 插入右侧会话；右侧就是当前工作区的 AI。',
+  'shortcuts.guide.changes.title': '审查 AI 改动',
+  'shortcuts.guide.changes.desc': '在 Git 面板或状态栏「AI 改动」查看本轮修改，逐文件或整轮撤销；你之后又改过的文件不会被覆盖。',
+  'shortcuts.guide.commit.title': '保存、提交与排查',
+  'shortcuts.guide.commit.desc': '按 {save} 保存；在 Git 面板暂存、填写提交信息并提交；问题面板汇总 Lint、类型与语言服务问题。',
+  'onboarding.title': '开始使用 IDE编程',
+  'onboarding.hint': '打开一个文件，或直接让右侧的 AI 修改当前工作区。',
+  'onboarding.open.title': '打开文件',
+  'onboarding.open.desc': '搜索并打开项目里的文件',
+  'onboarding.ai.title': '选中代码发给 AI',
+  'onboarding.ai.desc': '把选区作为引用插入右侧会话',
+  'onboarding.shortcuts.title': '查看快捷键',
+  'onboarding.shortcuts.desc': '常用键位与上手指南',
+  'onboarding.dismiss': '不再显示',
+  'onboarding.aiNeedFile': '先打开文件并选中代码，再按 {key} 插入右侧会话。',
+  'onboarding.aiNeedSelection': '先在编辑器里选中代码，再按 {key} 插入右侧会话。',
   'shortcuts.save': '保存当前文件',
   'shortcuts.commit': '提交改动（提交信息框内）',
   'shortcuts.clearTerminal': '清除终端内容',
@@ -139,8 +161,14 @@ const DICT_ZH = {
   'quickOpen.empty': '没有匹配的文件',
   'quickOpen.loading': '正在读取文件清单…',
   'commands.title': '命令面板',
-  'commands.placeholder': '输入命令名称',
+  'commands.placeholder': '输入命令名称或中文别名（如：提交、终端、保存）',
   'commands.empty': '没有匹配的命令',
+  'commands.group.common': '常用',
+  'commands.group.edit': '编辑',
+  'commands.group.navigate': '导航',
+  'commands.group.view': '视图',
+  'commands.group.terminal': '终端',
+  'commands.group.git': 'Git',
   'tasks.title': '运行任务',
   'tasks.placeholder': '选择要运行的任务',
   'tasks.empty': '这个项目没有可运行的任务',
@@ -263,6 +291,11 @@ const DICT_ZH = {
   'ai.restoreAllConfirm': '把本轮 AI 修改的 {count} 个文件恢复到本轮开始前？回合结束后又被你改过的文件会导致整批拒绝，不会覆盖。',
   'ai.restored': '已撤销',
   'ai.restoredAll': '已撤销本轮',
+  'ai.turnsTitle': 'AI 改动',
+  'ai.turnsEmpty': '还没有已完成的 AI 回合。',
+  'ai.turnsHint': 'AI 每轮开始/结束时自动记录改动，可逐文件或整轮撤销；不会覆盖你之后又改过的文件。',
+  'ai.refresh': '刷新 AI 改动',
+  'ai.promptInserted': '已填入右侧会话输入框，检查后发送',
   'app.openProject': '选择工作区',
   'app.refresh': '刷新',
   'app.exit': '返回经典模式',
@@ -575,6 +608,22 @@ const DICT_ZH = {
   'status.cap.none': '语法高亮与正则定义搜索',
   'status.languageMissing': '未连接语义服务',
   'status.languageMissingHint': '该语言需要外部语言服务，但当前未安装或未配置。',
+  'lspGuide.title': '语言服务未连接',
+  'lspGuide.titleUnsupported': '暂未接入语义语言服务',
+  'lspGuide.current': '当前语言：{language}',
+  'lspGuide.missing': '需要外部语言服务 {server}，但本机未找到。',
+  'lspGuide.install': '1. 安装语言服务',
+  'lspGuide.installMac': '把 {command} 加入 PATH，或放进 /opt/homebrew/bin、/usr/local/bin、~/go/bin、~/.cargo/bin；也可以用下方配置指定命令。',
+  'lspGuide.installWin': '把 {command}（.exe/.cmd/.bat）所在目录加入 PATH，或放进 %LOCALAPPDATA%\\Programs；也可以用下方配置指定命令。',
+  'lspGuide.installOther': '把 {command} 加入 PATH；也可以用下方配置指定命令。',
+  'lspGuide.config': '2. 或指定命令路径',
+  'lspGuide.configPath': '配置文件：{path}',
+  'lspGuide.configNote': '写入 command（可选 args）后，重新打开该语言文件或重启会话即可生效。插件不会自动下载语言服务。',
+  'lspGuide.unsupported': '该语言目前只提供高亮/基础编辑。已支持外部语言服务的语言：Go、Java、Rust、C/C++、C#、Kotlin、Swift、Ruby、Lua、Dart、SQL；JS/TS、Python、PHP 使用内置或随包服务。',
+  'lspGuide.copyPath': '复制配置路径',
+  'lspGuide.copied': '配置路径已复制',
+  'lspGuide.gotIt': '知道了',
+  'lspGuide.noConfigPath': '未获取到配置文件路径',
   'status.languageReadyHint': '当前语言：{language}；语义服务：{server}（已就绪）。',
   'status.languageFormatter': '格式化：{tool}',
   'status.formatterMissing': '未安装',
@@ -612,6 +661,28 @@ const DICT_EN = {
   'session.status.question': 'Waiting answer',
   'dock.sessionsTitle': 'Switch session',
   'shortcuts.title': 'IDE Code shortcuts',
+  'shortcuts.tabKeys': 'Shortcuts',
+  'shortcuts.tabGuide': 'Getting started',
+  'shortcuts.guide.title': 'Get started in four steps',
+  'shortcuts.guide.open.title': 'Open a file',
+  'shortcuts.guide.open.desc': 'Use quick open to search by filename, or click a file in the explorer on the left.',
+  'shortcuts.guide.ai.title': 'Hand code to AI',
+  'shortcuts.guide.ai.desc': 'Select code and press {key} to insert it into the chat on the right, scoped to this workspace.',
+  'shortcuts.guide.changes.title': 'Review AI changes',
+  'shortcuts.guide.changes.desc': 'Use the Git panel or the status bar "AI changes" to review this turn and undo one file or the whole turn. Files you edited afterwards are never overwritten.',
+  'shortcuts.guide.commit.title': 'Save, commit, diagnose',
+  'shortcuts.guide.commit.desc': 'Press {save} to save; stage, write a message and commit in the Git panel; the Problems panel collects lint, type and language-server issues.',
+  'onboarding.title': 'Get started with IDE Code',
+  'onboarding.hint': 'Open a file, or ask the AI on the right to change this workspace.',
+  'onboarding.open.title': 'Open a file',
+  'onboarding.open.desc': 'Search and open a file in this project',
+  'onboarding.ai.title': 'Send code to AI',
+  'onboarding.ai.desc': 'Insert the selection as a reference into the chat on the right',
+  'onboarding.shortcuts.title': 'View shortcuts',
+  'onboarding.shortcuts.desc': 'Keybindings and the getting-started guide',
+  'onboarding.dismiss': "Don't show again",
+  'onboarding.aiNeedFile': 'Open a file and select code first, then press {key} to insert it into the chat on the right.',
+  'onboarding.aiNeedSelection': 'Select code in the editor first, then press {key} to insert it into the chat on the right.',
   'shortcuts.save': 'Save current file',
   'shortcuts.commit': 'Commit changes (in the message box)',
   'shortcuts.clearTerminal': 'Clear terminal',
@@ -653,8 +724,14 @@ const DICT_EN = {
   'quickOpen.empty': 'No matching files',
   'quickOpen.loading': 'Reading file list…',
   'commands.title': 'Command Palette',
-  'commands.placeholder': 'Type a command name',
+  'commands.placeholder': 'Type a command name or alias (e.g. commit, terminal, save)',
   'commands.empty': 'No matching commands',
+  'commands.group.common': 'Common',
+  'commands.group.edit': 'Edit',
+  'commands.group.navigate': 'Navigate',
+  'commands.group.view': 'View',
+  'commands.group.terminal': 'Terminal',
+  'commands.group.git': 'Git',
   'tasks.title': 'Run Task',
   'tasks.placeholder': 'Pick a task to run',
   'tasks.empty': 'This project has no runnable tasks',
@@ -785,6 +862,11 @@ const DICT_EN = {
   'ai.restoreAllConfirm': 'Restore the {count} files changed by this AI turn to their pre-turn versions? Files you edited after the turn make the whole restore refuse, so your changes are never overwritten.',
   'ai.restored': 'Undone',
   'ai.restoredAll': 'Turn undone',
+  'ai.turnsTitle': 'AI changes',
+  'ai.turnsEmpty': 'No completed AI turns yet.',
+  'ai.turnsHint': 'Changes are recorded at the start and end of every AI turn. Undo a file or the whole turn; files you edited afterwards are never overwritten.',
+  'ai.refresh': 'Refresh AI changes',
+  'ai.promptInserted': 'Inserted into the chat composer on the right. Review, then send.',
   'app.projectName': 'Workspace name',
   'app.parentFolder': 'Parent folder',
   'app.cancel': 'Cancel',
@@ -1089,6 +1171,22 @@ const DICT_EN = {
   'status.cap.none': 'syntax highlighting and regex definition search',
   'status.languageMissing': 'language server missing',
   'status.languageMissingHint': 'This language needs an external language server, but none is installed or configured.',
+  'lspGuide.title': 'Language server not connected',
+  'lspGuide.titleUnsupported': 'No semantic language server yet',
+  'lspGuide.current': 'Current language: {language}',
+  'lspGuide.missing': 'This language needs the external language server {server}, but it was not found on this machine.',
+  'lspGuide.install': '1. Install a language server',
+  'lspGuide.installMac': 'Add {command} to PATH or place it in /opt/homebrew/bin, /usr/local/bin, ~/go/bin or ~/.cargo/bin; you can also point to it in the config below.',
+  'lspGuide.installWin': 'Add the directory containing {command} (.exe/.cmd/.bat) to PATH or place it in %LOCALAPPDATA%\\Programs; you can also point to it in the config below.',
+  'lspGuide.installOther': 'Add {command} to PATH; you can also point to it in the config below.',
+  'lspGuide.config': '2. Or set the command path',
+  'lspGuide.configPath': 'Config file: {path}',
+  'lspGuide.configNote': 'After setting command (and optional args), reopen a file in this language or restart the session. The plugin never downloads language servers for you.',
+  'lspGuide.unsupported': 'This language currently has highlighting/basic editing only. External language servers are supported for Go, Java, Rust, C/C++, C#, Kotlin, Swift, Ruby, Lua, Dart and SQL; JS/TS, Python and PHP use built-in or bundled servers.',
+  'lspGuide.copyPath': 'Copy config path',
+  'lspGuide.copied': 'Config path copied',
+  'lspGuide.gotIt': 'Got it',
+  'lspGuide.noConfigPath': 'Config path is unavailable',
   'status.languageReadyHint': 'Current language: {language}; language server: {server} (ready).',
   'status.languageFormatter': 'Formatter: {tool}',
   'status.formatterMissing': 'not installed',
@@ -2904,6 +3002,37 @@ html[data-ide] .liang-skin-backdrop{display:none!important}
 .ide-footer-action:hover{background:var(--dsw-alias-bg-layer-2)}
 .ide-footer-action-label{overflow:hidden;text-overflow:ellipsis}
 .ide-panel-icon{border-radius:6px}
+.ide-firstrun-wrap{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;padding:24px;overflow:auto}
+.ide-firstrun{position:relative;width:min(720px,100%);display:flex;flex-direction:column;align-items:center;gap:8px;padding:26px 24px 22px;border:1px solid var(--ide-border);border-radius:14px;background:var(--ide-layer);box-shadow:0 18px 48px color-mix(in srgb,#000 12%,transparent)}
+.ide-firstrun-close{position:absolute;top:8px;right:8px}
+.ide-firstrun-title{font-size:17px;font-weight:600;margin-top:2px}
+.ide-firstrun-hint{font-size:12.5px;color:var(--ide-text-dim);text-align:center;max-width:560px;line-height:1.55}
+.ide-firstrun-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;width:100%;margin-top:12px}
+.ide-firstrun-card{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-height:132px;padding:13px 13px 11px;border:1px solid var(--ide-border);border-radius:10px;background:var(--ide-layer2);color:var(--ide-text);cursor:pointer;font:inherit;text-align:left;transition:border-color .15s,transform .15s,background .15s}
+.ide-firstrun-card:hover,.ide-firstrun-card:focus-visible{border-color:var(--ide-accent);background:var(--ide-hover);transform:translateY(-1px);outline:none}
+.ide-firstrun-card-icon{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;color:var(--ide-accent);background:color-mix(in srgb,var(--ide-accent) 15%,transparent)}
+.ide-firstrun-card-title{font-size:13px;font-weight:600}
+.ide-firstrun-card-desc{flex:1 1 auto;font-size:11.5px;line-height:1.5;color:var(--ide-text-dim)}
+.ide-composer-attention{animation:ide-composer-flash 1.1s ease-out;border-radius:10px}
+@keyframes ide-composer-flash{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ide-accent) 0%,transparent)}20%{box-shadow:0 0 0 3px color-mix(in srgb,var(--ide-accent) 55%,transparent)}100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ide-accent) 0%,transparent)}}
+.ide-modal-tabs{display:flex;gap:4px;padding:8px 12px 0;border-bottom:1px solid var(--ide-border)}
+.ide-modal-tab{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ide-text-dim);cursor:pointer;font:inherit;font-size:12.5px;padding:6px 10px 7px}
+.ide-modal-tab:hover{color:var(--ide-text)}
+.ide-modal-tab[data-active]{color:var(--ide-text);border-bottom-color:var(--ide-accent);font-weight:600}
+.ide-guide-intro{font-size:12px;color:var(--ide-text-dim);padding:8px 2px 4px;line-height:1.55}
+.ide-guide-step{display:flex;align-items:flex-start;gap:10px;padding:9px 2px;border-bottom:0.5px solid var(--ide-border)}
+.ide-guide-step:last-child{border-bottom:0}
+.ide-guide-num{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:color-mix(in srgb,var(--ide-accent) 16%,transparent);color:var(--ide-accent);font-size:11px;font-weight:600}
+.ide-guide-step-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;font-weight:600}
+.ide-guide-step-desc{font-size:11.5px;line-height:1.55;color:var(--ide-text-dim);margin-top:3px}
+.ide-picker-group{padding:7px 9px 3px;font-size:10.5px;font-weight:600;letter-spacing:.03em;color:var(--ide-text-dim)}
+.ide-lsp-guide{width:min(540px,92vw);color:var(--ide-solid-text,var(--dsw-alias-label-primary))}
+.ide-lsp-guide-body{display:flex;flex-direction:column;gap:7px;padding:13px 14px;overflow:auto;font-size:12px;line-height:1.55}
+.ide-lsp-guide-current{font-weight:600;font-size:12.5px}
+.ide-lsp-guide-text{color:var(--ide-text-dim)}
+.ide-lsp-guide-step{font-size:12px;font-weight:600;margin-top:4px}
+.ide-lsp-guide-code{margin:0;padding:9px 10px;border:1px solid var(--ide-border);border-radius:8px;background:var(--ide-layer2);color:var(--ide-text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all}
+.ide-empty.ide-empty-with-guide{height:auto;padding-bottom:6px}
 `
 
 /** 注入插件样式（幂等；unmount 时移除）。 */
@@ -3187,11 +3316,143 @@ G.Spinner = function Spinner() {
 G.Empty = function Empty(props) {
   return h(
     'div',
-    { className: 'ide-empty' },
+    { className: `ide-empty${typeof props.className === 'string' && props.className !== '' ? ` ${props.className}` : ''}` },
     props.icon === 'seal' ? h(G.Seal, { className: 'ide-seal' }) : props.icon ? h(G.Icon, { name: props.icon, size: 30 }) : null,
     props.title ? h('div', { className: 'ide-empty-title' }, props.title) : null,
     props.hint ? h('div', { className: 'ide-empty-hint' }, props.hint) : null,
     props.children ?? null,
+  )
+}
+
+/** 首次进入引导只记一个本地标记；读写失败（隐私模式等）当作未关闭。 */
+G.ONBOARDING_KEY = 'ide-code:onboarding:v1'
+G.onboarding = {
+  dismissed() {
+    try {
+      return localStorage.getItem(G.ONBOARDING_KEY) === '1'
+    } catch {
+      return false
+    }
+  },
+  dismiss() {
+    try {
+      localStorage.setItem(G.ONBOARDING_KEY, '1')
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  },
+  reset() {
+    try {
+      localStorage.removeItem(G.ONBOARDING_KEY)
+    } catch {
+      /* ignore */
+    }
+  },
+}
+
+/** 首次空编辑器引导：三张卡片分别打开文件、引导选区发给 AI、打开快捷键与上手指南。 */
+G.FirstRunGuide = function FirstRunGuide(props) {
+  const t = G.useT()
+  const keyOf = (action) => {
+    const entry = Array.isArray(G.SHORTCUTS) ? G.SHORTCUTS.find((item) => item.action === action) : null
+    return entry === undefined || entry === null ? '' : G.shortcutKeyText(entry)
+  }
+  const card = (id, icon, title, desc, keyHint, onClick) =>
+    h(
+      'button',
+      { type: 'button', className: 'ide-firstrun-card', 'data-card': id, onClick },
+      h('span', { className: 'ide-firstrun-card-icon' }, h(G.Icon, { name: icon, size: 18 })),
+      h('span', { className: 'ide-firstrun-card-title' }, title),
+      h('span', { className: 'ide-firstrun-card-desc' }, desc),
+      keyHint === '' ? null : h('kbd', { className: 'ide-kbd' }, keyHint),
+    )
+  return h(
+    'div',
+    { className: 'ide-firstrun-wrap' },
+    h(
+      'div',
+      { className: 'ide-firstrun' },
+      h(
+        G.IconButton,
+        { className: 'ide-firstrun-close', title: t('onboarding.dismiss'), onClick: props.onDismiss },
+        h(G.Icon, { name: 'close', size: 13 }),
+      ),
+      h(G.Seal, { size: 44 }),
+      h('div', { className: 'ide-firstrun-title' }, t('onboarding.title')),
+      h('div', { className: 'ide-firstrun-hint' }, t('onboarding.hint')),
+      h(
+        'div',
+        { className: 'ide-firstrun-cards' },
+        card('open', 'file', t('onboarding.open.title'), t('onboarding.open.desc'), keyOf('quickOpen'), props.onOpenFile),
+        card('ai', 'code', t('onboarding.ai.title'), t('onboarding.ai.desc'), keyOf('insertSelectionRef'), props.onAi),
+        card('shortcuts', 'keyboard', t('onboarding.shortcuts.title'), t('onboarding.shortcuts.desc'), keyOf('shortcutsDialog'), props.onShortcuts),
+      ),
+    ),
+  )
+}
+
+/** LSP 缺失引导：按平台给出安装位置、配置路径和可直接照抄的 JSON 片段。 */
+G.LspGuideDialog = function LspGuideDialog(props) {
+  const t = G.useT()
+  const info = props.info !== null && typeof props.info === 'object' ? props.info : {}
+  const mac = typeof G.isMacPlatform === 'function' && G.isMacPlatform() === true
+  const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  const language = String(info.language ?? '')
+  const server = String(info.server ?? '')
+  const command = String(info.command ?? '').trim() || server || 'language-server'
+  const base = command.split(/[\\/]/).pop() || command
+  const configPath = String(info.configPath ?? '')
+  const exampleCommand = win ? `C:\\Tools\\${base}.exe` : `/usr/local/bin/${base}`
+  const snippet = JSON.stringify({ [language || 'language']: { command: exampleCommand } }, null, 2)
+  const close = () => props.onClose?.()
+  const copyPath = () => {
+    try {
+      if (configPath !== '' && navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === 'function') {
+        void navigator.clipboard.writeText(configPath)
+        if (typeof G.refToast === 'function') G.refToast(t('lspGuide.copied'), 'ok')
+        return
+      }
+    } catch {
+      /* ignore */
+    }
+    if (typeof G.refToast === 'function') G.refToast(t('lspGuide.noConfigPath'), 'err')
+  }
+  return h(
+    'div',
+    { className: 'ide-branch-dialog-backdrop', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
+    h(
+      'div',
+      { className: 'ide-branch-dialog ide-lsp-guide', role: 'dialog', 'aria-modal': 'true', 'aria-label': t(info.unsupported === true ? 'lspGuide.titleUnsupported' : 'lspGuide.title'), onMouseDown: (event) => event.stopPropagation() },
+      h(
+        'div',
+        { className: 'ide-branch-dialog-head' },
+        h(G.Icon, { name: 'warn', size: 15 }),
+        h('span', { style: { flex: '1 1 auto' } }, t(info.unsupported === true ? 'lspGuide.titleUnsupported' : 'lspGuide.title')),
+        h(G.IconButton, { title: t('common.close'), onClick: close }, h(G.Icon, { name: 'close', size: 13 })),
+      ),
+      h(
+        'div',
+        { className: 'ide-lsp-guide-body' },
+        h('div', { className: 'ide-lsp-guide-current' }, t('lspGuide.current', { language: info.label ? `${info.label} (${language})` : language })),
+        info.unsupported === true
+          ? h('div', { className: 'ide-lsp-guide-text' }, t('lspGuide.unsupported'))
+          : [
+              h('div', { key: 'missing', className: 'ide-lsp-guide-text' }, t('lspGuide.missing', { server })),
+              h('div', { key: 'install-step', className: 'ide-lsp-guide-step' }, t('lspGuide.install')),
+              h('div', { key: 'install-text', className: 'ide-lsp-guide-text' }, t(mac ? 'lspGuide.installMac' : win ? 'lspGuide.installWin' : 'lspGuide.installOther', { command })),
+              h('div', { key: 'config-step', className: 'ide-lsp-guide-step' }, t('lspGuide.config')),
+              h('div', { key: 'config-path', className: 'ide-lsp-guide-text' }, t('lspGuide.configPath', { path: configPath || t('lspGuide.noConfigPath') })),
+              h('pre', { key: 'snippet', className: 'ide-lsp-guide-code' }, snippet),
+              h('div', { key: 'note', className: 'ide-lsp-guide-text' }, t('lspGuide.configNote')),
+            ],
+      ),
+      h(
+        'div',
+        { className: 'ide-modal-foot' },
+        info.unsupported === true ? null : h(G.Button, { onClick: copyPath }, t('lspGuide.copyPath')),
+        h(G.Button, { onClick: close }, t('lspGuide.gotIt')),
+      ),
+    ),
   )
 }
 

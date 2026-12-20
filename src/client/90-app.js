@@ -792,6 +792,10 @@ G.IdeApp = function IdeApp(props) {
   const [modal, setModal] = useState(null)
   const [tabMenu, setTabMenu] = useState(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [shortcutsTab, setShortcutsTab] = useState('keys')
+  const [aiTurnsOpen, setAiTurnsOpen] = useState(false)
+  const [lspGuide, setLspGuide] = useState(null)
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => (typeof G.onboarding?.dismissed === 'function' ? G.onboarding.dismissed() : false))
   /* 保存流水线两个开关（整理 / 自检）：状态栏可点，偏好存 localStorage */
   const [pipelinePrefs, setPipelinePrefs] = useState(() => (typeof G.savePipeline?.read === 'function' ? G.savePipeline.read() : { format: true, lint: true }))
   /* 当前工作区的语言服务状态：状态栏据此提示「仅高亮 / 缺哪个服务」，不静默降级 */
@@ -892,6 +896,7 @@ G.IdeApp = function IdeApp(props) {
     watch.settled = settled
     watch.chain = watch.chain.then(async () => {
       for (const task of tasks) await task()
+      setGitRefreshToken((token) => token + 1)
     })
   }, [sessionStatuses, currentSessionId, project?.root])
   const [sessionGroupOpen, setSessionGroupOpen] = useState({})
@@ -1826,6 +1831,59 @@ G.IdeApp = function IdeApp(props) {
     }
     return { text, detail: `${semanticLine} ${formatterLine}`, tone, language }
   }, [activeTab, t])
+
+  /** 语言服务状态栏 / 跳转失败共用入口：已就绪只给提示，缺失或未接入时打开安装引导。 */
+  const openLspGuide = useCallback(async (languageArg, silentReady = false) => {
+    const root = typeof project?.root === 'string' ? project.root : ''
+    if (root === '') {
+      G.refToast(t('app.noProject'), 'err')
+      return
+    }
+    const tabLanguage = activeTab !== null && activeTab.kind !== 'graph' && activeTab.kind !== 'history' && activeTab.kind !== 'diff'
+      ? (typeof activeTab.language === 'string' && activeTab.language !== '' ? activeTab.language : G.languageOfPath(activeTab.path))
+      : ''
+    const language = typeof languageArg === 'string' && languageArg !== '' ? languageArg : tabLanguage
+    if (language === '') {
+      G.refToast(t('status.languageNoFile'), 'err')
+      return
+    }
+    let status = null
+    try {
+      status = await G.api('lsp.status', { root })
+      setLanguageStatus(status ?? null)
+    } catch (error) {
+      G.refToast(G.errorText(error), 'err')
+      return
+    }
+    const capability = status?.capabilities?.[language] ?? IDE_LANGUAGE_CAPABILITIES[language] ?? { label: language, lsp: '', format: '' }
+    const server = (status?.servers ?? []).find((item) => item.language === language) ?? null
+    const builtin = capability.lsp === 'ts' || IDE_LSP_SERVERS[capability.lsp]?.builtin === true
+    if (builtin || (server !== null && server.available === true)) {
+      if (silentReady === true) return
+      const hint = languagePresentation(status)
+      G.refToast(hint === null ? t('status.languageReadyHint', { language, server: server?.server ?? capability.lsp ?? '' }) : hint.detail, 'info')
+      return
+    }
+    setLspGuide({
+      language,
+      label: server?.label ?? capability.label ?? language,
+      server: server?.server ?? capability.lsp ?? '',
+      command: server?.command ?? '',
+      configPath: status?.configPath ?? '',
+      unsupported: capability.lsp === '',
+      missing: server !== null && server.available !== true,
+    })
+  }, [project, activeTab, t, languagePresentation])
+
+  useEffect(() => {
+    if (G.bus === null || G.bus === undefined || typeof G.bus.on !== 'function') return undefined
+    const off = G.bus.on('lsp:definition-missing', (detail) => {
+      void openLspGuide(detail !== null && typeof detail === 'object' ? detail.language : undefined, true)
+    })
+    return () => {
+      if (typeof off === 'function') off()
+    }
+  }, [openLspGuide])
 
   useEffect(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
@@ -4066,7 +4124,20 @@ G.IdeApp = function IdeApp(props) {
       const entry = shortcuts.find((item) => item.action === action)
       return entry === undefined ? '' : G.shortcutKeyText(entry)
     }
-    setPicker({ kind: 'commands', items: entries.map(([action, labelKey]) => ({ id: action, label: t(labelKey), hint: hintOf(action) })), loading: false })
+    setPicker({
+      kind: 'commands',
+      items: entries.map((entry) => {
+        const [action, labelKey, group, aliases] = Array.isArray(entry) ? entry : [entry?.action, entry?.labelKey, entry?.group, entry?.aliases]
+        return {
+          id: action,
+          label: t(labelKey),
+          hint: hintOf(action),
+          group: t(`commands.group.${group ?? 'common'}`),
+          keywords: Array.isArray(aliases) ? aliases : [],
+        }
+      }),
+      loading: false,
+    })
   }, [t, cancelSymbolSearch])
 
   /** 把一条任务命令送进工作区终端，并记下它作为该项目的「上次任务」。 */
@@ -4349,22 +4420,7 @@ G.IdeApp = function IdeApp(props) {
     runTask: () => { void openTaskPicker() },
     rerunTask: () => { rerunTask() },
     languageStatus: () => {
-      const root = typeof project?.root === 'string' ? project.root : ''
-      if (root === '') {
-        G.refToast(t('app.noProject'), 'err')
-        return
-      }
-      G.api('lsp.status', { root }).then((value) => {
-        setLanguageStatus(value ?? null)
-        const hint = languagePresentation(value ?? null)
-        if (hint === null) {
-          G.refToast(t('status.languageNoFile'), 'err')
-          return
-        }
-        G.refToast(hint.detail, hint.tone === 'warn' ? 'err' : 'info')
-      }).catch((error) => {
-        G.refToast(error instanceof Error ? error.message : String(error), 'err')
-      })
+      void openLspGuide()
     },
     insertSelectionRef: () => {
       const controller = G.__ideEditorController
@@ -4399,9 +4455,10 @@ G.IdeApp = function IdeApp(props) {
         }
       }
       setBanner(t('ref.inserted'))
+      if (typeof G.focusComposer === 'function') G.focusComposer()
       window.setTimeout(() => { setBanner('') }, 2400)
     },
-  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, reopenClosedTab, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, project, t, activateTab, navigateHistory])
+  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, reopenClosedTab, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, openLspGuide, project, t, activateTab, navigateHistory])
 
   /** 选择器选中后的分派：文件 → 打开；命令 → 跑对应 handler；任务 → 丢进终端。 */
   const onPickerPick = useCallback((item) => {
@@ -4455,16 +4512,18 @@ G.IdeApp = function IdeApp(props) {
 
   /* 快捷键说明弹窗：Esc 关闭 */
   useEffect(() => {
-    if (shortcutsOpen !== true) return undefined
+    if (shortcutsOpen !== true && aiTurnsOpen !== true && lspGuide === null) return undefined
     const onKey = (event) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
       setShortcutsOpen(false)
+      setAiTurnsOpen(false)
+      setLspGuide(null)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [shortcutsOpen])
+  }, [shortcutsOpen, aiTurnsOpen, lspGuide])
 
   useEffect(() => {
     if (tabMenu === null) return undefined
@@ -4483,6 +4542,7 @@ G.IdeApp = function IdeApp(props) {
       G.refToast(t('context.insertFailed'), 'err')
       return
     }
+    if (typeof G.focusComposer === 'function') G.focusComposer()
     G.refToast(t('context.inserted'), 'ok')
   }, [t])
 
@@ -4491,6 +4551,7 @@ G.IdeApp = function IdeApp(props) {
     { id: 'explorer', icon: 'files', label: t('activity.explorer'), onClick: () => patchUi({ view: 'explorer', sidebarOpen: true }) },
     { id: 'search', icon: 'search', label: t('activity.search'), onClick: () => { patchUi({ view: 'search', sidebarOpen: true }); G.bus.emit('search:focus') } },
     { id: 'git', icon: 'git', label: t('activity.git'), badge: gitStatus?.changes?.length ?? 0, onClick: () => { patchUi({ view: 'git', sidebarOpen: true }); setGitRefreshToken((token) => token + 1) } },
+    { id: 'aiTurns', icon: 'sparkles', label: t('ai.turnsTitle'), onClick: () => { setAiTurnsOpen(true); setGitRefreshToken((token) => token + 1) } },
     { id: 'ssh', icon: 'server', label: t('activity.ssh'), onClick: () => { patchUi({ view: 'ssh', sidebarOpen: true }); setSshRefreshToken((token) => token + 1) } },
     {
       id: 'problems',
@@ -4660,6 +4721,36 @@ G.IdeApp = function IdeApp(props) {
           bootError !== '' ? h('div', { className: 'ide-error-banner', style: { margin: 0 } }, bootError) : null,
         )
       : null
+
+  const shortcutKeyOf = (action) => {
+    const entry = Array.isArray(G.SHORTCUTS) ? G.SHORTCUTS.find((item) => item.action === action) : null
+    return entry === undefined || entry === null ? '' : G.shortcutKeyText(entry)
+  }
+  /** 首次引导「选中代码发给 AI」卡片：没有文件/选区就说明下一步，不偷偷失败。 */
+  const onboardingAi = () => {
+    const key = shortcutKeyOf('insertSelectionRef')
+    if (typeof activePath !== 'string' || activePath === '') {
+      setBanner(t('onboarding.aiNeedFile', { key }))
+      void openPickerFiles()
+      return
+    }
+    const controller = G.__ideEditorController
+    const range = controller !== null && controller !== undefined && typeof controller.selectionRef === 'function' ? controller.selectionRef() : null
+    if (range === null || range === undefined) {
+      setBanner(t('onboarding.aiNeedSelection', { key }))
+      return
+    }
+    const start = Math.min(range.startLine, range.endLine)
+    const end = Math.max(range.startLine, range.endLine)
+    const suffix = start === end ? ` L${start}` : ` L${start}-${end}`
+    if (G.insertIntoComposer(`${G.mentionOfPath(activePath)}${suffix} `) !== true) {
+      setBanner(t('context.insertFailed'))
+      return
+    }
+    if (typeof G.focusComposer === 'function') G.focusComposer()
+    setBanner(t('ref.inserted'))
+    window.setTimeout(() => { setBanner('') }, 2400)
+  }
 
   const scheduleSessionSave = useCallback(() => {
     if (sessionSaveTimerRef.current !== null) window.clearTimeout(sessionSaveTimerRef.current)
@@ -4890,7 +4981,22 @@ G.IdeApp = function IdeApp(props) {
                 'div',
                 { className: 'ide-editor-host' },
                 activeTab === null
-                  ? h(G.Empty, { icon: 'seal', title: t('editor.noFile'), hint: t('editor.noFileHint') })
+                  ? (onboardingDismissed
+                      ? h(G.Empty, { icon: 'seal', title: t('editor.noFile'), hint: t('editor.noFileHint') })
+                      : h(
+                          'div',
+                          { style: { height: '100%', overflow: 'auto', display: 'flex', flexDirection: 'column' } },
+                          h(G.Empty, { className: 'ide-empty-with-guide', icon: 'seal', title: t('editor.noFile'), hint: t('editor.noFileHint') }),
+                          h(G.FirstRunGuide, {
+                            onOpenFile: () => { void openPickerFiles() },
+                            onAi: onboardingAi,
+                            onShortcuts: () => { setShortcutsTab('keys'); setShortcutsOpen(true) },
+                            onDismiss: () => {
+                              if (typeof G.onboarding?.dismiss === 'function') G.onboarding.dismiss()
+                              setOnboardingDismissed(true)
+                            },
+                          }),
+                        ))
                   : activeTab.kind === 'graph'
                     ? h(G.GitGraphView, {
                         root: project?.root ?? null,
@@ -5007,9 +5113,16 @@ G.IdeApp = function IdeApp(props) {
             className: 'ide-status-item',
             title: languageHint.detail,
             style: { border: 0, background: 'transparent', color: languageHint.tone === 'warn' ? '#e5c07b' : 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px', opacity: languageHint.tone === 'warn' ? 1 : 0.85 },
-            onClick: () => G.refToast(languageHint.detail, languageHint.tone === 'warn' ? 'err' : 'info'),
+            onClick: () => { void openLspGuide(languageHint.language) },
           }, languageHint.text)
         : null,
+      h('button', {
+        type: 'button',
+        className: 'ide-status-item',
+        title: t('ai.turnsTitle'),
+        style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px', opacity: 0.85 },
+        onClick: () => { setAiTurnsOpen(true); setGitRefreshToken((token) => token + 1) },
+      }, t('ai.turnsTitle')),
       /* 保存流水线开关：点一下切「整理 / 自检」，两个都关就退回原来的纯写盘 */
       typeof G.savePipeline?.read === 'function'
         ? h('span', { className: 'ide-status-item', title: t('editor.pipelineLabel') }, G.Icon ? h(G.Icon, { name: 'filter', size: 11 }) : null,
@@ -5457,10 +5570,25 @@ G.IdeApp = function IdeApp(props) {
     G.portal(modal === null ? null : renderModal()),
     G.portal(sessionsOpen ? renderSessionsDialog() : null),
     G.portal(shortcutsOpen ? renderShortcutsDialog() : null),
+    G.portal(aiTurnsOpen ? renderAiTurnsDialog() : null),
+    G.portal(lspGuide === null ? null : h(G.LspGuideDialog, { info: lspGuide, onClose: () => setLspGuide(null) })),
   )
 
   function renderShortcutsDialog() {
     const close = () => setShortcutsOpen(false)
+    const tab = shortcutsTab === 'guide' ? 'guide' : 'keys'
+    const step = (key, num, title, desc, keys) =>
+      h(
+        'div',
+        { key, className: 'ide-guide-step' },
+        h('span', { className: 'ide-guide-num' }, String(num)),
+        h(
+          'div',
+          { style: { flex: '1 1 auto', minWidth: 0 } },
+          h('div', { className: 'ide-guide-step-title' }, title, ...(keys ?? []).filter((item) => item !== '').map((item, index) => h('kbd', { key: `${key}-k${index}`, className: 'ide-kbd' }, item))),
+          h('div', { className: 'ide-guide-step-desc' }, desc),
+        ),
+      )
     return h(
       'div',
       { className: 'ide-modal-backdrop', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
@@ -5476,24 +5604,77 @@ G.IdeApp = function IdeApp(props) {
         ),
         h(
           'div',
+          { className: 'ide-modal-tabs', role: 'tablist' },
+          h('button', { type: 'button', role: 'tab', className: 'ide-modal-tab', 'data-active': tab === 'keys' ? '' : undefined, 'aria-selected': tab === 'keys', onClick: () => setShortcutsTab('keys') }, t('shortcuts.tabKeys')),
+          h('button', { type: 'button', role: 'tab', className: 'ide-modal-tab', 'data-active': tab === 'guide' ? '' : undefined, 'aria-selected': tab === 'guide', onClick: () => setShortcutsTab('guide') }, t('shortcuts.tabGuide')),
+        ),
+        h(
+          'div',
           { className: 'ide-modal-body', style: { gap: 0 } },
-          G.SHORTCUTS.map((entry) =>
+          tab === 'guide'
+            ? [
+                h('div', { key: 'guide-title', style: { fontSize: 13, fontWeight: 600, padding: '4px 2px 0' } }, t('shortcuts.guide.title')),
+                step('open', 1, t('shortcuts.guide.open.title'), t('shortcuts.guide.open.desc'), [shortcutKeyOf('quickOpen')]),
+                step('ai', 2, t('shortcuts.guide.ai.title'), t('shortcuts.guide.ai.desc', { key: shortcutKeyOf('insertSelectionRef') }), [shortcutKeyOf('insertSelectionRef')]),
+                step('changes', 3, t('shortcuts.guide.changes.title'), t('shortcuts.guide.changes.desc'), []),
+                step('commit', 4, t('shortcuts.guide.commit.title'), t('shortcuts.guide.commit.desc', { save: shortcutKeyOf('save') }), [shortcutKeyOf('save'), shortcutKeyOf('commands')]),
+                h('div', { key: 'guide-lsp', className: 'ide-guide-intro' }, t('lspGuide.unsupported')),
+              ]
+            : [
+                ...G.SHORTCUTS.map((entry) =>
             h(
               'div',
               { key: entry.action, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '7px 2px', borderBottom: '0.5px solid var(--ide-border)' } },
               h('span', { style: { flex: '1 1 auto', fontSize: 12.5 } }, t(entry.labelKey)),
               h('kbd', { className: 'ide-kbd' }, G.shortcutKeyText(entry)),
             ),
-          ),
-          h('div', { style: { padding: '12px 2px 4px', fontSize: 11, opacity: 0.7, letterSpacing: 0.4 } }, t('shortcuts.editorTitle')),
-          G.EDITOR_SHORTCUTS.map((entry) =>
+                ),
+                h('div', { key: 'editor-title', style: { padding: '12px 2px 4px', fontSize: 11, opacity: 0.7, letterSpacing: 0.4 } }, t('shortcuts.editorTitle')),
+                ...G.EDITOR_SHORTCUTS.map((entry) =>
             h(
               'div',
               { key: entry.labelKey, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '6px 2px', borderBottom: '0.5px solid var(--ide-border)' } },
               h('span', { style: { flex: '1 1 auto', fontSize: 12 } }, t(entry.labelKey)),
               h('kbd', { className: 'ide-kbd' }, G.isMacPlatform() ? entry.mac : entry.other),
             ),
-          ),
+                ),
+              ],
+        ),
+        h(
+          'div',
+          { className: 'ide-modal-foot' },
+          h(G.Button, { onClick: close }, t('common.close')),
+        ),
+      ),
+    )
+  }
+
+  function renderAiTurnsDialog() {
+    const close = () => setAiTurnsOpen(false)
+    return h(
+      'div',
+      { className: 'ide-modal-backdrop', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
+      h(
+        'div',
+        { className: 'ide-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('ai.turnsTitle'), style: { width: 'min(560px, 92vw)' } },
+        h(
+          'div',
+          { className: 'ide-modal-head' },
+          h(G.Icon, { name: 'sparkles', size: 14 }),
+          h('span', { style: { flex: '1 1 auto' } }, t('ai.turnsTitle')),
+          h(G.IconButton, { className: 'ide-modal-close', title: t('common.close'), onClick: close }, h(G.Icon, { name: 'close', size: 14 })),
+        ),
+        h(
+          'div',
+          { className: 'ide-modal-body', style: { gap: 8 } },
+          h(G.AiTurnsPanel, {
+            root: typeof project?.root === 'string' ? project.root : '',
+            refreshToken: gitRefreshToken,
+            showHint: true,
+            showEmpty: true,
+            showRefresh: true,
+            onRestored: () => setGitRefreshToken((token) => token + 1),
+          }),
         ),
         h(
           'div',
