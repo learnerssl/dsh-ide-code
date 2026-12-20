@@ -575,6 +575,12 @@ test('ideChatTitleOf：压缩空白并截断到 28 字符', () => {
   assert.ok(long.endsWith('…'))
 })
 
+test('ideChatTitleOf：按码点截断，不拆 emoji 代理对', () => {
+  const title = client.ideChatTitleOf('😀'.repeat(30))
+  assert.equal(title, `${'😀'.repeat(27)}…`)
+  assert.equal(Array.from(title).length, 28)
+})
+
 test('ideChatRelativeTime：刚刚 / 分钟 / 小时 / 日期', () => {
   const now = Date.now()
   assert.equal(client.ideChatRelativeTime(now - 5_000, now), '刚刚')
@@ -674,6 +680,14 @@ test('ideChatRequestMessages：过滤错误/空消息', () => {
   ])
 })
 
+test('ideChatRequestMessages：过滤已停止的半截回答', () => {
+  const messages = client.ideChatRequestMessages([
+    { role: 'assistant', content: '半截回答', stopped: true },
+    { role: 'user', content: '继续' },
+  ])
+  assert.deepEqual(messages, [{ role: 'user', content: '继续' }])
+})
+
 test('ideChatTrimConversation：条数/长度裁剪与字段保真', () => {
   const messages = []
   for (let index = 0; index < 200; index += 1) messages.push({ role: 'user', content: `m${index}` })
@@ -691,6 +705,16 @@ test('ideChatTrimConversation：条数/长度裁剪与字段保真', () => {
   assert.match(last.content, /已截断/)
   assert.equal(last.error, 'e')
   assert.equal(last.stopped, true)
+})
+
+test('ideChatTrimConversation：超长内容按码点截断', () => {
+  const trimmed = client.ideChatTrimConversation({
+    id: 'c-unicode',
+    title: 'emoji',
+    messages: [{ role: 'assistant', content: '😀'.repeat(60_005) }],
+    updatedAt: 1,
+  })
+  assert.equal(trimmed.messages[0].content, `${'😀'.repeat(60_000)}\n…（内容过长，已截断）`)
 })
 
 test('ideChatSanitizeStore：坏数据/重复 id/activeId 回落/上限 30', () => {
@@ -748,6 +772,16 @@ test('ideChatSaveStore / LoadStore：roundtrip 与配额回退', () => {
   // 坏 JSON 回落
   storage.setItem(client.ideChatStorageKey('/broken'), '{not json')
   assert.deepEqual(client.ideChatLoadStore('/broken'), { conversations: [], activeId: null })
+})
+
+test('ideChatSaveStore：配额降级后 activeId 指向保留会话', () => {
+  const storage = installFakeStorage()
+  const conversations = ['c1', 'c2', 'c3'].map((id) => ({ id, title: id, messages: [], updatedAt: 1 }))
+  storage.__failNextSet()
+  assert.equal(client.ideChatSaveStore('/repo', conversations, 'c3'), true)
+  const payload = JSON.parse(storage.__store.get(client.ideChatStorageKey('/repo')))
+  assert.deepEqual(payload.conversations.map((item) => item.id), ['c1', 'c2'])
+  assert.equal(payload.activeId, 'c1')
 })
 
 /* ══════════════════════════════════════════════════════════════════════ */

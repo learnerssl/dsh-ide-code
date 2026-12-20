@@ -204,7 +204,8 @@ export async function readTsLib(body) {
     content,
     language: 'typescript',
     absolutePath: absolute,
-    name: absolute.slice(absolute.lastIndexOf('/') + 1),
+    /* Windows 上 path.resolve 返回反斜杠绝对路径，硬编码 '/' 会把整条路径当 name（lastIndexOf 返回 -1） */
+    name: absolute.slice(absolute.lastIndexOf(sep) + 1),
   }
 }
 

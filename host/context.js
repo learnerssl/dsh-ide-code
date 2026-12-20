@@ -9,8 +9,9 @@
  *
  * 鉴权复用 Harness 的 connection 服务（0.3 起是 admit，旧的 requestRejection 已移除），是本机已登录浏览器才能用。
  */
-import { appendFileSync, createReadStream } from 'node:fs'
+import { appendFileSync, createReadStream, realpathSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { extname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -164,7 +165,7 @@ export function localRequestAllowed(req) {
   } catch {
     return false
   }
-  if (hostname !== 'localhost' && hostname !== '[::1]' && !hostname.startsWith('127.')) return false
+  if (hostname !== 'localhost' && hostname !== '[::1]' && (isIP(hostname) !== 4 || !hostname.startsWith('127.'))) return false
   const origin = req.headers.origin
   try {
     return origin === undefined || new URL(origin).host === host
@@ -211,8 +212,11 @@ export class ProjectRegistry {
   }
 
   forget(root) {
-    this.#projects.delete(root)
-    this.#order = this.#order.filter((item) => item !== root)
+    let canonical = root
+    try { canonical = this.ensure(root).root } catch { /* 未登记时保持原值，forget 本身保持幂等 */ }
+    this.#projects.delete(canonical)
+    this.#order = this.#order.filter((item) => item !== canonical)
+    return canonical
   }
 
   /** 校验并返回项目根；root 必须是白名单内目录。 */
@@ -225,10 +229,18 @@ export class ProjectRegistry {
       let candidate = root
       try { candidate = resolve(normalize(root)) } catch { /* 非法路径保持原样，下面按未打开处理 */ }
       found = this.#projects.get(candidate)
-      if (found === undefined && process.platform === 'win32') {
-        const lower = candidate.toLowerCase()
-        for (const [key, project] of this.#projects) {
-          if (resolve(normalize(key)).toLowerCase() === lower) { found = project; break }
+      if (found === undefined && (process.platform === 'win32' || process.platform === 'darwin')) {
+        /* darwin 的 APFS 常大小写不敏感但保留输入大小写；realpath 失败不给不存在的路径开折叠后门。 */
+        let canonical = ''
+        try {
+          canonical = realpathSync(candidate)
+          found = this.#projects.get(canonical)
+        } catch { /* realpath 失败时仅 Windows 保留历史折叠 */ }
+        if (found === undefined && (process.platform === 'win32' || (process.platform === 'darwin' && canonical !== ''))) {
+          const lower = (canonical === '' ? candidate : canonical).toLowerCase()
+          for (const [key, project] of this.#projects) {
+            if (resolve(normalize(key)).toLowerCase() === lower) { found = project; break }
+          }
         }
       }
     }
@@ -459,7 +471,13 @@ export function createRouter(ctx) {
             socket.destroy()
             return
           }
-          await ensureFresh()
+          /* 模块首次加载失败时 ensureFresh 会抛；upgrade 无 try/catch 会留下挂起的 socket + unhandled rejection */
+          try {
+            await ensureFresh()
+          } catch {
+            socket.destroy()
+            return
+          }
           const url = new URL(req.url ?? '/', 'http://dsh.local')
           const channel = url.searchParams.get('channel')
           const route = scope.sockets.find((item) => item.channel === channel)

@@ -35,16 +35,23 @@ G.mentionOfPath = function mentionOfPath(path) {
   const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
   const rel = win ? raw.replace(/\\/g, '/') : raw
   if (rel === '') return ''
-  return /\s/u.test(rel) ? `@"${rel}"` : `@${rel}`
+  /* 只有空格/引号/控制字符才需要加引号；字面反斜杠（macOS/Linux 合法文件名）本身不触发，
+     一旦加引号才用 JSON 转义其中的引号/反斜杠/控制字符。 */
+  const needsQuote = /\s/u.test(rel) || /["\u0000-\u001f]/u.test(rel)
+  return needsQuote ? `@"${JSON.stringify(rel).slice(1, -1)}"` : `@${rel}`
 }
 
 /** 两个工作区路径是否指向同一目录（Windows 盘符/路径大小写不敏感，尾斜杠不算差异）。 */
 G.sameWorkspacePath = function sameWorkspacePath(left, right) {
-  const norm = (value) => String(value ?? '').trim().replace(/\\/g, '/').replace(/\/+$/u, '')
+  const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  const norm = (value) => {
+    const text = String(value ?? '').trim()
+    return (win ? text.replace(/\\/g, '/') : text).replace(/\/+$/u, '')
+  }
   const a = norm(left)
   const b = norm(right)
   if (a === '' || b === '') return false
-  return /^(?:[A-Za-z]:\/|\/\/)/u.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b
+  return win ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 /** 选区引用附带当前编辑器缓冲里的文本，未保存修改也能准确交给 AI；超长截断。 */
@@ -189,7 +196,17 @@ G.insertIntoComposer = function insertIntoComposer(text) {
         const input = conversation.input.for(actx)
         const snapshot = input?.state?.getSnapshot?.()
         if (snapshot !== undefined && input !== null && input !== undefined) {
-          const offset = String(snapshot.draft ?? '').length
+          const end = String(snapshot.draft ?? '').length
+          let offset = end
+          try {
+            if (typeof input.caretSpan === 'function') {
+              const caret = input.caretSpan()
+              const caretEnd = caret ? Number(caret.end) : NaN
+              if (Number.isFinite(caretEnd)) offset = Math.min(Math.max(0, caretEnd), end)
+            }
+          } catch {
+            /* ignore */
+          }
           const span = { start: offset, end: offset, draftRev: snapshot.draftRev }
           if (typeof input.insertText === 'function' && input.insertText(text, span) === true) {
             G.flashComposer()

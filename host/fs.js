@@ -55,6 +55,18 @@ function isUtf8(bytes) {
   }
 }
 
+/** 读满前缀或到 EOF：单次 FileHandle.read 允许短读，不能假定一次调用拿满。 */
+async function readPrefix(handle, length) {
+  const buffer = Buffer.alloc(length)
+  let offset = 0
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, offset)
+    if (bytesRead <= 0) break
+    offset += bytesRead
+  }
+  return buffer.subarray(0, offset)
+}
+
 /** 把路径移入系统回收站（macOS 废纸篓 / Windows 回收站 / Linux Trash）。 */
 export async function moveToTrash(absolute) {
   /* glob: false：按字面路径处理，文件名里的 [ ] * ? 不按通配符展开 */
@@ -119,6 +131,7 @@ export function languageOf(path) {
   if (/^\.?gitignore$/i.test(base) || /^\.?env(?:\.|$)/i.test(base)) return 'plaintext'
   if (/\.blade\.php$/i.test(base)) return 'blade'
   if (/\.html\.liquid$/i.test(base)) return 'liquid'
+  if (/\.j2\.html$/i.test(base)) return 'jinja'
   /* 以点开头的 JSON/INI/R 配置文件名（Monaco/json 默认支持这些） */
   if (/^\.(?:babelrc|eslintrc|jshintrc|jscsrc|bowerrc)$/i.test(base)) return 'json'
   if (/^\.gitconfig$/i.test(base)) return 'ini'
@@ -228,6 +241,18 @@ export function safeUploadName(rawName, platform = process.platform) {
   base = base.trim()
   if (platform === 'win32' && WINDOWS_RESERVED_NAME.test(base.split('.')[0].trim())) base = `_${base}`
   return base === '' || base === '.' || base === '..' ? 'file' : base
+}
+
+/** Windows 保留设备名在任何路径段都会落进设备命名空间，进系统调用前挡掉。 */
+function assertNoWindowsReservedSegment(raw) {
+  if (process.platform !== 'win32') return
+  for (const segment of String(raw).split(/[\\/]/)) {
+    /* COM1:hidden 这类设备命名空间/ADS 形式不是合法相对路径段，直接拒绝 */
+    if (segment.includes(':')) throw new ApiError('path-invalid', '路径包含 Windows 非法字符', 400)
+    if (WINDOWS_RESERVED_NAME.test(segment.split('.')[0].trim())) {
+      throw new ApiError('path-invalid', '路径包含 Windows 保留设备名', 400)
+    }
+  }
 }
 
 /** 把项目内文件/文件夹路径写进系统剪贴板（file URL），供另一个IDE编程实例/系统粘贴。 */
@@ -833,9 +858,7 @@ export function register(router, env) {
     const tooLarge = info.size > TEXT_LIMIT
     const handle = await open(absolute, 'r')
     try {
-      const buffer = Buffer.alloc(Math.min(info.size, tooLarge ? 4096 : TEXT_LIMIT))
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-      const bytes = buffer.subarray(0, bytesRead)
+      const bytes = await readPrefix(handle, Math.min(info.size, tooLarge ? 4096 : TEXT_LIMIT))
       const binary = bytes.includes(0)
       const notUtf8 = binary !== true && tooLarge !== true && isUtf8(bytes) !== true
       return {
@@ -882,12 +905,12 @@ export function register(router, env) {
     const absolute = await resolveProjectPath(root, body.path)
     const current = await stat(absolute).catch(() => undefined)
     if (current === undefined) throw new ApiError('not-found', '文件不存在', 404)
+    const tooLarge = current.size > TEXT_LIMIT
     const handle = await open(absolute, 'r')
     let buffer
     try {
-      buffer = Buffer.alloc(Math.min(current.size, TEXT_LIMIT))
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-      buffer = buffer.subarray(0, bytesRead)
+      /* revision 必须与 fs.read 同源：超限文件只读 4096 前缀，否则期望 revision 永远不匹配 */
+      buffer = await readPrefix(handle, Math.min(current.size, tooLarge ? 4096 : TEXT_LIMIT))
     } finally {
       await handle.close()
     }
@@ -895,8 +918,10 @@ export function register(router, env) {
     if (typeof body.expectedRevision === 'string' && body.expectedRevision !== revision) {
       throw new ApiError('revision-conflict', '文件已在磁盘上被修改，请重新打开后再保存', 409)
     }
+    /* 超限文件按前缀展示，整文件写入会把原文截断成前缀，必须先拒绝 */
+    if (tooLarge) throw new ApiError('too-large', `文件过大（文本保存上限 ${TEXT_LIMIT} 字节）`, 409)
     /* 源文件不是 UTF-8（GBK/UTF-16/二进制）时拒绝写入：放行等于用一堆 U+FFFD 覆盖原文 */
-    if (current.size <= TEXT_LIMIT && buffer.length > 0 && isUtf8(buffer) !== true) {
+    if (buffer.length > 0 && isUtf8(buffer) !== true) {
       throw new ApiError('not-utf8', '源文件不是 UTF-8 编码，保存会损坏内容，已阻止写入', 409)
     }
     /* 软链写穿到真实目标（保留链接本身），并沿用原文件权限位：直接 rename 临时文件
@@ -925,6 +950,7 @@ export function register(router, env) {
   router.method('fs.create', async (body) => {
     const root = await projectOf(env, body)
     dropQuickFiles(root)
+    assertNoWindowsReservedSegment(body.path)
     const absolute = await resolveProjectPath(root, body.path, { create: true })
     if (body.kind === 'dir') {
       await mkdir(absolute)
@@ -941,6 +967,8 @@ export function register(router, env) {
   router.method('fs.rename', async (body) => {
     const root = await projectOf(env, body)
     dropQuickFiles(root)
+    assertNoWindowsReservedSegment(body.path)
+    assertNoWindowsReservedSegment(body.nextPath)
     const source = await resolveProjectPath(root, body.path)
     const target = await resolveProjectPath(root, body.nextPath, { create: true })
     const occupied = await access(target, constants.F_OK).then(() => true, () => false)
@@ -972,6 +1000,7 @@ export function register(router, env) {
     const info = await stat(targetDir)
     if (!info.isDirectory()) throw new ApiError('not-dir', '目标不是目录', 400)
     const copied = []
+    const failed = []
     for (const raw of body.from) {
       if (typeof raw !== 'string' || raw === '') continue
       const source = await resolveProjectPath(root, raw)
@@ -989,7 +1018,8 @@ export function register(router, env) {
       let name = base
       let target = join(targetDir, name)
       let suffix = 1
-      while (await stat(target).then(() => true, () => false)) {
+      /* lstat：同名悬空软链也视为已占用，否则 cp 会撞 EEXIST 中断整批复制 */
+      while (await lstat(target).then(() => true, () => false)) {
         const dot = base.lastIndexOf('.')
         const stem = dot > 0 ? base.slice(0, dot) : base
         const ext = dot > 0 ? base.slice(dot) : ''
@@ -998,10 +1028,14 @@ export function register(router, env) {
         suffix += 1
         if (suffix > 200) throw new ApiError('copy-name-failed', '无法生成目标文件名', 500)
       }
-      await cp(source, target, { recursive: true, errorOnExist: true, force: false })
-      copied.push({ from: raw, to: relativePath(root, target) })
+      try {
+        await cp(source, target, { recursive: true, errorOnExist: true, force: false })
+        copied.push({ from: raw, to: relativePath(root, target) })
+      } catch (error) {
+        failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
+      }
     }
-    return { copied }
+    return { copied, failed }
   })
 
   /** 把系统剪贴板里复制的文件/文件夹粘贴进项目目录（Finder/资源管理器复制，支持多选和文件夹）。 */
@@ -1022,6 +1056,18 @@ export function register(router, env) {
         failed.push({ from: raw, error: '文件不存在' })
         continue
       }
+      /* 大小写别名/软链会让字面路径比较失效，按真实路径从两端判包含 */
+      const normalizeReal = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
+      const [realSource, realTargetDir] = await Promise.all([
+        realpath(source).catch(() => source),
+        realpath(targetDir).catch(() => targetDir),
+      ])
+      const sourceKey = normalizeReal(realSource)
+      const targetKey = normalizeReal(realTargetDir)
+      if (sourceInfo.isDirectory() && (targetKey === sourceKey || targetKey.startsWith(`${sourceKey}${sep}`))) {
+        failed.push({ from: raw, error: '不能把文件夹复制到自身内部' })
+        continue
+      }
       const base = basename(source) || 'item'
       let name = base
       let target = join(targetDir, name)
@@ -1031,11 +1077,6 @@ export function register(router, env) {
         target = join(targetDir, name)
         suffix += 1
         if (suffix > 200) throw new ApiError('copy-name-failed', '无法生成目标文件名', 500)
-      }
-      /* 不允许把目标目录本身/其祖先复制进自己里面 */
-      if (source === targetDir || (sourceInfo.isDirectory() && target.startsWith(source + sep))) {
-        failed.push({ from: raw, error: '不能把文件夹复制到自身内部' })
-        continue
       }
       try {
         await cp(source, target, { recursive: true, errorOnExist: true, force: false })
@@ -1660,15 +1701,24 @@ export function register(router, env) {
       if (data.length > 40 * 1024 * 1024) throw new ApiError('too-large', `文件过大（单个文件上限 40MB）：${safeBase}`, 400)
       let target = join(dir, safeBase)
       let suffix = 1
-      while (await stat(target).then(() => true, () => false)) {
-        const dot = safeBase.lastIndexOf('.')
-        const stem = dot > 0 ? safeBase.slice(0, dot) : safeBase
-        const ext = dot > 0 ? safeBase.slice(dot) : ''
-        target = join(dir, `${stem} 副本${suffix > 1 ? ` ${suffix}` : ''}${ext}`)
-        suffix += 1
-        if (suffix > 500) throw new ApiError('upload-name-failed', '无法生成目标文件名', 500)
+      /* wx 本身就是原子占位：EEXIST 说明并发抢到同名，回循环改名，不把裸 EEXIST 抛成 500 */
+      for (;;) {
+        try {
+          await writeFile(target, data, { flag: 'wx' })
+          break
+        } catch (error) {
+          if (error !== null && typeof error === 'object' && error.code === 'EEXIST') {
+            if (suffix >= 500) throw new ApiError('upload-name-failed', '无法生成目标文件名', 409)
+            const dot = safeBase.lastIndexOf('.')
+            const stem = dot > 0 ? safeBase.slice(0, dot) : safeBase
+            const ext = dot > 0 ? safeBase.slice(dot) : ''
+            target = join(dir, `${stem} 副本${suffix > 1 ? ` ${suffix}` : ''}${ext}`)
+            suffix += 1
+            continue
+          }
+          throw new ApiError('upload-failed', `写入失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}`, 409)
+        }
       }
-      await writeFile(target, data, { flag: 'wx' })
       written.push({ path: relativePath(root, target), size: data.length })
     }
     return { written }

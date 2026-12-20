@@ -258,6 +258,13 @@ try {
     detail = error instanceof Error ? error.message : String(error)
   }
   check('语言映射：客户端 languageOfPath 与 host LANG_BY_EXT 一致', ok, detail)
+  try {
+    const hostLanguage = (await import('../host/fs.js')).languageOf
+    const cases = [['x.blade.php', 'blade'], ['x.html.liquid', 'liquid'], ['x.j2.html', 'jinja']]
+    check('复合扩展名在客户端与 host 同解', cases.every(([path, language]) => typeof G?.languageOfPath === 'function' && G.languageOfPath(path) === language && hostLanguage(path) === language))
+  } catch (error) {
+    check('复合扩展名在客户端与 host 同解', false, error instanceof Error ? error.message : String(error))
+  }
 }
 
 /* ── 品牌徽标与 icon.svg 同步：Seal 的几何/配色必须逐项等于仓库根 icon.svg ── */
@@ -1267,6 +1274,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
       check('sameWorkspacePath Windows 忽略盘符大小写与分隔符', G3.sameWorkspacePath('C:\\Work\\Repo\\', 'c:/work/repo') === true && G3.sameWorkspacePath('C:\\Work\\Repo', 'C:\\Work\\Other') === false)
       G3.isWindowsPlatform = () => false
       check('sameWorkspacePath 非 Windows 保留大小写并忽略尾斜杠', G3.sameWorkspacePath('/Users/A/Repo/', '/Users/A/Repo') === true && G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/repo') === false)
+      check('sameWorkspacePath 非 Windows 不把字面反斜杠当分隔符', G3.sameWorkspacePath('/Users/me/p\\A', '/Users/me/p/A') === false)
     } finally {
       G3.isWindowsPlatform = wins
     }

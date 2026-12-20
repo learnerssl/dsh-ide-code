@@ -4,12 +4,34 @@
  * 不启动 Host，直接调用 fs 模块注册的 handler。
  * 用法：node scripts/selftest-fs-fixes.mjs
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { promisify } from 'node:util'
+import { pathToFileURL } from 'node:url'
 
-import * as fs from '../host/fs.js'
-import { ProjectRegistry } from '../host/context.js'
+/* 剪贴板读取走系统命令；用桩喂路径，测试不碰真实剪贴板 */
+const require = createRequire(import.meta.url)
+const childProcess = require('node:child_process')
+const clipboardSources = { value: [] }
+const originalExecFile = childProcess.execFile
+const originalCommand = promisify(originalExecFile)
+const stubExecFile = (...args) => originalExecFile(...args)
+stubExecFile[promisify.custom] = (command, args, options) => {
+  if (command === 'osascript' || (command === 'powershell' && Array.isArray(args) && args.some((arg) => String(arg).includes('GetFileDropList')))) {
+    return Promise.resolve({ stdout: JSON.stringify(clipboardSources.value), stderr: '' })
+  }
+  if (command === 'wl-paste' || command === 'xclip') {
+    const urls = clipboardSources.value.map((path) => pathToFileURL(path).href)
+    return Promise.resolve({ stdout: urls.join('\n') + (urls.length === 0 ? '' : '\n'), stderr: '' })
+  }
+  return originalCommand(command, args, options)
+}
+childProcess.execFile = stubExecFile
+
+const fs = await import('../host/fs.js')
+const { ProjectRegistry } = await import('../host/context.js')
 
 let passed = 0
 let failed = 0
@@ -55,6 +77,24 @@ const rejectedCode = async (promise) => {
     return 'resolved'
   } catch (error) {
     return error?.code ?? String(error)
+  }
+}
+const rejectedError = async (promise) => {
+  try {
+    await promise
+    return null
+  } catch (error) {
+    return error
+  }
+}
+const withPlatform = async (platform, task) => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { configurable: true, value: platform })
+  try {
+    return await task()
+  } finally {
+    if (descriptor) Object.defineProperty(process, 'platform', descriptor)
+    else delete process.platform
   }
 }
 
@@ -149,7 +189,59 @@ try {
   const draftAbsolute = await rejectedCode(call('fs.draftSave', { root, path: 'C:\\Windows\\x.txt', content: 'no' }))
   const readAbsolute = await rejectedCode(call('fs.read', { root, path: 'C:\\Windows\\x.txt' }))
   check('反斜杠越界与 Windows 绝对路径被拒绝', draftTraversal === 'path-invalid' && readTraversal === 'path-outside' && draftAbsolute === 'path-invalid' && readAbsolute === 'path-invalid', JSON.stringify({ draftTraversal, readTraversal, draftAbsolute, readAbsolute }))
+
+  console.log('fs.write 大文件拒绝覆盖')
+  const largeRel = 'large.txt'
+  const largeBytes = Buffer.alloc(4 * 1024 * 1024 + 1, 0x61)
+  writeFileSync(join(root, largeRel), largeBytes)
+  const largeRead = await call('fs.read', { root, path: largeRel })
+  const largeError = await rejectedError(call('fs.write', { root, path: largeRel, content: 'short\n', expectedRevision: largeRead.revision }))
+  check('fs.write 对超限文件返回 too-large 且保留原文', largeError?.code === 'too-large' && largeError?.status === 409 && (await call('fs.stat', { root, path: largeRel })).size === largeBytes.length, JSON.stringify({ code: largeError?.code, status: largeError?.status, size: largeBytes.length }))
+
+  console.log('fs.pasteClipboard 拒绝别名绕过的自身复制')
+  mkdirSync(join(root, 'paste-src', 'inner'), { recursive: true })
+  writeFile('paste-src/note.txt', 'paste\n')
+  clipboardSources.value = [join(root, 'paste-src')]
+  let symlinkAliasReady = true
+  try {
+    symlinkSync(join(root, 'paste-src', 'inner'), join(root, 'paste-alias'), 'dir')
+  } catch {
+    symlinkAliasReady = false
+  }
+  if (symlinkAliasReady) {
+    const pasted = await call('fs.pasteClipboard', { root, to: 'paste-alias' })
+    check('符号链接别名指向源内子目录被拒绝', pasted.copied.length === 0 && pasted.failed.length === 1 && pasted.failed[0].error === '不能把文件夹复制到自身内部' && !existsSync(join(root, 'paste-src', 'inner', 'paste-src')), JSON.stringify(pasted))
+    rmSync(join(root, 'paste-src', 'inner', 'paste-src'), { recursive: true, force: true })
+  } else {
+    check('符号链接别名指向源内子目录被拒绝', true, 'skip: symlink unavailable')
+  }
+  if (existsSync(join(root, 'PASTE-SRC', 'inner'))) {
+    const pasted = await call('fs.pasteClipboard', { root, to: 'PASTE-SRC/inner' })
+    check('大小写别名指向源内子目录被拒绝', pasted.copied.length === 0 && pasted.failed.length === 1 && pasted.failed[0].error === '不能把文件夹复制到自身内部' && !existsSync(join(root, 'paste-src', 'inner', 'paste-src')), JSON.stringify(pasted))
+    rmSync(join(root, 'paste-src', 'inner', 'paste-src'), { recursive: true, force: true })
+  } else {
+    check('大小写别名指向源内子目录被拒绝', true, 'skip: case-sensitive fs')
+  }
+  clipboardSources.value = []
+
+  console.log('fs.upload 并发同名文件')
+  mkdirSync(join(root, 'upload-race'), { recursive: true })
+  const uploadBody = { root, dir: 'upload-race', files: [{ name: 'same.txt', data: Buffer.from('same\n').toString('base64') }] }
+  const uploads = await Promise.allSettled([call('fs.upload', uploadBody), call('fs.upload', uploadBody)])
+  const uploadPaths = uploads.flatMap((item) => item.status === 'fulfilled' ? item.value.written.map((row) => row.path) : [])
+  check('并发上传同名文件自动改名且不抛裸 EEXIST', uploads.every((item) => item.status === 'fulfilled') && uploadPaths.includes('upload-race/same.txt') && uploadPaths.includes('upload-race/same 副本.txt') && read('upload-race/same.txt') === 'same\n' && read('upload-race/same 副本.txt') === 'same\n', JSON.stringify(uploads.map((item) => item.status === 'fulfilled' ? item.value : item.reason?.code ?? String(item.reason))))
+
+  console.log('Windows 保留设备名在 win32 桩下拒绝')
+  mkdirSync(join(root, 'reserved'), { recursive: true })
+  const reservedCreate = await withPlatform('win32', () => rejectedError(call('fs.create', { root, path: 'reserved/CON.txt' })))
+  check('fs.create 拒绝 CON.txt', reservedCreate?.code === 'path-invalid' && reservedCreate?.status === 400 && !existsSync(join(root, 'reserved', 'CON.txt')), JSON.stringify({ code: reservedCreate?.code, status: reservedCreate?.status }))
+  writeFile('reserved/source.txt', 'rename\n')
+  const reservedRename = await withPlatform('win32', () => rejectedError(call('fs.rename', { root, path: 'reserved/source.txt', nextPath: 'reserved/NUL.txt' })))
+  check('fs.rename 拒绝 NUL.txt', reservedRename?.code === 'path-invalid' && reservedRename?.status === 400 && existsSync(join(root, 'reserved', 'source.txt')) && !existsSync(join(root, 'reserved', 'NUL.txt')), JSON.stringify({ code: reservedRename?.code, status: reservedRename?.status }))
+  const normalCreate = await withPlatform('win32', () => call('fs.create', { root, path: 'reserved/container.txt' }))
+  check('win32 桩下普通文件名仍可创建', normalCreate.path === 'reserved/container.txt' && existsSync(join(root, 'reserved', 'container.txt')), JSON.stringify(normalCreate))
 } finally {
+  childProcess.execFile = originalExecFile
   rmSync(sandbox, { recursive: true, force: true })
 }
 

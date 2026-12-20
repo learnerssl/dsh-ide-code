@@ -23,7 +23,7 @@ function within(root, target) {
 function samePath(a, b) {
   const left = resolve(a)
   const right = resolve(b)
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+  return process.platform === 'win32' || process.platform === 'darwin' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
 /** IDE 自己管理的 worktree 只落在用户目录下的固定根，删除时也必须在这里。 */
@@ -75,6 +75,11 @@ function isGitPath(path) {
   if (typeof path !== 'string' || path === '' || path.includes('\0') || path.includes('\\')) return false
   if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return false
   return !path.split('/').some((part) => part === '..')
+}
+
+/** git pathspec 默认把 [ ] * ? 当通配符；字面文件名必须加 :(literal)，否则会命中错误文件造成误还原/误暂存。 */
+function literal(path) {
+  return `:(literal)${path}`
 }
 
 async function git(root, args, timeout = 30_000) {
@@ -407,20 +412,20 @@ export function register(router, env) {
 
   router.method('git.stage', async (body) => {
     const { root } = await repoContext(env, body)
-    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => typeof item === 'string' && item !== '') : []
+    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
     if (paths.length === 0) throw badRequest('paths is required')
-    await git(root, ['add', '--', ...paths])
+    await git(root, ['add', '--', ...paths.map(literal)])
     return { ok: true }
   })
 
   router.method('git.unstage', async (body) => {
     const { root } = await repoContext(env, body)
-    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => typeof item === 'string' && item !== '') : []
+    const paths = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
     if (paths.length === 0) throw badRequest('paths is required')
     try {
-      await git(root, ['restore', '--staged', '--', ...paths])
+      await git(root, ['restore', '--staged', '--', ...paths.map(literal)])
     } catch {
-      await git(root, ['reset', '-q', 'HEAD', '--', ...paths])
+      await git(root, ['reset', '-q', 'HEAD', '--', ...paths.map(literal)])
     }
     return { ok: true }
   })
@@ -498,7 +503,7 @@ export function register(router, env) {
     const removed = []
     const tracked = []
     for (const path of paths) {
-      const isTracked = (await git(root, ['ls-files', '--error-unmatch', '--', path]).catch(() => '')).trim() !== ''
+      const isTracked = (await git(root, ['ls-files', '--error-unmatch', '--', literal(path)]).catch(() => '')).trim() !== ''
       if (isTracked) {
         tracked.push(path)
         continue
@@ -517,9 +522,9 @@ export function register(router, env) {
     }
     if (tracked.length > 0) {
       try {
-        await git(root, ['restore', '--worktree', '--', ...tracked], 60_000)
+        await git(root, ['restore', '--worktree', '--', ...tracked.map(literal)], 60_000)
       } catch {
-        await git(root, ['checkout', '--', ...tracked], 60_000)
+        await git(root, ['checkout', '--', ...tracked.map(literal)], 60_000)
       }
     }
     return { ok: true, removed }
@@ -531,10 +536,12 @@ export function register(router, env) {
     try {
       await git(root, ['reset', '--soft', 'HEAD~1'], 60_000)
     } catch (error) {
-      /* detach 状态下 HEAD 是直接引用，update-ref -d HEAD 会删掉 .git/HEAD 文件自身、毁掉仓库。
-         只有 attached（符号引用指向分支）时才能用 update-ref -d 制造 unborn 分支；detach 直接报错。 */
+      /* 父提交存在说明 reset 失败是真实错误；仅单提交且 attached 时才能删分支引用，detach 下 update-ref -d HEAD 会毁掉仓库。 */
+      const hasParent = await git(root, ['rev-parse', '--verify', 'HEAD~1'], 60_000).then(() => true).catch(() => false)
+      if (hasParent) throw error
+      const commitCount = (await git(root, ['rev-list', '--count', 'HEAD'], 60_000).catch(() => '')).trim()
       const attached = await git(root, ['symbolic-ref', '-q', 'HEAD'], 60_000).then(() => true).catch(() => false)
-      if (!attached) throw error
+      if (commitCount !== '1' || !attached) throw error
       try {
         await git(root, ['update-ref', '-d', 'HEAD'], 60_000)
       } catch {
@@ -554,11 +561,22 @@ export function register(router, env) {
       if (!isGitPath(path)) continue
       const target = resolve(root, path)
       if (target === root || !within(root, target)) continue
+      /* 与 git.discard 同一道软链检查：项目内指向外部目录的软链不能被移进回收站 */
+      const realRoot = await realpath(root).catch(() => root)
+      const realTarget = await realpath(target).catch(() => undefined)
+      if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) continue
       await moveToTrash(target)
       removed.push(path)
     }
     const staged = await git(root, ['diff', '--cached', '--name-only']).catch(() => '')
-    if (staged.trim() !== '') await git(root, ['restore', '--staged', '--', '.'], 60_000)
+    if (staged.trim() !== '') {
+      try {
+        await git(root, ['restore', '--staged', '--', '.'], 60_000)
+      } catch {
+        /* 尚无 HEAD 的新仓库没有可对比树，改用从索引移除（文件保留在工作区） */
+        await git(root, ['rm', '--cached', '-r', '-q', '--', '.'], 60_000)
+      }
+    }
     await git(root, ['restore', '--worktree', '--', '.'], 60_000).catch(async () => {
       await git(root, ['checkout', '--', '.'], 60_000)
     })
@@ -574,7 +592,7 @@ export function register(router, env) {
   router.method('git.diff', async (body) => {
     const { root } = await repoContext(env, body)
     const args = diffArgs(body.staged === true)
-    if (typeof body.path === 'string' && body.path !== '') args.push('--', body.path)
+    if (isGitPath(body.path)) args.push('--', literal(body.path))
     const bytes = await gitSpawn(root, args, Buffer.alloc(0))
     const parsed = parseGitPatchHunks(bytes)
     return {
@@ -591,7 +609,7 @@ export function register(router, env) {
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
     const staged = body.staged === true
-    const args = [...diffArgs(staged), '--', path]
+    const args = [...diffArgs(staged), '--', literal(path)]
     const bytes = await gitSpawn(root, args, Buffer.alloc(0))
     const parsed = parseGitPatchHunks(bytes)
     const hunk = parsed.hunks[index]
@@ -615,7 +633,7 @@ export function register(router, env) {
     if (!isGitPath(path)) throw badRequest('path is invalid')
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
-    const bytes = await gitSpawn(root, [...diffArgs(false), '--', path], Buffer.alloc(0))
+    const bytes = await gitSpawn(root, [...diffArgs(false), '--', literal(path)], Buffer.alloc(0))
     const parsed = parseGitPatchHunks(bytes)
     const hunk = parsed.hunks[index]
     /* 与 stageHunk 同源的陈旧校验：按钮出现后文件又被改动，绝不按旧行号改工作树 */

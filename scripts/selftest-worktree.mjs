@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 
 import { ProjectRegistry } from '../host/context.js'
 import * as git from '../host/git.js'
@@ -182,6 +182,46 @@ try {
   check('merge conflict stops and leaves markers for manual resolution', conflict?.code === 'worktree-conflict' && conflict.message.includes('conflict.txt') && conflictText.includes('<<<<<<<') && existsSync(join(gitDir, 'MERGE_HEAD')))
   check('conflict does not remove isolated worktree or branch', existsSync(mergePath) && execFileSync('git', ['show-ref', '--verify', '--hash', `refs/heads/${mergeTree.branch}`], { cwd: repo, encoding: 'utf8' }).trim() !== '')
   execFileSync('git', ['merge', '--abort'], { cwd: repo })
+
+  /* ── 回归：撤销提交失败不得误删当前分支引用 ── */
+  const firstRepo = join(temp, 'first commit repo')
+  mkdirSync(firstRepo)
+  execFileSync('git', ['init', '-q'], { cwd: firstRepo })
+  execFileSync('git', ['config', 'user.email', 'selftest@example.com'], { cwd: firstRepo })
+  execFileSync('git', ['config', 'user.name', 'ide selftest'], { cwd: firstRepo })
+  writeFileSync(join(firstRepo, 'README.md'), 'first\n')
+  execFileSync('git', ['add', 'README.md'], { cwd: firstRepo })
+  execFileSync('git', ['commit', '-q', '-m', 'first'], { cwd: firstRepo })
+  await projects.open(firstRepo)
+  const firstBranch = execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: firstRepo, encoding: 'utf8' }).trim()
+  const firstUndo = await call(router, 'git.undoLastCommit', { root: firstRepo })
+  check('first attached commit undo empties branch but keeps ref', firstUndo.ok === true && execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: firstRepo, encoding: 'utf8' }).trim() === firstBranch && execFileSync('git', ['rev-list', '--count', '--all'], { cwd: firstRepo, encoding: 'utf8' }).trim() === '0')
+
+  const errorRepo = join(temp, 'failed reset repo')
+  mkdirSync(errorRepo)
+  execFileSync('git', ['init', '-q'], { cwd: errorRepo })
+  execFileSync('git', ['config', 'user.email', 'selftest@example.com'], { cwd: errorRepo })
+  execFileSync('git', ['config', 'user.name', 'ide selftest'], { cwd: errorRepo })
+  writeFileSync(join(errorRepo, 'one.txt'), 'one\n')
+  execFileSync('git', ['add', 'one.txt'], { cwd: errorRepo })
+  execFileSync('git', ['commit', '-q', '-m', 'one'], { cwd: errorRepo })
+  writeFileSync(join(errorRepo, 'two.txt'), 'two\n')
+  execFileSync('git', ['add', 'two.txt'], { cwd: errorRepo })
+  execFileSync('git', ['commit', '-q', '-m', 'two'], { cwd: errorRepo })
+  const beforeError = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: errorRepo, encoding: 'utf8' }).trim()
+  const errorBranch = execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: errorRepo, encoding: 'utf8' }).trim()
+  /* reset --soft 只移动 HEAD 引用、不写 index，index.lock 无法让它失败；锁住分支 ref 才会失败，而 rev-parse HEAD~1 只读对象仍成功 */
+  const branchLock = join(errorRepo, '.git', ...errorBranch.split('/')) + '.lock'
+  mkdirSync(dirname(branchLock), { recursive: true })
+  writeFileSync(branchLock, 'held\n')
+  await projects.open(errorRepo)
+  let failedUndo = null
+  try {
+    await call(router, 'git.undoLastCommit', { root: errorRepo })
+  } catch (error) {
+    failedUndo = error
+  }
+  check('reset failure with existing parent keeps current branch', failedUndo?.code === 'git-failed' && execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: errorRepo, encoding: 'utf8' }).trim() === errorBranch && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: errorRepo, encoding: 'utf8' }).trim() === beforeError, JSON.stringify(failedUndo))
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

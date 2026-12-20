@@ -168,7 +168,8 @@ function ideChatNewId() {
 function ideChatTitleOf(text) {
   const normalized = String(text ?? '').replace(/\s+/g, ' ').trim()
   if (normalized === '') return ''
-  return normalized.length > 28 ? `${normalized.slice(0, 27)}…` : normalized
+  const chars = Array.from(normalized)
+  return chars.length > 28 ? `${chars.slice(0, 27).join('')}…` : normalized
 }
 
 /** 相对时间（用于历史下拉）。 */
@@ -192,7 +193,8 @@ function ideChatTrimConversation(conversation) {
   const messages = rawMessages.slice(-IDE_CHAT_MESSAGE_LIMIT).map((item) => {
     const message = item !== null && typeof item === 'object' ? item : {}
     let content = typeof message.content === 'string' ? message.content : ''
-    if (content.length > IDE_CHAT_MESSAGE_CHAR_LIMIT) content = `${content.slice(0, IDE_CHAT_MESSAGE_CHAR_LIMIT)}\n…（内容过长，已截断）`
+    const chars = Array.from(content)
+    if (chars.length > IDE_CHAT_MESSAGE_CHAR_LIMIT) content = `${chars.slice(0, IDE_CHAT_MESSAGE_CHAR_LIMIT).join('')}\n…（内容过长，已截断）`
     const trimmed = {
       id: typeof message.id === 'string' && message.id !== '' ? message.id : ideChatNewId(),
       role: message.role === 'assistant' ? 'assistant' : 'user',
@@ -252,8 +254,10 @@ function ideChatSaveStore(root, conversations, activeId) {
     return true
   } catch {
     const reduced = payload.conversations.slice(0, Math.max(1, Math.ceil(payload.conversations.length / 2)))
+    const reducedIds = new Set(reduced.map((item) => item.id))
+    const reducedActiveId = reducedIds.has(payload.activeId) ? payload.activeId : (reduced[0]?.id ?? null)
     try {
-      localStorage.setItem(ideChatStorageKey(root), JSON.stringify({ ...payload, conversations: reduced }))
+      localStorage.setItem(ideChatStorageKey(root), JSON.stringify({ ...payload, activeId: reducedActiveId, conversations: reduced }))
       return true
     } catch {
       return false
@@ -365,6 +369,8 @@ function ideChatRequestMessages(messages) {
     if (message === null || typeof message !== 'object') continue
     if (message.role !== 'user' && message.role !== 'assistant') continue
     if (typeof message.error === 'string' && message.error !== '') continue
+    /* stopStream 保留非空 partial，半截回答不能当完整历史发给下一轮 */
+    if (message.stopped === true) continue
     const content = typeof message.content === 'string' ? message.content.trim() : ''
     if (content === '') continue
     result.push({ role: message.role, content })
@@ -618,7 +624,21 @@ G.ChatPanel = function ChatPanel(props) {
     /* 先把 60ms 攒批里的增量落进状态并保存到旧项目，再中止流、切到新项目 */
     if (current !== null) {
       flushDelta()
-      persist(conversationsRef.current, activeIdRef.current)
+      const finalized = conversationsRef.current.map((conversation) => {
+        if (conversation.id !== current.conversationId) return conversation
+        return {
+          ...conversation,
+          messages: conversation.messages.map((message) => {
+            if (message.id !== current.assistantId) return message
+            const content = typeof message.content === 'string' ? message.content : ''
+            return { ...message, content: content === '' ? `（${t('chat.stop')}）` : content, stopped: true }
+          }),
+          updatedAt: Date.now(),
+        }
+      })
+      conversationsRef.current = finalized
+      setConversations(finalized)
+      persist(finalized, activeIdRef.current)
     }
     streamRef.current = null
     if (current !== null) {
@@ -650,7 +670,8 @@ G.ChatPanel = function ChatPanel(props) {
     setHistoryOpen(false)
     setNotice('')
     stickRef.current = true
-  }, [root, persist])
+    /* flushDelta 依赖的 mutateConversation/persist 都是稳定回调；此处不能把定义在下方的 flushDelta 放进依赖数组，否则渲染期 TDZ。 */
+  }, [root, persist, t])
 
   /* 卸载：中止进行中的请求，并把已收到的部分内容落盘。 */
   useEffect(() => () => {

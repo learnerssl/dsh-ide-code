@@ -24,9 +24,8 @@ function activeSessionId() {
 		}
 
 		function mentionOf(path) {
-			const rel = String(path).replace(/\\/g, "/");
-			if (/[\u0000-\u001f\u007f-\u009f"]/u.test(rel)) return "@" + path;
-			return /\s/u.test(rel) ? `@"${rel}"` : "@" + rel;
+			/* 复用统一编码器：只在 Windows 归一分隔符，macOS/Linux 字面反斜杠不被改写 */
+			return G.mentionOfPath(path);
 		}
 
 		function labelOf(path) {

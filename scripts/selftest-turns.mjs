@@ -5,7 +5,8 @@
  * 用法：node scripts/selftest-turns.mjs
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -183,6 +184,83 @@ try {
   const longEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-long' })
   const afterPrune = await call(router, 'ai.turnState', { root: repo })
   check('pruning finished turns never deletes another session active turn', duringPrune.active.some((item) => item.turnId === longActive.turn.turnId) && longEnd.turn?.turnId === longActive.turn.turnId && afterPrune.active.length === 0 && afterPrune.history.length <= 10, JSON.stringify(afterPrune.history.map((item) => item.turnId)))
+
+  /* ── 回归：manifest 被篡改后的快照路径、权限变化与临时块回收 ── */
+  const rootKey = createHash('sha256').update(repo).digest('hex').slice(0, 24)
+  const rootDir = join(fakeHome, '.dsh', 'ide-code', 'turns', 'roots', rootKey)
+  const blobsDir = join(fakeHome, '.dsh', 'ide-code', 'turns', 'blobs')
+
+  const modeRepo = join(temp, 'mode workspace')
+  mkdirSync(modeRepo)
+  await projects.open(modeRepo)
+  writeFileSync(join(modeRepo, 'script.sh'), '#!/bin/sh\necho hi\n')
+  const modeBegin = await call(router, 'ai.turnBegin', { root: modeRepo, sessionId: 'session-mode' })
+  chmodSync(join(modeRepo, 'script.sh'), 0o755)
+  const modeEnd = await call(router, 'ai.turnEnd', { root: modeRepo, sessionId: 'session-mode' })
+  const modeEntry = modeEnd.turn.files.find((item) => item.path === 'script.sh')
+  const modeRootKey = createHash('sha256').update(modeRepo).digest('hex').slice(0, 24)
+  const modeManifestPath = join(fakeHome, '.dsh', 'ide-code', 'turns', 'roots', modeRootKey, `${modeEnd.turn.turnId}.json`)
+  const modeManifest = JSON.parse(readFileSync(modeManifestPath, 'utf8'))
+  check('chmod-only change is listed as changed', modeBegin.active === true && modeEntry?.status === 'M' && modeManifest.baseline['script.sh'].mode === 0o644 && modeManifest.final['script.sh'].mode === 0o755, JSON.stringify(modeEntry))
+  /* 保持 AI 改后的 755：撤销必须把权限恢复到 baseline 的 644，内容 hash 不变不触发冲突 */
+  const modeRestore = await call(router, 'ai.turnRestore', { root: modeRepo, turnId: modeEnd.turn.turnId })
+  check('restore writes back baseline mode', modeRestore.ok === true && (statSync(join(modeRepo, 'script.sh')).mode & 0o777) === 0o644, JSON.stringify(modeRestore))
+
+  const poisoned = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-poison' })
+  writeFileSync(join(repo, 'poisoned.txt'), 'poisoned\n')
+  const poisonedEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-poison' })
+  const poisonedPath = join(rootDir, `${poisonedEnd.turn.turnId}.json`)
+  const poisonedManifest = JSON.parse(readFileSync(poisonedPath, 'utf8'))
+  poisonedManifest.changed = [{ path: 'poisoned.txt', status: 'M' }]
+  poisonedManifest.final['poisoned.txt'] = { hash: createHash('sha256').update('poisoned\n').digest('hex'), size: 9, mode: 0o644 }
+  poisonedManifest.baseline['poisoned.txt'] = { hash: '../../../../outside-secret', size: 15, mode: 0o644 }
+  writeFileSync(poisonedPath, JSON.stringify(poisonedManifest))
+  let poisonError = null
+  try {
+    await call(router, 'ai.turnRestore', { root: repo, turnId: poisonedEnd.turn.turnId, path: 'poisoned.txt' })
+  } catch (error) {
+    poisonError = error
+  }
+  check('manifest with malformed hash is rejected before reading blobs', poisonError?.code === 'turn-restore-failed' && String(poisonError.message).includes('hash is invalid') && poisoned?.active === true, JSON.stringify(poisonError))
+
+  /* 部分恢复失败：已落盘的文件必须写回 manifest，补好缺失 blob 后可续跑而不是永久 turn-conflict。 */
+  const partialRepo = join(temp, 'partial restore')
+  mkdirSync(partialRepo)
+  writeFileSync(join(partialRepo, 'a.txt'), 'a-base\n')
+  writeFileSync(join(partialRepo, 'b.txt'), 'b-base\n')
+  await projects.open(partialRepo)
+  await call(router, 'ai.turnBegin', { root: partialRepo, sessionId: 'session-partial' })
+  writeFileSync(join(partialRepo, 'a.txt'), 'a-ai\n')
+  writeFileSync(join(partialRepo, 'b.txt'), 'b-ai\n')
+  const partialEnd = await call(router, 'ai.turnEnd', { root: partialRepo, sessionId: 'session-partial' })
+  const bBlob = join(blobsDir, createHash('sha256').update('b-base\n').digest('hex'))
+  const savedBBlob = readFileSync(bBlob)
+  rmSync(bBlob)
+  let partialError = null
+  try {
+    await call(router, 'ai.turnRestore', { root: partialRepo, turnId: partialEnd.turn.turnId })
+  } catch (error) {
+    partialError = error
+  }
+  const partialState = await call(router, 'ai.turnState', { root: partialRepo })
+  check('partial restore failure keeps restored file marked in state', partialError?.code === 'turn-restore-failed' && partialState.last?.files.find((item) => item.path === 'a.txt')?.restored === true && partialState.last?.files.find((item) => item.path === 'b.txt')?.restored === false && readFileSync(join(partialRepo, 'a.txt'), 'utf8') === 'a-base\n' && readFileSync(join(partialRepo, 'b.txt'), 'utf8') === 'b-ai\n', JSON.stringify(partialError))
+  writeFileSync(bBlob, savedBBlob)
+  const partialRetry = await call(router, 'ai.turnRestore', { root: partialRepo, turnId: partialEnd.turn.turnId })
+  check('partial restore can resume after missing blob is restored', partialRetry.ok === true && partialRetry.status === 'restored' && partialRetry.restored.join(',') === 'b.txt' && readFileSync(join(partialRepo, 'b.txt'), 'utf8') === 'b-base\n', JSON.stringify(partialRetry))
+
+  const stale = join(blobsDir, `.stale-${process.pid}-${Date.now()}.tmp`)
+  const fresh = join(blobsDir, `.fresh-${process.pid}-${Date.now()}.tmp`)
+  writeFileSync(stale, 'crash leftover\n')
+  writeFileSync(fresh, 'fresh write\n')
+  const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+  utimesSync(stale, old, old)
+  const gcBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-gc' })
+  await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-gc' })
+  for (let attempt = 0; attempt < 50 && existsSync(stale); attempt += 1) {
+    await new Promise((resolveTimer) => setTimeout(resolveTimer, 20))
+  }
+  check('GC removes stale temp blob and keeps fresh temp blob', gcBegin.active === true && !existsSync(stale) && existsSync(fresh))
+  rmSync(fresh, { force: true })
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

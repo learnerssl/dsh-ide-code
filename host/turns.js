@@ -302,7 +302,7 @@ function diffSnapshots(baseline, final, restoredPaths) {
   for (const path of keys) {
     const before = baseline[path]
     const after = final[path]
-    if (before?.hash === after?.hash) continue
+    if (before?.hash === after?.hash && before?.mode === after?.mode) continue
     const status = before === undefined ? 'A' : after === undefined ? 'D' : 'M'
     const entry = { path, status }
     if (restored.has(path)) entry.restored = true
@@ -366,7 +366,7 @@ async function garbageCollectOldBlobs() {
   }
   const cutoff = Date.now() - 24 * 60 * 60 * 1000
   for (const name of names) {
-    if (referenced.has(name) || name.startsWith('.')) continue
+    if (referenced.has(name) || (name.startsWith('.') && !name.endsWith('.tmp'))) continue
     const file = join(dir, name)
     const info = await stat(file).catch(() => null)
     if (info !== null && info.mtimeMs < cutoff) await unlink(file).catch(() => {})
@@ -471,6 +471,7 @@ async function restoreLocked(root, turnId, rawPath) {
       if (base === undefined) {
         await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
       } else {
+        if (typeof base.hash !== 'string' || !/^[a-f0-9]{64}$/.test(base.hash)) throw new ApiError('turn-restore-failed', 'snapshot hash is invalid', 500)
         const buffer = await readFile(join(blobsDir(), base.hash))
         await mkdir(dirname(abs), { recursive: true })
         const temp = join(dirname(abs), `.ide-ai-restore-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
@@ -481,11 +482,22 @@ async function restoreLocked(root, turnId, rawPath) {
           await unlink(temp).catch(() => {})
           throw error
         }
-        if (process.platform !== 'win32' && typeof base.mode === 'number') await chmod(abs, base.mode).catch(() => {})
+        /* 撤销 = 回到回合开始前：内容用 baseline blob，权限也必须恢复 baseline 的 mode（不是 AI 改后的 final）。 */
+        const mode = base.mode
+        if (process.platform !== 'win32' && typeof mode === 'number') await chmod(abs, mode).catch(() => {})
       }
       restored.push(path)
     }
   } catch (error) {
+    /* 已恢复的文件已经落盘，必须写回 manifest，否则重试时会被当成「回合后又被修改」永久拒绝。 */
+    if (restored.length > 0) {
+      const nextRestored = [...restoredPaths, ...restored]
+      manifest.restoredPaths = nextRestored
+      manifest.restoredAt = Date.now()
+      manifest.status = nextRestored.length >= changed.length ? 'restored' : 'done'
+      await writeManifest(root, manifest)
+      await writeHistoryEntry(root, manifest)
+    }
     const partial = restored.length > 0 ? `已恢复：${restored.join('、')}；` : ''
     throw new ApiError('turn-restore-failed', `${partial}${error instanceof Error ? error.message : String(error)}`, 500)
   }

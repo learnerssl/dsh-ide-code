@@ -228,10 +228,20 @@ function ideTermLoadAssets() {
     }
     await ideTermLoadUmdScript(IDE_TERM_XTERM_ID, G.asset('xterm/xterm.js'))
     await ideTermLoadUmdScript(IDE_TERM_FIT_ID, G.asset('xterm/addon-fit.js'))
-    await ideTermLoadUmdScript(IDE_TERM_SEARCH_ID, G.asset('xterm/addon-search.js'))
+    /* 查找是增强能力：脚本加载失败只禁用查找，不让整个终端降级 */
+    try {
+      await ideTermLoadUmdScript(IDE_TERM_SEARCH_ID, G.asset('xterm/addon-search.js'))
+    } catch {
+      /* 继续，下面的 SearchCtor 读取会得到 null */
+    }
     let TerminalCtor = ideReadTerminalCtor()
     let FitCtor = ideReadFitCtor()
-    let SearchCtor = ideReadSearchCtor()
+    let SearchCtor = null
+    try {
+      SearchCtor = ideReadSearchCtor()
+    } catch {
+      SearchCtor = null
+    }
     if (typeof TerminalCtor !== 'function') {
       // HMR/重复加载时偶发「脚本已执行但全局未挂上」：延迟后重新注入一次
       for (const node of Array.from(document.querySelectorAll(`script[data-ide="${IDE_TERM_XTERM_ID}"]`))) node.remove()
@@ -244,13 +254,17 @@ function ideTermLoadAssets() {
       FitCtor = ideReadFitCtor()
     }
     if (typeof SearchCtor !== 'function') {
-      for (const node of Array.from(document.querySelectorAll(`script[data-ide="${IDE_TERM_SEARCH_ID}"]`))) node.remove()
-      await ideTermLoadUmdScript(IDE_TERM_SEARCH_ID, G.asset('xterm/addon-search.js'))
-      SearchCtor = ideReadSearchCtor()
+      try {
+        for (const node of Array.from(document.querySelectorAll(`script[data-ide="${IDE_TERM_SEARCH_ID}"]`))) node.remove()
+        await ideTermLoadUmdScript(IDE_TERM_SEARCH_ID, G.asset('xterm/addon-search.js'))
+        SearchCtor = ideReadSearchCtor()
+      } catch {
+        SearchCtor = null
+      }
     }
     if (typeof TerminalCtor !== 'function') throw new Error('xterm.js 已加载，但 window.Terminal 不可用')
     if (typeof FitCtor !== 'function') throw new Error('addon-fit.js 已加载，但 window.FitAddon.FitAddon 不可用')
-    if (typeof SearchCtor !== 'function') throw new Error('addon-search.js 已加载，但 window.SearchAddon.SearchAddon 不可用')
+    if (typeof SearchCtor !== 'function') SearchCtor = null
     return { Terminal: TerminalCtor, FitAddon: FitCtor, SearchAddon: SearchCtor }
   })().catch((error) => {
     // 失败后允许下次挂载重试（脚本节点已在失败时移除）
@@ -847,6 +861,8 @@ function IdeTerminalView(props) {
               if (!isCurrent()) return
               if (done) break
               buffer += decoder.decode(value, { stream: true })
+              /* SSE 以 \n\n 分隔事件；标准 CRLF 行尾先归一，跨 chunk 残留的 \r 下次同样会被替换 */
+              buffer = buffer.replace(/\r\n/g, '\n')
               let index
               while ((index = buffer.indexOf('\n\n')) >= 0) {
                 const chunk = buffer.slice(0, index)
@@ -1393,7 +1409,7 @@ function IdeTerminalView(props) {
       className: 'ide-termview',
       onKeyDownCapture: (event) => {
         if (event.altKey || fallback || props.assets.status !== 'ready') return
-        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'f' && typeof props.assets.SearchAddon === 'function') {
           event.preventDefault()
           event.stopPropagation()
           setFindOpen(true)
@@ -1414,7 +1430,7 @@ function IdeTerminalView(props) {
       },
     },
     body,
-    findOpen && !fallback && props.assets.status === 'ready'
+    findOpen && !fallback && props.assets.status === 'ready' && typeof props.assets.SearchAddon === 'function'
       ? h(
           'div',
           {
@@ -1609,7 +1625,7 @@ G.TerminalPane = function TerminalPane(props) {
     ideTermLoadAssets()
       .then((value) => {
         if (cancelled) return
-        setAssets({ status: 'ready', Terminal: value.Terminal, FitAddon: value.FitAddon, error: '' })
+        setAssets({ status: 'ready', Terminal: value.Terminal, FitAddon: value.FitAddon, SearchAddon: value.SearchAddon, error: '' })
       })
       .catch((loadError) => {
         ideTermDebug('terminal-assets', `failed ${G.errorText(loadError)}`)

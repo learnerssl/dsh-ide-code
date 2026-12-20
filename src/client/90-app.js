@@ -292,6 +292,7 @@ G.useSplitter = function useSplitter(options) {
     }
     return Number.isFinite(stored) && stored > 0 ? Math.min(max, Math.max(min, stored)) : initial
   })
+  const dragCleanupRef = useRef(null)
   const findTarget = () => {
     if (typeof targetSelector !== 'string' || targetSelector === '') return null
     try {
@@ -324,6 +325,11 @@ G.useSplitter = function useSplitter(options) {
     }
     return undefined
   }, [cssVar, size])
+  /* 拖拽中卸载时没有 mouseup：必须主动收掉全局监听，否则旧闭包会继续 setSize */
+  useEffect(() => () => {
+    dragCleanupRef.current?.()
+    dragCleanupRef.current = null
+  }, [])
   const onMouseDown = useCallback((event) => {
     if (event.button !== 0) return
     event.preventDefault()
@@ -361,7 +367,7 @@ G.useSplitter = function useSplitter(options) {
         frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(applySize) : window.setTimeout(applySize, 16)
       }
     }
-    const onUp = () => {
+    const cleanupDrag = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
       window.removeEventListener('blur', onUp)
@@ -374,8 +380,6 @@ G.useSplitter = function useSplitter(options) {
         }
         frame = 0
       }
-      if (pendingPosition !== null) applySize()
-      setSize(latest)
       document.body.style.cursor = ''
       document.body.style.userSelect = ''
       try {
@@ -383,6 +387,13 @@ G.useSplitter = function useSplitter(options) {
       } catch {
         /* ignore */
       }
+      G.__ideSplitterDragging = false
+    }
+    dragCleanupRef.current = cleanupDrag
+    const onUp = () => {
+      cleanupDrag()
+      if (pendingPosition !== null) applySize()
+      setSize(latest)
       if (storageKey !== undefined) {
         try {
           localStorage.setItem(storageKey, String(latest))
@@ -390,7 +401,6 @@ G.useSplitter = function useSplitter(options) {
           /* ignore */
         }
       }
-      G.__ideSplitterDragging = false
       try {
         G.bus.emit('layout:resize-end', { varName: cssVar ?? '', size: latest })
       } catch {
@@ -641,6 +651,9 @@ G.IdeApp = function IdeApp(props) {
   // slot 标准 props（main keyed slot 始终提供 useSessions）
   const useSessions = props.useSessions
   const sessionCwd = useSessions !== undefined ? useSessions(selectSessionCwd) : null
+  /* boot 只在挂载时跑一次；会话目录变化由下面的跟随 effect 处理，不能重跑/取消 boot */
+  const sessionCwdRef = useRef(sessionCwd)
+  sessionCwdRef.current = sessionCwd
   const sessionTitle = useSessions !== undefined ? useSessions(selectSessionTitle) : null
   const currentSessionId = useSessions !== undefined ? useSessions(selectMainSessionId) : null
   const [sessionsOpen, setSessionsOpen] = useState(false)
@@ -1137,9 +1150,9 @@ G.IdeApp = function IdeApp(props) {
           /* 回落到恢复上次项目 */
         }
       }
-      if (preferSessionWorkspace && typeof sessionCwd === 'string' && sessionCwd !== '') {
+      if (preferSessionWorkspace && typeof sessionCwdRef.current === 'string' && sessionCwdRef.current !== '') {
         try {
-          const value = await G.api('project.open', { path: sessionCwd })
+          const value = await G.api('project.open', { path: sessionCwdRef.current })
           if (!cancelled) applyProject(value)
           return
         } catch {
@@ -1156,9 +1169,9 @@ G.IdeApp = function IdeApp(props) {
           writeJson(IDE_LS.project, null)
         }
       }
-      if (typeof sessionCwd === 'string' && sessionCwd !== '') {
+      if (typeof sessionCwdRef.current === 'string' && sessionCwdRef.current !== '') {
         try {
-          const value = await G.api('project.open', { path: sessionCwd })
+          const value = await G.api('project.open', { path: sessionCwdRef.current })
           if (!cancelled) applyProject(value)
         } catch (error) {
           if (!cancelled) setBootError(G.errorText(error))
@@ -1174,7 +1187,7 @@ G.IdeApp = function IdeApp(props) {
     return () => {
       cancelled = true
     }
-  }, [sessionCwd, applyProject])
+  }, [applyProject])
 
   // 探测 Host 半版本：插件升级后若 Host 仍是旧代码（未重启 Harness），给出明确提示
   useEffect(() => {
@@ -2684,6 +2697,8 @@ G.IdeApp = function IdeApp(props) {
   const openCommitFile = useCallback(async (commit, file, repoCtx) => {
     if (project === null || commit === null || commit === undefined || file === null || file === undefined) return
     if (typeof file.path !== 'string' || file.path === '' || typeof commit.hash !== 'string') return
+    const root = project.root
+    const generation = sessionGenerationRef.current
     const repoRoot = repoCtx !== null && repoCtx !== undefined && typeof repoCtx.path === 'string' ? repoCtx.path : undefined
     const repoRel = repoCtx !== null && repoCtx !== undefined && typeof repoCtx.rel === 'string' ? repoCtx.rel : ''
     try {
@@ -2691,6 +2706,7 @@ G.IdeApp = function IdeApp(props) {
         G.api('git.fileVersion', { root: project.root, repo: repoRoot, path: file.path, hash: commit.hash, parent: true }).catch(() => ({ text: '' })),
         G.api('git.fileVersion', { root: project.root, repo: repoRoot, path: file.path, hash: commit.hash }).catch(() => ({ text: '' })),
       ])
+      if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
       const path = `ide-commit:${commit.hash.slice(0, 10)}:${file.path}`
       const leftText = typeof leftResult?.text === 'string' ? leftResult.text : ''
       const rightText = typeof rightResult?.text === 'string' ? rightResult.text : ''
@@ -2916,6 +2932,8 @@ G.IdeApp = function IdeApp(props) {
   /* ── Git diff / 两文件对比（Monaco DiffEditor） ────────────────────── */
   const openDiffForChange = useCallback(async (change, options) => {
     if (project === null || change === null || typeof change !== 'object' || typeof change.path !== 'string') return
+    const root = project.root
+    const generation = sessionGenerationRef.current
     /* 嵌套仓库：diff 的路径是仓库内相对路径，编辑器/文件读写的 path 需要补上仓库相对工作区的前缀 */
     const repoRoot = typeof change.repo === 'string' && change.repo !== '' ? change.repo : null
     const repoRel = typeof change.repoRel === 'string' ? change.repoRel : ''
@@ -2974,6 +2992,8 @@ G.IdeApp = function IdeApp(props) {
       } catch {
         hunks = []
       }
+      /* 读取期间切了工作区：旧项目的 diff 不能写进新项目 */
+      if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
       if (options?.closeIfUnchanged === true && diffMetaOk && hunks.length === 0) {
         dropEditorBuffer(wsPath)
         setTabs((current) => current.filter((item) => item.path !== wsPath))
@@ -3018,8 +3038,11 @@ G.IdeApp = function IdeApp(props) {
   /* AI 回合改动：Host 快照里的「回合前 ↔ 回合后」只读 diff，不经过 Git 暂存/还原流程 */
   const openAiTurnDiff = useCallback(async (turn, file) => {
     if (project === null || turn === null || typeof turn !== 'object' || typeof turn.turnId !== 'string' || file === null || typeof file !== 'object' || typeof file.path !== 'string') return
+    const root = project.root
+    const generation = sessionGenerationRef.current
     try {
       const value = await G.api('ai.turnDiff', { root: project.root, turnId: turn.turnId, path: file.path })
+      if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
       const left = typeof value?.left === 'string' ? value.left : ''
       const right = typeof value?.right === 'string' ? value.right : ''
       const path = `ai-turn:${turn.turnId}:${file.path}`
@@ -3126,11 +3149,14 @@ G.IdeApp = function IdeApp(props) {
 
   const compareFiles = useCallback(async (leftPath, rightPath) => {
     if (project === null || leftPath === rightPath) return
+    const root = project.root
+    const generation = sessionGenerationRef.current
     try {
       const [leftFile, rightFile] = await Promise.all([
         G.api('fs.read', { root: project.root, path: leftPath }),
         G.api('fs.read', { root: project.root, path: rightPath }),
       ])
+      if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
       const path = `ide-diff:${leftPath}::${rightPath}`
       const tab = {
         path,
@@ -3229,6 +3255,8 @@ G.IdeApp = function IdeApp(props) {
     const absolutePath = typeof detail.absolutePath === 'string' ? detail.absolutePath : ''
     const libName = typeof detail.libName === 'string' ? detail.libName : ''
     if (absolutePath === '' && libName === '') return
+    const root = typeof detail.root === 'string' && detail.root !== '' ? detail.root : (typeof G.projectRoot === 'string' ? G.projectRoot : '')
+    const generation = sessionGenerationRef.current
     const isLspExternal = detail.source === 'lsp' && absolutePath !== ''
     let pseudoPath = ''
     if (isLspExternal) {
@@ -3255,11 +3283,11 @@ G.IdeApp = function IdeApp(props) {
     }
     let doc
     if (isLspExternal) {
-      const root = typeof detail.root === 'string' && detail.root !== '' ? detail.root : (typeof G.projectRoot === 'string' ? G.projectRoot : '')
       doc = await G.api('lsp.readExternal', { root, path: absolutePath })
     } else {
       doc = await G.api('code.readTsLib', libName !== '' ? { libName } : { absolutePath })
     }
+    if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
     const content = doc !== null && doc !== undefined && typeof doc.content === 'string' ? doc.content : ''
     const externalLanguage = isLspExternal
       ? (doc?.language === 'string' && doc.language !== '' ? doc.language : (typeof G.languageOfPath === 'function' ? G.languageOfPath(absolutePath) : 'plaintext'))
@@ -3496,6 +3524,8 @@ G.IdeApp = function IdeApp(props) {
   const pruneMissingTabs = useCallback(async () => {
     if (project === null || typeof project.root !== 'string') return
     const candidates = tabs.filter((tab) => tab !== null && typeof tab.path === 'string'
+      && tab.external !== true
+      && !tab.path.startsWith('~')
       && tab.kind !== 'graph'
       && tab.kind !== 'history'
       && !tab.path.startsWith('ide-diff:')

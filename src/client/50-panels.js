@@ -240,8 +240,9 @@ G.Explorer = function Explorer(props) {
     const target = typeof dir === 'string' ? dir : ''
     if (clipboard !== null && clipboard.entries.length > 0) {
       try {
-        await G.api('fs.copy', { root, from: clipboard.entries, to: target })
-        setMenuError('')
+        const result = await G.api('fs.copy', { root, from: clipboard.entries, to: target })
+        const failed = Array.isArray(result?.failed) ? result.failed : []
+        setMenuError(failed.length > 0 ? String(failed[0]?.error ?? '') : '')
         await loadDir(target)
         await loadDir('')
         props.onChanged?.()
@@ -1641,7 +1642,10 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       await refresh()
       props.onChanged?.()
     } catch (err) {
-      setError(G.errorText(err))
+      /* 失败后仍要重读磁盘状态，否则界面停留在过期状态 */
+      const message = G.errorText(err)
+      await refresh().catch(() => undefined)
+      setError(message)
     } finally {
       setPending(false)
     }
@@ -2309,6 +2313,7 @@ G.GitPanel = function GitPanel(props) {
   useEffect(() => {
     if (!active || !workspaceRoot || repos === null || repos.length === 0) return undefined
     let cancelled = false
+    setRepoError('')
     void Promise.all(repos.map(async (repo) => {
       try {
         const status = await G.api('git.status', { root: workspaceRoot, repo: repo.path })

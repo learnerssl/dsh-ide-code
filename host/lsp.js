@@ -202,6 +202,8 @@ class JsonRpcClient {
       for (const entry of this.pending.values()) entry.reject(failure)
       this.pending.clear()
       this.flushDiagnosticWaiters()
+      /* 进程退出后再没人发 indexingEnded，索引等待者必须在这里唤醒，否则挂到 8s/30s 超时 */
+      this.finishIndexing()
     })
     child.on('error', (error) => {
       this.closed = true
@@ -209,6 +211,7 @@ class JsonRpcClient {
       for (const entry of this.pending.values()) entry.reject(failure)
       this.pending.clear()
       this.flushDiagnosticWaiters()
+      this.finishIndexing()
     })
   }
 

@@ -540,7 +540,9 @@ function ideDedupeSuggestions(list) {
   const result = []
   for (const item of list) {
     const label = String(item?.label ?? '')
-    const key = `${label}\u0000${typeof item?.kind === 'number' ? item.kind : ''}`
+    /* 同名同 kind 但 detail/insertText/textEdit 不同是不同候选，不能折叠 */
+    const textEdit = item?.textEdit === null || typeof item?.textEdit !== 'object' ? '' : JSON.stringify(item.textEdit)
+    const key = JSON.stringify([label, item?.kind ?? '', item?.detail ?? '', item?.insertText ?? '', textEdit])
     if (seen.has(key)) continue
     seen.add(key)
     result.push(item)
@@ -4231,7 +4233,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       if (node === null) return undefined
       const onKeyDown = (event) => {
         if (event.key !== 's' && event.key !== 'S') return
-        if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+        /* Shift+Cmd/Ctrl+S 是「另存为」语义，不该触发普通保存 */
+        if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
         const handledByOuterListener = event.defaultPrevented
         event.preventDefault()
         if (handledByOuterListener || event.repeat) return

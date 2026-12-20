@@ -97,7 +97,7 @@
       let i = 0
       while (i < text.length) {
         const ch = text[i]
-        if (ch === '\\' && i + 1 < text.length && /[\\`*_{}[\]()#+\-.!~>]/.test(text[i + 1])) {
+        if (ch === '\\' && i + 1 < text.length && /[\\`*_{}[\]()#+\-.!~>|]/.test(text[i + 1])) {
           out += esc(text[i + 1])
           i += 2
           continue
@@ -202,7 +202,9 @@
       let text = line.trim()
       if (text.startsWith('|')) text = text.slice(1)
       if (text.endsWith('|')) text = text.slice(0, -1)
-      return text.split('|').map((cell) => cell.trim())
+      /* 转义的 \| 是单元格内的字面竖线，不能当列分隔符；哨兵替换后再拆，最后还原给 inline 去转义 */
+      const sentinel = '\u0000'
+      return text.replace(/\\\|/g, sentinel).split('|').map((cell) => cell.trim().split(sentinel).join('\\|'))
     }
 
     /* 标题锚点沿用 GitHub 的 slug 规则（小写、保留中文/字母数字、空格转连字符），重复标题追加 -1、-2。 */

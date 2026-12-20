@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const partsDir = join(root, 'src', 'client')
-const PARTS = ['00-core.js', '10-icons.js', '18-markdown.js', '20-editor.js']
+const PARTS = ['00-core.js', '10-icons.js', '18-markdown.js', '20-editor.js', '55-backdrop.js', '58-insert-ref.js', '58b-drag-ref.js']
 
 const editorSource = readFileSync(join(partsDir, '20-editor.js'), 'utf8')
 const sharedSource = readFileSync(join(root, 'shared', 'languages.js'), 'utf8').replace(/^export\s+/gm, '')
@@ -1710,6 +1710,118 @@ test('definition 回退：lsp-missing/lsp-exited 走 code.definition，timeout �
   calls.length = 0
   await assert.rejects(helper({ ...input, content: 'timeout' }), (error) => error?.code === 'lsp-timeout')
   assert.deepEqual(calls.map(([method]) => method), ['lsp.definition'], 'timeout 不能静默换成项目级搜索')
+})
+
+/* ── 8 项回归：引用编码/拖拽、保存快捷键、补全去重、LSP 示例、表格、marker、光标 ── */
+test('mentionOfPath 转义引号、反斜杠与控制字符，只在 Windows 归一分隔符', () => {
+  const { G: localG } = createIdeModule()
+  localG.isWindowsPlatform = () => false
+  assert.equal(localG.mentionOfPath('dir/a b.md'), '@"dir/a b.md"')
+  assert.equal(localG.mentionOfPath('a\\b" c.md'), '@"a\\\\b\\" c.md"')
+  assert.equal(localG.mentionOfPath('a\nb.md'), '@"a\\nb.md"')
+  localG.isWindowsPlatform = () => true
+  assert.equal(localG.mentionOfPath('a\\b" c.md'), '@"a/b\\" c.md"')
+})
+
+test('拖拽引用复用统一 mention 编码器，不再无条件改写反斜杠', () => {
+  const dragSource = readFileSync(join(partsDir, '58b-drag-ref.js'), 'utf8')
+  assert.match(dragSource, /G\.mentionOfPath\(path\)/)
+  assert.doesNotMatch(dragSource, /const rel = String\(path\)\.replace\(\/\\\\\/g/)
+})
+
+test('Shift+Cmd/Ctrl+S 不保存：保存快捷键守卫必须排除 shiftKey', () => {
+  const start = editorSource.indexOf('/* ── Ctrl/Cmd+S 保存')
+  const end = editorSource.indexOf('/* ── AI 代码插入', start)
+  assert.ok(start >= 0 && end > start)
+  assert.match(editorSource.slice(start, end), /event\.shiftKey/)
+})
+
+test('dedupeSuggestions 同名同 kind 但 detail/insertText/textEdit 不同不得折叠', () => {
+  const { G: localG } = createIdeModule()
+  const dedupe = localG.EditorPane.internals.dedupeSuggestions
+  const result = dedupe([
+    { label: 'run', kind: 3, detail: 'A', insertText: 'a()' },
+    { label: 'run', kind: 3, detail: 'B', insertText: 'a()' },
+    { label: 'run', kind: 3, detail: 'A', insertText: 'b()' },
+    { label: 'run', kind: 3, detail: 'A', insertText: 'a()', textEdit: { newText: 'a()' } },
+  ])
+  assert.equal(result.length, 4, `实际 ${result.map((item) => item.detail).join(',')}`)
+})
+
+test('LSP 配置示例不依赖渲染进程不可用的 process.arch', () => {
+  const renderSnippet = () => {
+    const module = createIdeModule()
+    module.G.isMacPlatform = () => true
+    module.runtime.reset()
+    module.runtime.beginRender()
+    const tree = module.G.LspGuideDialog({
+      info: { language: 'go', label: 'Go', server: 'gopls', command: 'gopls', configPath: '/tmp/config.json' },
+      onClose() {},
+    })
+    const snippets = findAll(tree, (element) => element.props.className === 'ide-lsp-guide-code')
+    assert.equal(snippets.length, 1)
+    return String(snippets[0].children[0])
+  }
+  assert.match(renderSnippet(), /"command": "gopls"/)
+})
+
+test('Markdown 表格单元格里的转义竖线不拆列', () => {
+  const { G: localG } = createIdeModule()
+  const html = localG.markdown.render('| a \\| b | c |\n| --- | --- |\n| x \\| y | z |\n')
+  assert.match(html, /<th>a \| b<\/th>/)
+  assert.match(html, /<td>x \| y<\/td><td>z<\/td>/)
+  assert.doesNotMatch(html, /<td>x \|<\/td>/)
+})
+
+test('皮肤细档 marker 只在设置写入成功后写入', () => {
+  const store = new Map()
+  const storage = {
+    getItem(key) {
+      return store.has(key) ? store.get(key) : null
+    },
+    setItem(key, value) {
+      if (key === 'dsh-liang-intensity-skin.settings.v1') throw new Error('quota-exceeded')
+      store.set(key, String(value))
+    },
+    removeItem(key) {
+      store.delete(key)
+    },
+  }
+  const { G: localG } = createIdeModule({ localStorage: storage })
+  assert.equal(localG.ensureSkinFineStops().applied, false)
+  assert.equal(store.get('ide-code:skin-fine-stops:v1'), undefined)
+})
+
+test('粘贴文件引用按 caretSpan 插到光标处，不追加到草稿末尾', () => {
+  const inserted = []
+  const input = {
+    state: { getSnapshot: () => ({ draft: 'abcdef', draftRev: 11 }) },
+    caretSpan: () => ({ start: 2, end: 3, draftRev: 11 }),
+    insertReference(reference, span) {
+      inserted.push({ reference, span })
+      return true
+    },
+    insertText() {
+      return false
+    },
+  }
+  const fakeDocument = {
+    querySelector(selector) {
+      if (selector !== '[data-conversation-session]') return null
+      return { getAttribute: (name) => (name === 'data-conversation-session' ? 'sid' : null) }
+    },
+  }
+  const { G: localG } = createIdeModule({ document: fakeDocument })
+  localG.ctx = {
+    get(name) {
+      if (name === 'sessions') return { scope: () => ({}) }
+      if (name === 'conversation') return { input: { for: () => input } }
+      return undefined
+    },
+  }
+  assert.equal(localG.insertIntoComposer('@a/b.md'), true)
+  assert.equal(inserted.length, 1)
+  assert.deepEqual(inserted[0].span, { start: 3, end: 3, draftRev: 11 })
 })
 
 /* ── 依次执行（支持 async 用例） ─────────────────────────────────────── */

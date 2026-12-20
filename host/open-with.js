@@ -380,6 +380,8 @@ export function register(router) {
       signal.addEventListener('abort', stop, { once: true })
     }
     await emit()
+    /* emit() 期间客户端断开会先跑完 stop()（watcher/finish 当时都还是 null）；此时不能再建持久 watcher，否则成孤儿泄漏 FD */
+    if (stopped) return
     try {
       watcher = watch(PENDING_DIR, { persistent: true }, (eventType, filename) => {
         if (filename !== null && filename !== undefined && basename(String(filename)) !== basename(PENDING_FILE)) return

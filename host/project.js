@@ -53,12 +53,12 @@ export function register(router, env) {
 
   router.method('project.forget', async (body) => {
     if (typeof body.root === 'string') {
-      env.projects.forget(body.root)
+      const canonical = env.projects.forget(body.root)
       /* 语言服务按项目常驻（intelephense 约 158MB / pyright 约 28MB），项目被忘记后
          不能再让它们挂着。动态 import 是为了避免与 lsp.js 形成加载顺序依赖。 */
       try {
         const lsp = await import('./lsp.js')
-        lsp.dropSessions(body.root)
+        lsp.dropSessions(canonical)
       } catch {
         /* lsp 模块不可用时忽略：收尾失败不影响项目本身被忘记 */
       }

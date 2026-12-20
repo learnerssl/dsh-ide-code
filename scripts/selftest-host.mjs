@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import * as assets from '../host/assets.js'
@@ -19,7 +19,7 @@ import * as git from '../host/git.js'
 import * as lsp from '../host/lsp.js'
 import * as openWith from '../host/open-with.js'
 import * as project from '../host/project.js'
-import { ProjectRegistry } from '../host/context.js'
+import { localRequestAllowed, ProjectRegistry } from '../host/context.js'
 import * as ssh from '../host/ssh.js'
 import { quoteCmdToken } from '../host/process-utils.js'
 import * as processUtils from '../host/process-utils.js'
@@ -2582,6 +2582,89 @@ try {
   check('Windows 默认回落 powershell.exe', (await resolveShellPath({ platform: 'win32', env: {}, exists: noShellExists })) === 'powershell.exe')
   check('Windows 优先使用 COMSPEC', (await resolveShellPath({ platform: 'win32', env: { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' }, exists: noShellExists })) === 'C:\\Windows\\System32\\cmd.exe')
   check('Apple Silicon macOS 默认 /bin/zsh', (await resolveShellPath({ platform: 'darwin', env: {}, exists: noShellExists })) === '/bin/zsh')
+
+/* Host 本机围栏曾把 127.evil.com 当 127.* 放行；锁住拒绝与放行边界。 */
+{
+  console.log('host local request fence')
+  check('WS 本机围栏拒绝 127.evil.com Host', localRequestAllowed({ headers: { host: '127.evil.com' } }) === false)
+  check('WS 本机围栏仍允许 127.0.0.1', localRequestAllowed({ headers: { host: '127.0.0.1' } }) === true)
+  check('WS 本机围栏仍允许 localhost', localRequestAllowed({ headers: { host: 'localhost' } }) === true)
+}
+
+/* APFS 大小写不敏感但保留输入大小写；客户端回传别名不能被当成未打开项目。 */
+{
+  console.log('project registry darwin root alias')
+  const caseDir = join(sandbox, 'case-root')
+  mkdirSync(caseDir, { recursive: true })
+  const caseOpened = await call(router, 'project.open', { path: caseDir })
+  const alias = join(dirname(caseOpened.root), basename(caseOpened.root).toUpperCase())
+  try { statSync(alias) } catch { symlinkSync(caseOpened.root, alias) }
+  let caseFound = null
+  const originalPlatform = process.platform
+  try {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try { caseFound = env.projects.ensure(alias) } catch (error) { caseFound = error }
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+  }
+  check('darwin 大小写不同的已打开根路径仍被识别', caseFound?.root === caseOpened.root, String(caseFound?.code ?? caseFound))
+}
+
+/* CreateProcess 不认 .ps1；必须经 PowerShell，且参数不能拼进命令行字符串。
+   真实 Windows 无法执行 shebang 假 powershell.exe，该执行用例仅在非 Windows 跑。 */
+if (process.platform !== 'win32') {
+  console.log('win32 .ps1 external tool')
+  const fakeBin = join(sandbox, 'fake-bin')
+  mkdirSync(fakeBin, { recursive: true })
+  const fakePowerShell = join(fakeBin, 'powershell.exe')
+  writeFileSync(fakePowerShell, '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+  chmodSync(fakePowerShell, 0o755)
+  const script = join(sandbox, 'tool.ps1')
+  writeFileSync(script, '')
+  const originalPlatform = process.platform
+  const originalPath = process.env.PATH
+  let spawned = null
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    process.env.PATH = `${fakeBin}${originalPath === undefined ? '' : delimiter + originalPath}`
+    spawned = await new Promise((resolvePromise, rejectPromise) => {
+      const child = processUtils.spawnExternal(script, ['a b', 'third'], { stdio: ['ignore', 'pipe', 'pipe'] })
+      const chunks = []
+      child.stdout.on('data', (chunk) => chunks.push(chunk))
+      child.stderr.on('data', (chunk) => chunks.push(chunk))
+      child.on('error', rejectPromise)
+      child.on('close', (code) => resolvePromise({ code, stdout: Buffer.concat(chunks).toString() }))
+    })
+  } catch (error) {
+    spawned = { error }
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    if (originalPath === undefined) delete process.env.PATH
+    else process.env.PATH = originalPath
+  }
+  const argv = spawned?.stdout?.trim().split('\n') ?? []
+  check('win32 .ps1 走 powershell.exe 且参数按数组传递',
+    spawned?.code === 0 && argv[0] === '-NoProfile' && argv[1] === '-ExecutionPolicy' && argv[2] === 'Bypass' && argv[3] === '-File' && argv[4] === script && argv[5] === 'a b' && argv[6] === 'third',
+    JSON.stringify(spawned))
+}
+
+/* 硬编码 /tmp 在 Windows 不存在且异常被吞；日志路径必须跟系统临时目录一致。 */
+{
+  console.log('dev debug log path')
+  const devUrl = new URL('../host/dev.js', import.meta.url).href
+  const childSource = 'import(' + JSON.stringify(devUrl) + ").then((m) => m.debugLog('selftest-debug-log'))"
+  const logPath = join(sandbox, 'ide-code-debug.log')
+  try {
+    execFileSync(process.execPath, ['--input-type=module', '-e', childSource], {
+      env: { ...process.env, TMPDIR: sandbox, TEMP: sandbox, TMP: sandbox },
+      stdio: 'ignore',
+    })
+  } catch {}
+  let written = false
+  try { written = readFileSync(logPath, 'utf8').includes('selftest-debug-log') } catch {}
+  check('dev.debugLog 使用系统临时目录而非硬编码 /tmp', written, logPath)
+}
+
 /* 双端兼容：Windows 进程树终止、剪贴板路径首尾空格、上传文件名非法字符。 */
 {
   console.log('cross-platform process kill / clipboard / upload name')

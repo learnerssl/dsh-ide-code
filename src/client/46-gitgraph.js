@@ -179,13 +179,15 @@ G.GitGraphView = function GitGraphView(props) {
 
   const layout = useMemo(() => G.gitGraphLayout(state.commits), [state.commits])
 
-  const copyHash = (hash) => {
+  const copyHash = async (hash) => {
+    const clipboard = navigator.clipboard
+    if (clipboard === undefined || typeof clipboard.writeText !== 'function') return
     try {
-      void navigator.clipboard?.writeText(hash)
+      await clipboard.writeText(hash)
       setCopyTip(t('graph.copied'))
       window.setTimeout(() => setCopyTip(''), 1500)
     } catch {
-      /* ignore */
+      /* 写入失败不提示「已复制」 */
     }
   }
 

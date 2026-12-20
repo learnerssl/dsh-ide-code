@@ -278,6 +278,45 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
   try {
     const registry = service === null || service === undefined ? undefined : service.registry
     if (registry === null || registry === undefined) return false
+    /* 统一 disposer：热重载时由 ctx.effect 调用，退订/清定时器/还原补丁，避免 service 单例上泄漏。
+       闭包只读 service 当前状态，因此多次 install 复用同一个即可。 */
+    if (typeof service.__ideShortcutDispose !== 'function') {
+      service.__ideShortcutDispose = () => {
+        for (const key of ['__ideModeOff', '__ideConfigOff', '__ideCatalogOff']) {
+          const off = service[key]
+          if (typeof off === 'function') { try { off() } catch { /* ignore */ } }
+          service[key] = null
+        }
+        for (const key of ['__ideIntegrationTimer', '__ideHealthTimer']) {
+          const id = service[key]
+          if (id !== undefined && id !== null) { try { window.clearInterval(id) } catch { /* ignore */ } }
+          service[key] = null
+        }
+        const reg = service.registry
+        if (reg !== null && reg !== undefined) {
+          if (reg.__ideDispatchPatched === true && typeof reg.__ideOriginalDispatch === 'function') {
+            reg.dispatch = reg.__ideOriginalDispatch
+            delete reg.__ideOriginalDispatch
+            delete reg.__ideDispatchPatched
+          }
+          const commandMap = reg.commands
+          if (commandMap !== null && commandMap !== undefined && commandMap.__ideSetPatched === true && typeof commandMap.__ideOriginalSet === 'function') {
+            commandMap.set = commandMap.__ideOriginalSet
+            delete commandMap.__ideOriginalSet
+            delete commandMap.__ideSetPatched
+          }
+        }
+        const patched = Array.isArray(service.__idePatchedCommands) ? service.__idePatchedCommands : []
+        for (const item of patched) {
+          if (item !== null && item !== undefined && item.command !== null && item.command !== undefined) item.command.resolve = item.originalResolve
+        }
+        service.__idePatchedCommands = []
+        service.__ideModeSubscribed = false
+        service.__ideIntegrationSubscribed = false
+        service.__ideCatalogSubscribed = false
+      }
+    }
+    const disposeShortcuts = service.__ideShortcutDispose
     /* 1.14.0 曾把 IDE 命令注册进原生快捷键表，与内置默认键冲突导致 web boot 失败；
        热更新到修复版时，如果同一个 service 上还留着那一代注册，先全部释放。 */
     try {
@@ -339,7 +378,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
     if (service.__ideModeSubscribed !== true && G.mode !== null && G.mode !== undefined && typeof G.mode.subscribe === 'function') {
       service.__ideModeSubscribed = true
       try {
-        G.mode.subscribe(() => {
+        service.__ideModeOff = G.mode.subscribe(() => {
           try { G.installShortcutIntegration(service) } catch { /* ignore */ }
         })
       } catch {
@@ -364,7 +403,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
           }
         }
       } catch { /* ignore */ }
-      return true
+      return disposeShortcuts
     }
 
     // 3) IDE 模式内的命令改派表（被原生占用的组合 → IDE 动作）
@@ -488,6 +527,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
       try {
         if (typeof commands.set === 'function' && commands.__ideSetPatched !== true) {
           const originalSet = commands.set
+          commands.__ideOriginalSet = originalSet
           commands.set = function ideShortcutCommandsSet(id, command) {
             const result = originalSet.call(this, id, command)
             try {
@@ -610,7 +650,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
           if (service.__ideIntegrationSubscribed !== true && service.config !== null && service.config !== undefined && typeof service.config.subscribe === 'function') {
             service.__ideIntegrationSubscribed = true
             try {
-              service.config.subscribe(() => {
+              service.__ideConfigOff = service.config.subscribe(() => {
                 try {
                   if (service.__ideIntegrationTimer === undefined || service.__ideIntegrationTimer === null) G.installShortcutIntegration(service)
                 } catch {
@@ -670,7 +710,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
         if (service.__ideCatalogSubscribed !== true && service.catalog !== null && service.catalog !== undefined && typeof service.catalog.subscribe === 'function') {
           service.__ideCatalogSubscribed = true
           try {
-            service.catalog.subscribe(() => {
+            service.__ideCatalogOff = service.catalog.subscribe(() => {
               try {
                 if (G.mode.get() === true) G.installShortcutIntegration(service)
               } catch {
@@ -791,10 +831,10 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
     } catch {
       /* ignore */
     }
-    return true
-  } catch (error) {
-    console.error('[ide-code] install shortcut integration failed', error)
-    return false
+      return disposeShortcuts
+    } catch (error) {
+      console.error('[ide-code] install shortcut integration failed', error)
+      return false
   }
 }
 

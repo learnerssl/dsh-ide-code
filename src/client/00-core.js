@@ -1669,6 +1669,9 @@ G.languageOfPath = function languageOfPath(path) {
   const lower = name.toLowerCase()
   if (lower === 'dockerfile') return 'dockerfile'
   if (lower === 'makefile') return 'makefile'
+  if (lower.endsWith('.blade.php')) return 'blade'
+  if (lower.endsWith('.html.liquid')) return 'liquid'
+  if (lower.endsWith('.j2.html')) return 'jinja'
   const dot = lower.lastIndexOf('.')
   if (dot <= 0) return 'plaintext'
   const map = {
@@ -3428,7 +3431,8 @@ G.LspGuideDialog = function LspGuideDialog(props) {
   const command = String(info.command ?? '').trim() || server || 'language-server'
   const base = command.split(/[\\/]/).pop() || command
   const configPath = String(info.configPath ?? '')
-  const exampleCommand = win ? `C:\\Tools\\${base}.exe` : `/usr/local/bin/${base}`
+  /* 渲染进程拿不到 Node 的 process.arch；不猜 Homebrew 前缀，macOS 示例用 PATH 里的命令名，安装说明同时列出两种前缀。 */
+  const exampleCommand = win ? `C:\\Tools\\${base}.exe` : mac ? base : `/usr/local/bin/${base}`
   const snippet = JSON.stringify({ [language || 'language']: { command: exampleCommand } }, null, 2)
   const close = () => props.onClose?.()
   const copyPath = () => {

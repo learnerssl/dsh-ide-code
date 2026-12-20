@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const panelsSrc = fs.readFileSync(join(ROOT, 'src/client/50-panels.js'), 'utf8');
 const appSrc = fs.readFileSync(join(ROOT, 'src/client/90-app.js'), 'utf8');
+const mainSrc = fs.readFileSync(join(ROOT, 'src/client/99-main.js'), 'utf8');
+const shortcutsSrc = fs.readFileSync(join(ROOT, 'src/client/85-shortcuts.js'), 'utf8');
 
 function sliceComponent(src, name, nextName) {
   const start = src.indexOf(`G.${name} = function ${name}(`);
@@ -73,6 +75,12 @@ function extractUseCallback(src, name) {
   return src.slice(start, matchingBrace(src, open) + 1);
 }
 
+function extractBracedFunction(src, start) {
+  const open = src.indexOf('{', start);
+  if (open < 0) throw new Error('missing function brace');
+  return src.slice(start, matchingBrace(src, open) + 1);
+}
+
 function createMiniReact() {
   let hooks = [];
   let cleanups = [];
@@ -136,12 +144,16 @@ function createMiniReact() {
       walk(children);
       return { type, props: props ?? {}, children: flat };
     },
-    React: { Fragment: Symbol('Fragment'), useState, useRef, useMemo, useCallback, useEffect },
+    React: { Fragment: Symbol('Fragment'), useState, useRef, useMemo, useCallback, useEffect, useLayoutEffect: useEffect },
     mount(fn, props) {
       component = fn; currentProps = props; hooks = []; cleanups = []; mounted = true;
       flushRender(); return vnode;
     },
     update(props) { currentProps = props; flushRender(); return vnode; },
+    unmount() {
+      for (const cleanup of cleanups) if (typeof cleanup === 'function') cleanup();
+      cleanups = []; mounted = false;
+    },
     flush: flushRender,
   };
 }
@@ -570,6 +582,241 @@ function check(name, condition, detail) {
   await runSearch('abc', emptyLangState, 3);
   const lastCall = calls.at(-1);
   check('无外部 LSP 语言时不发送 language 字段并透传截断提示', lastCall.body.root === '/proj' && lastCall.body.query === 'abc' && !('language' in lastCall.body) && picker.loading === false && picker.truncated === true, JSON.stringify({ lastCall, picker }));
+}
+
+// 11. IdeApp boot: sessionCwd 变化不得取消首次 boot，按 ref 读取当前会话工作区
+{
+  const marker = 'useEffect(() => {\n    if (bootedRef.current) return';
+  const at = appSrc.indexOf(marker);
+  if (at < 0) throw new Error('missing boot effect');
+  const effectCode = extractBracedFunction(appSrc, at + 'useEffect('.length);
+  const depsAt = appSrc.indexOf('}, [', at);
+  const depsCode = appSrc.slice(depsAt, appSrc.indexOf(')', depsAt) + 1);
+  const openPaths = [], applied = [], errors = [];
+  let resolveOpen = null;
+  const ctx = vm.createContext({
+    bootedRef: { current: false },
+    sessionCwd: '/sessionA',
+    /* boot 同步段在第一次 await 前就读 ref；把「会话已切到 /sessionB」放进初值，才能验证从 ref 读 */
+    sessionCwdRef: { current: '/sessionB' },
+    setBootStage: () => {},
+    setBootError: (value) => errors.push(value),
+    applyProject: async (value) => { applied.push(value) },
+    readJson: () => null,
+    writeJson: () => {},
+    IDE_LS: { project: 'ide-code:project' },
+    G: {
+      pendingOpenEntries: [], pendingSessionEntry: false, pendingEntryWorkspace: null,
+      api: (method, params) => {
+        if (method === 'project.open') {
+          openPaths.push(params.path);
+          return new Promise((resolve) => { resolveOpen = resolve });
+        }
+        if (method === 'workspaces.list') return Promise.resolve({ workspaces: [] });
+        return Promise.resolve({});
+      },
+      errorText: (error) => String(error?.message ?? error),
+    },
+  });
+  const boot = vm.runInNewContext(`(${effectCode})`, ctx);
+  const cleanup = boot();
+  resolveOpen({ root: '/sessionB' });
+  await tick();
+  cleanup();
+  check('boot 只启动一次且从 ref 读 sessionCwd', openPaths.length === 1 && openPaths[0] === '/sessionB' && applied.length === 1 && errors.length === 0, JSON.stringify({ openPaths, applied, errors }));
+  check('boot effect 依赖不随 sessionCwd 重跑', !depsCode.includes('sessionCwd') && depsCode.includes('applyProject'), depsCode);
+}
+
+// 12. open-with: 失败、异常、stopped 都必须复位 active 标记，后续入口同步才不会被永久跳过
+{
+  const code = extractBracedFunction(mainSrc, mainSrc.indexOf('const handlePending = async (event) => {') + 'const handlePending = '.length);
+  const make = (openEntries) => {
+    const ctx = vm.createContext({
+      stopped: false, busy: false, lastToken: '', retryTimer: 0,
+      G: { openWithActive: false, api: async (method, params) => ({ method, params }) },
+      log: () => {},
+      openEntries,
+      window: { setTimeout: () => 1, clearTimeout: () => {} },
+    });
+    return { ctx, handle: vm.runInNewContext(`(${code})`, ctx) };
+  };
+  const event = { token: 't1', entries: [{ path: '/proj', kind: 'dir' }] };
+  const failedOpen = make(async () => false);
+  await failedOpen.handle(event);
+  check('open-with 失败后复位 active/busy', failedOpen.ctx.G.openWithActive === false && failedOpen.ctx.busy === false, JSON.stringify({ active: failedOpen.ctx.G.openWithActive, busy: failedOpen.ctx.busy }));
+  const thrown = make(async () => { throw new Error('boom') });
+  await thrown.handle(event).catch(() => {});
+  check('open-with 异常后复位 active/busy', thrown.ctx.G.openWithActive === false && thrown.ctx.busy === false, JSON.stringify({ active: thrown.ctx.G.openWithActive, busy: thrown.ctx.busy }));
+  let resolveOpen = null;
+  const stopped = make(() => new Promise((resolve) => { resolveOpen = resolve }));
+  const pending = stopped.handle(event);
+  await tick();
+  stopped.ctx.stopped = true;
+  resolveOpen(false);
+  await pending;
+  check('open-with stopped 分支复位 active/busy', stopped.ctx.G.openWithActive === false && stopped.ctx.busy === false, JSON.stringify({ active: stopped.ctx.G.openWithActive, busy: stopped.ctx.busy }));
+}
+
+// 13. 快捷键集成：热重载后旧订阅/定时器/包装必须随单一 disposer 释放
+{
+  const modeSubs = [], configSubs = [], catalogSubs = [], cleared = [], intervals = [];
+  const shortcutG = {
+    mode: { get: () => true, subscribe: () => { const off = () => modeSubs.push('off'); return off } },
+    api: async () => ({}), bus: { emit: () => {} },
+    isMacPlatform: () => true, isWindowsPlatform: () => false,
+  };
+  const windowStub = {
+    setInterval: (fn, ms) => { intervals.push(ms); return intervals.length },
+    clearInterval: (id) => cleared.push(id),
+    setTimeout: () => 1, clearTimeout: () => {},
+  };
+  const ctx = vm.createContext({
+    G: shortcutG, console, document: { querySelector: () => null }, navigator: { platform: 'MacIntel' },
+    window: windowStub, Map, Set, JSON, Object, Array, Promise,
+  });
+  vm.runInContext(shortcutsSrc, ctx);
+  const backing = new Map();
+  const originalResolve = () => ({ status: 'pass' });
+  const commands = {
+    values: () => backing.values(),
+    get(id) { if (!backing.has(id)) backing.set(id, { id, resolve: originalResolve }); return backing.get(id) },
+    set(id, command) { backing.set(id, command) },
+    keys: () => backing.keys(),
+    get size() { return backing.size },
+  };
+  const originalDispatch = () => ({ status: 'pass' });
+  const originalSet = commands.set;
+  const registry = { commands, catalog: { getSnapshot: () => [], subscribe: () => () => {} }, dispatch: originalDispatch };
+  const service = {
+    registry,
+    catalog: { subscribe: () => { const off = () => catalogSubs.push('off'); return off } },
+    config: { subscribe: () => { const off = () => configSubs.push('off'); return off } },
+  };
+  const dispose = ctx.G.installShortcutIntegration(service);
+  check('shortcut integration 返回单一 disposer', typeof dispose === 'function');
+  if (typeof dispose === 'function') dispose();
+  /* 命令表就绪时只建 healthTimer；integrationTimer 仅在 wrapped<expected 时创建，不能强求两个 */
+  check('shortcut dispose 退订并清定时器', modeSubs.length === 1 && configSubs.length === 1 && catalogSubs.length === 1 && intervals.length >= 1 && cleared.length === intervals.length, JSON.stringify({ modeSubs, configSubs, catalogSubs, intervals, cleared }));
+  check('shortcut dispose 还原 command/dispatch/set', commands.get('session.search').resolve === originalResolve && registry.dispatch === originalDispatch && commands.set === originalSet && service.__ideModeSubscribed !== true, JSON.stringify({ wrapped: commands.get('session.search').__ideWrapped, dispatchPatched: registry.__ideDispatchPatched, setPatched: commands.__ideSetPatched }));
+  check('shortcut disposer 由 ctx.effect 注册', /const disposeShortcuts = G\.installShortcutIntegration\(service\)[\s\S]{0,240}ctx\.effect\(\(\) => disposeShortcuts/.test(mainSrc));
+}
+
+// 14. pruneMissingTabs: 只读外部定义标签不能被项目 fs.stat 误判为删除
+{
+  const code = extractCallback(appSrc, 'const pruneMissingTabs = useCallback(');
+  const state = { tabs: [
+    { path: '~typescript/lib.es5.d.ts', kind: 'file' },
+    { path: '~external/usr/include/stdio.h', kind: 'file' },
+    { path: 'types/globals.d.ts', external: true, kind: 'file' },
+    { path: 'src/a.ts', kind: 'file' },
+  ] };
+  const statPaths = [];
+  const ctx = vm.createContext({
+    project: { root: '/projA' }, tabs: state.tabs,
+    G: { api: async (method, params) => {
+      if (method !== 'fs.stat') throw new Error(method);
+      statPaths.push(params.path);
+      if (params.path === 'src/a.ts') return {};
+      throw Object.assign(new Error('missing'), { code: 'not-found' });
+    } },
+    dropEditorBuffer: () => {},
+    setTabs: (value) => { state.tabs = typeof value === 'function' ? value(state.tabs) : value },
+    setActivePath: () => {}, showBanner: () => {},
+  });
+  const prune = vm.runInNewContext(`(${code})`, ctx);
+  await prune();
+  check('prune 跳过 external/tilde 标签', statPaths.join('|') === 'src/a.ts' && state.tabs.length === 4, JSON.stringify({ statPaths, paths: state.tabs.map((tab) => tab.path) }));
+}
+
+// 15. 异步开标签：切工作区后旧响应不能把标签写进新项目
+{
+  const makeEnv = (code) => {
+    const state = { tabs: [], activePath: null, banners: [], timers: [], emits: [] };
+    const pending = [];
+    const G = {
+      projectRoot: '/projA',
+      api: (method, params) => new Promise((resolve) => { pending.push({ method, params, resolve }) }),
+      errorText: (error) => String(error?.message ?? error),
+      basename: (path) => String(path).split('/').pop(),
+      languageOfPath: () => 'typescript',
+      bus: { emit: (event, payload) => state.emits.push({ event, payload }) },
+      isWindowsPlatform: () => false,
+    };
+    const ctx = vm.createContext({
+      project: { root: '/projA' }, sessionGenerationRef: { current: 1 },
+      G, tabs: state.tabs, tabsRef: { current: state.tabs }, tabIdentityRef: { current: 0 },
+      setTabs: (value) => { state.tabs = typeof value === 'function' ? value(state.tabs) : value },
+      setActivePath: (value) => { state.activePath = typeof value === 'function' ? value(state.activePath) : value },
+      setBanner: (value) => state.banners.push(value),
+      flushBuffersRef: { current: () => {} }, dropEditorBuffer: () => {},
+      refreshGit: () => {}, setGitRefreshToken: () => {}, setRefreshToken: () => {}, t: (key) => key,
+      window: { setTimeout: (fn) => { state.timers.push(fn); return state.timers.length }, clearTimeout: () => {} },
+    });
+    return { ctx, fn: vm.runInNewContext(`(${code})`, ctx), pending, state };
+  };
+  const staleCase = async (name, callbackName, invoke, expectedCalls, responses) => {
+    const env = makeEnv(extractCallback(appSrc, `const ${callbackName} = useCallback(`));
+    const promise = invoke(env.fn);
+    /* 源码是顺序 await，同一时刻只有一个 pending；「读取期间切工作区」要在任何响应 resolve 之前发生 */
+    env.ctx.G.projectRoot = '/projB';
+    env.ctx.sessionGenerationRef.current = 2;
+    let calls = 0;
+    for (let i = 0; i < 20; i += 1) {
+      const next = env.pending.shift();
+      if (next === undefined) break;
+      calls += 1;
+      next.resolve(responses[next.method]);
+      await tick();
+    }
+    check(`${name} 发起异步读取`, calls === expectedCalls, `${calls}/${expectedCalls}`);
+    await promise;
+    check(`${name} 切工作区后旧响应被丢弃`, env.state.tabs.length === 0 && env.state.activePath === null && env.state.timers.length === 0, JSON.stringify({ tabs: env.state.tabs, activePath: env.state.activePath, timers: env.state.timers.length, banners: env.state.banners }));
+  };
+  await staleCase('Git diff', 'openDiffForChange', (fn) => fn({ path: 'src/a.ts', staged: false }, {}), 3, {
+    'fs.read': { content: 'B', revision: 'r1', language: 'typescript', size: 1 },
+    'git.show': { text: 'A' }, 'git.diff': { hunks: [] },
+  });
+  await staleCase('commit file', 'openCommitFile', (fn) => fn({ hash: 'abcdef1234567890', short: 'abcdef1' }, { path: 'src/a.ts' }, null), 2, {
+    'git.fileVersion': { text: 'A' },
+  });
+  await staleCase('compare', 'compareFiles', (fn) => fn('a.ts', 'b.ts'), 2, {
+    'fs.read': { content: 'X', revision: 'rx', language: 'typescript', size: 1 },
+  });
+  await staleCase('AI turn diff', 'openAiTurnDiff', (fn) => fn({ turnId: 't1' }, { path: 'src/a.ts' }), 1, {
+    'ai.turnDiff': { left: 'A', right: 'B' },
+  });
+  await staleCase('external definition', 'openExternalTab', (fn) => fn({ source: 'lsp', absolutePath: '/sdk/a.py', root: '/projA', line: 1, column: 1 }), 1, {
+    'lsp.readExternal': { content: 'print(1)', language: 'python', name: 'a.py' },
+  });
+}
+
+// 16. useSplitter: 拖拽中卸载必须移除 window 监听、取消帧并复位拖拽标记
+{
+  const code = extractBracedFunction(appSrc, appSrc.indexOf('G.useSplitter = function useSplitter('));
+  const listeners = { mousemove: new Set(), mouseup: new Set(), blur: new Set() };
+  const cancelled = [];
+  let frame = 0;
+  const windowStub = {
+    addEventListener: (type, fn) => listeners[type].add(fn),
+    removeEventListener: (type, fn) => listeners[type].delete(fn),
+    setTimeout: (fn) => { frame = fn; return 1 }, clearTimeout: () => {},
+  };
+  const documentStub = { documentElement: { style: { setProperty: () => {} } }, body: { style: {} }, querySelector: () => null };
+  const G = { bus: { emit: () => {} }, __ideSplitterDragging: false };
+  const h = createMiniReact();
+  const ctx = vm.createContext({
+    G, React: h.React, ...h.React, window: windowStub, document: documentStub,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    requestAnimationFrame: (fn) => { frame = fn; return 7 },
+    cancelAnimationFrame: (id) => cancelled.push(id), console,
+  });
+  vm.runInContext(code, ctx);
+  const hook = h.mount(() => G.useSplitter({ initial: 200, min: 100, max: 400, cssVar: '--x' }));
+  hook[1]({ button: 0, clientX: 0, preventDefault() {}, currentTarget: { setAttribute() {}, removeAttribute() {} } });
+  for (const fn of listeners.mousemove) fn({ clientX: 10 });
+  check('splitter 拖拽安装监听与帧', listeners.mousemove.size === 1 && G.__ideSplitterDragging === true && cancelled.length === 0, JSON.stringify({ listeners: [...listeners.mousemove].length, dragging: G.__ideSplitterDragging }));
+  h.unmount();
+  check('splitter 卸载移除监听/取消帧/复位标记', listeners.mousemove.size === 0 && listeners.mouseup.size === 0 && listeners.blur.size === 0 && G.__ideSplitterDragging === false && cancelled.length === 1, JSON.stringify({ sizes: [listeners.mousemove.size, listeners.mouseup.size, listeners.blur.size], cancelled, dragging: G.__ideSplitterDragging }));
 }
 
 const failed = results.filter((r) => !r.pass);

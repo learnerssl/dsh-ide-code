@@ -288,22 +288,26 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
     G.openWithActive = true
     busy = true
     log(`open-with pending token=${token} entries=${entries.length} paths=${entries.map((entry) => entry.path).join('|')}`)
-    const ok = await openEntries(entries)
-    busy = false
-    if (stopped) return
-    if (ok) {
-      lastToken = token
-      await G.api('open.ack', { token }).catch(() => {})
+    try {
+      const ok = await openEntries(entries)
+      if (stopped) return
+      if (ok) {
+        lastToken = token
+        await G.api('open.ack', { token }).catch(() => {})
+        log(`open-with ack token=${token}`)
+        return
+      }
+      log(`open-with retry token=${token}`)
+      if (retryTimer !== 0) window.clearTimeout(retryTimer)
+      retryTimer = window.setTimeout(() => {
+        retryTimer = 0
+        void handlePending(event)
+      }, 3000)
+    } finally {
+      /* 失败/异常/stopped 都必须复位，否则后续入口会被永久当作「正在处理」跳过 */
+      busy = false
       G.openWithActive = false
-      log(`open-with ack token=${token}`)
-      return
     }
-    log(`open-with retry token=${token}`)
-    if (retryTimer !== 0) window.clearTimeout(retryTimer)
-    retryTimer = window.setTimeout(() => {
-      retryTimer = 0
-      void handlePending(event)
-    }, 3000)
   }
   const scheduleReconnect = (delay = 1500) => {
     if (stopped) return
@@ -512,7 +516,10 @@ const IDE_PLUGIN = {
             } catch {
               service = undefined
             }
-            if (service !== undefined && service !== null) G.installShortcutIntegration(service)
+            if (service !== undefined && service !== null) {
+              const disposeShortcuts = G.installShortcutIntegration(service)
+              if (typeof disposeShortcuts === 'function') ctx.effect(() => disposeShortcuts, 'ide-code: shortcuts')
+            }
           } catch (error) {
             console.error('[ide-code] 安装原生快捷键集成失败', error)
           }

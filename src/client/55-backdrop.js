@@ -101,12 +101,16 @@ G.ensureSkinFineStops = function ensureSkinFineStops() {
     const values = versioned
       ? { ...SKIN_DEFAULT_VALUES, ...record.values }
       : { ...SKIN_DEFAULT_VALUES, bindEffort: legacyBind, maskEnabled: legacyMask }
-    localStorage.setItem(SKIN_SETTINGS_MARKER, '1')
-    if (values.fineStopsEnabled === true) return { applied: false, reason: 'already-enabled' }
+    if (values.fineStopsEnabled === true) {
+      localStorage.setItem(SKIN_SETTINGS_MARKER, '1')
+      return { applied: false, reason: 'already-enabled' }
+    }
     values.fineStopsEnabled = true
     const payload = JSON.stringify({ version: 1, values })
     const previous = localStorage.getItem(SKIN_SETTINGS_KEY)
     localStorage.setItem(SKIN_SETTINGS_KEY, payload)
+    /* marker 只在设置写入成功后才落，写入失败下次还能重试 */
+    localStorage.setItem(SKIN_SETTINGS_MARKER, '1')
     try {
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof StorageEvent === 'function') {
         window.dispatchEvent(new StorageEvent('storage', {

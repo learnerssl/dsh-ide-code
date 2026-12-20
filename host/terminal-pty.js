@@ -258,6 +258,6 @@ export function terminalShellArgs(platform = process.platform, shell = '') {
 /** 终端标签标题：shell 可执行文件名（兼容 PATH 分隔符差异，去掉 .exe）。 */
 export function terminalTitleFor(shellPath) {
   const base = String(shellPath ?? '').split(/[\\/]/).filter(Boolean).at(-1) ?? ''
-  const trimmed = base.endsWith('.exe') ? base.slice(0, -4) : base
+  const trimmed = /\.exe$/i.test(base) ? base.slice(0, -4) : base
   return trimmed === '' ? 'shell' : trimmed
 }

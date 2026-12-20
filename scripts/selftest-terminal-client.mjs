@@ -33,6 +33,8 @@ const readPart = (name) => readFileSync(join(packageRoot, 'src', 'client', name)
 
 /* ── 1. 源码静态断言 ───────────────────────────────────────────────────── */
 const terminalSource = readPart('30-terminal.js')
+const panelsSource = readPart('50-panels.js')
+const graphSource = readPart('46-gitgraph.js')
 console.log('30-terminal.js 静态断言')
 check('无 import/export（零件共享 factory 作用域）', !/^\s*(?:import|export)\s/m.test(terminalSource))
 check('xterm.js 走 G.asset', terminalSource.includes("G.asset('xterm/xterm.js')"))
@@ -49,6 +51,25 @@ check('监听 G.bus terminal:send', terminalSource.includes("G.bus.on('terminal:
 check('未直接 append 到 document.body', !/document\.body\.append/.test(terminalSource))
 check('未修改 props.height', !/props\.height\s*=(?!=)/.test(terminalSource))
 check('注册 G.TerminalPane', /G\.TerminalPane\s*=\s*function\s+TerminalPane/.test(terminalSource))
+
+/* 终端与面板回归断言 */
+check('TerminalPane assets 携带 SearchAddon', /setAssets\(\{ status: 'ready', Terminal: value\.Terminal, FitAddon: value\.FitAddon, SearchAddon: value\.SearchAddon/.test(terminalSource))
+check('addon-search 失败只禁用查找', terminalSource.includes('SearchCtor = null')
+  && !terminalSource.includes("throw new Error('addon-search.js 已加载，但 window.SearchAddon.SearchAddon 不可用')"))
+check('SSE 缓冲归一化 CRLF', terminalSource.includes("buffer = buffer.replace(/\\r\\n/g, '\\n')"))
+
+const gitPanelSource = panelsSource.slice(panelsSource.indexOf('G.GitPanel = function GitPanel'))
+const summaryEffect = gitPanelSource.slice(
+  gitPanelSource.indexOf('if (!active || !workspaceRoot || repos === null || repos.length === 0)'),
+  gitPanelSource.indexOf('每 5s 刷新一次各仓库摘要'),
+)
+check('仓库摘要刷新开始时清空旧错误', summaryEffect.includes("setRepoError('')"))
+
+const actSource = panelsSource.slice(panelsSource.indexOf('const act = async (fn)'), panelsSource.indexOf('/* ── stash：列表打开时读取'))
+check('操作失败后仍重读 Git 状态', /catch \(err\) \{[\s\S]*await refresh\(\)[\s\S]*setError\(message\)/.test(actSource))
+
+const copyHashSource = graphSource.slice(graphSource.indexOf('const copyHash ='), graphSource.indexOf('const header ='))
+check('复制哈希失败不误报成功', /await clipboard\.writeText\(hash\)/.test(copyHashSource) && !/void navigator\.clipboard\?\.writeText/.test(copyHashSource))
 
 /* 官方 addon-search UMD 必须在无 module/exports 的页面全局环境里挂到 SearchAddon.SearchAddon */
 {

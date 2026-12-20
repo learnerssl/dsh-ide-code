@@ -824,6 +824,7 @@ test('切换项目：60ms 攒批中的最后 delta 先提交并保存到旧项�
     const oldStore = JSON.parse(localStorage.getItem('ide-code:chat:v1:/repo'))
     const assistant = oldStore.conversations[0].messages[1]
     assert.equal(assistant.content, '切换前最后一段')
+    assert.equal(assistant.stopped, true, '项目切换打断的回复必须标记为已停止')
     assert.notEqual(assistant.content, '')
     assert.equal(abortCalls.length, 1, '切换项目应中止旧流')
     assert.ok(findStopButton(flow.view.nodes) === null)

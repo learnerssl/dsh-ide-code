@@ -3,11 +3,12 @@
  * 旧版本 Host（没有本方法）会让 api('dev.version') 返回 not-found，客户端据此提示重启 Harness。
  */
 import { appendFileSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const DEBUG_LOG_PATH = '/tmp/ide-code-debug.log'
+const DEBUG_LOG_PATH = join(tmpdir(), 'ide-code-debug.log')
 const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))

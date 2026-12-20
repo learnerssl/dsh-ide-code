@@ -397,7 +397,9 @@ export function register(router, env) {
     const subprocess = requireSubprocess(env)
     const group = groupFor(project.root)
     const pendingCount = pending.get(project.root) ?? 0
-    if (group.size + pendingCount >= MAX_TERMINALS_PER_ROOT) {
+    /* 已退出但保留回放的终端不占用真实 PTY 名额，否则连续 exit 8 次后无法再开 */
+    const liveCount = [...group.values()].filter((session) => session.exited !== true).length
+    if (liveCount + pendingCount >= MAX_TERMINALS_PER_ROOT) {
       throw new ApiError('terminal-limit', `单个项目最多同时打开 ${MAX_TERMINALS_PER_ROOT} 个终端，请先关闭已有终端`, 409)
     }
     pending.set(project.root, pendingCount + 1)
