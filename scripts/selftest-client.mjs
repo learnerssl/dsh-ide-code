@@ -972,6 +972,10 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const patchDecl = appSource.indexOf('const patchTab = useCallback(')
   const draftDecl = appSource.indexOf('const advanceDraftPrompt = useCallback(')
   check('patchTab is declared before draft recovery callback (no render-time TDZ)', patchDecl > 0 && draftDecl > patchDecl)
+  /* ProblemsPanel 的 onReference 在主渲染对象里求值，晚于它声明会整页 TDZ。 */
+  const composerDecl = appSource.indexOf('const insertComposerContext = useCallback(')
+  const composerUse = appSource.indexOf('onReference: insertComposerContext')
+  check('insertComposerContext is declared before ProblemsPanel references it (no render-time TDZ)', composerDecl > 0 && composerUse > composerDecl)
 }
 
 /* 性能：诊断阶段只复制一次文档内容给三路检查；搜索结果渲染有低于后端的上限。 */

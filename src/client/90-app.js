@@ -4410,6 +4410,15 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [tabMenu])
 
+  const insertComposerContext = useCallback((text) => {
+    const inserted = typeof G.insertIntoComposer === 'function' ? G.insertIntoComposer(text) : false
+    if (inserted !== true) {
+      G.refToast(t('context.insertFailed'), 'err')
+      return
+    }
+    G.refToast(t('context.inserted'), 'ok')
+  }, [t])
+
   /* ── 渲染 ─────────────────────────────────────────────────────────── */
   const activityItems = [
     { id: 'explorer', icon: 'files', label: t('activity.explorer'), onClick: () => patchUi({ view: 'explorer', sidebarOpen: true }) },
@@ -4644,14 +4653,6 @@ G.IdeApp = function IdeApp(props) {
   const handleSelectTab = useCallback((path) => {
     activateTab(path)
   }, [activateTab])
-  const insertComposerContext = useCallback((text) => {
-    const inserted = typeof G.insertIntoComposer === 'function' ? G.insertIntoComposer(text) : false
-    if (inserted !== true) {
-      G.refToast(t('context.insertFailed'), 'err')
-      return
-    }
-    G.refToast(t('context.inserted'), 'ok')
-  }, [t])
   useEffect(() => () => {
     if (flushTimerRef.current !== null) { window.clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
     if (selectionTimerRef.current !== null) { window.clearTimeout(selectionTimerRef.current); selectionTimerRef.current = null }
