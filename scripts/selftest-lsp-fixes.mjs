@@ -97,6 +97,25 @@ await test('PATH 中无扩展名命令按 PATHEXT 探测且显式扩展名不追
   assert.equal(out.pathTool, join(binDir, 'path-tool'))
 })
 
+await test('PATH 不含 ~/.dotnet/tools 时仍能探测 dotnet 全局工具', () => {
+  const fakeHome = join(sandbox, 'fake-home')
+  const toolsDir = join(fakeHome, '.dotnet', 'tools')
+  mkdirSync(toolsDir, { recursive: true })
+  const tool = join(toolsDir, 'cs-test-fixture')
+  writeFileSync(tool, '#!/bin/sh\n')
+  const moduleUrl = pathToFileURL(join(repoRoot, 'host/process-utils.js')).href
+  const code = [
+    `const { resolveExecutable } = await import(${JSON.stringify(moduleUrl)})`,
+    "console.log(resolveExecutable('cs-test-fixture', ''))",
+  ].join('\n')
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, PATH: '', Path: '' },
+  })
+  assert.equal(child.status, 0, child.stderr || child.error?.message)
+  assert.equal(child.stdout.trim().split('\n').at(-1), tool)
+})
+
 await test('quoteCmdToken 保持引号转义行为', () => {
   assert.equal(quoteCmdToken('plain'), 'plain')
   assert.equal(quoteCmdToken('C:\\Program Files\\tool.exe'), '"C:\\Program Files\\tool.exe"')

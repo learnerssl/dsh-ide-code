@@ -18,6 +18,7 @@ import { ApiError, badRequest } from './context.js'
 import { markupBlocks } from './segments.js'
 import { IDE_FORMAT_TOOLS, IDE_LANGUAGE_CAPABILITIES } from '../shared/languages.js'
 import { resolveExecutable, runWithStdin } from './process-utils.js'
+import { languageOf } from './fs.js'
 
 /* php 插件的 standalone/主入口是 CJS，import() 拿到的是 { default: plugin } 形状 */
 const PHP_PLUGIN = phpPluginModule.default ?? phpPluginModule
@@ -46,65 +47,33 @@ function loadSveltePlugin() {
   return sveltePluginPromise
 }
 
-/**
- * 扩展名 → Prettier parser。
- * 故意不映射 blade：`.blade.php` 里是 @if/@foreach 指令，php parser 必定解析失败；
- * blade 只保留语法高亮。
- */
-const PARSER_OF = {
+/** Monaco 语言 id → Prettier parser；扩展名归属统一由 languageOf 决定。 */
+const PARSER_BY_LANGUAGE = {
+  javascript: 'babel',
+  typescript: 'typescript',
   php: 'php',
-  phtml: 'php',
-  ctp: 'php',
-  js: 'babel',
-  jsx: 'babel',
-  mjs: 'babel',
-  cjs: 'babel',
-  ts: 'typescript',
-  tsx: 'typescript',
-  mts: 'typescript',
-  cts: 'typescript',
   json: 'json',
-  jsonc: 'json',
-  json5: 'json5',
   css: 'css',
   scss: 'scss',
   less: 'less',
   html: 'html',
-  htm: 'html',
   vue: 'vue',
   svelte: 'svelte',
-  md: 'markdown',
   markdown: 'markdown',
   yaml: 'yaml',
-  yml: 'yaml',
 }
 
 export function parserOf(path) {
-  const extension = String(path ?? '').split('.').pop()?.toLowerCase() ?? ''
-  return PARSER_OF[extension]
+  const language = languageOf(path)
+  /* blade 里是 @if/@foreach 指令：沿用旧路径让 prepare 通过，真正格式化前整篇/选区原样返回。 */
+  if (language === 'blade') return 'php'
+  const parser = PARSER_BY_LANGUAGE[language]
+  if (parser === 'json' && String(path ?? '').split('.').pop()?.toLowerCase() === 'json5') return 'json5'
+  return parser
 }
 
-/** 非 Prettier 语言：扩展名 → 语言 id。 */
-const LANGUAGE_BY_FORMAT_EXT = {
-  py: 'python', pyw: 'python',
-  go: 'go',
-  java: 'java',
-  rs: 'rust',
-  c: 'c', h: 'c',
-  cc: 'cpp', cpp: 'cpp', cxx: 'cpp', hpp: 'cpp', hxx: 'cpp', hh: 'cpp',
-  cs: 'csharp', csx: 'csharp',
-  kt: 'kotlin', kts: 'kotlin',
-  swift: 'swift',
-  rb: 'ruby', rbx: 'ruby', rjs: 'ruby',
-  lua: 'lua',
-  dart: 'dart',
-  sql: 'sql',
-}
-
-function externalTargetOf(path) {
-  const extension = String(path ?? '').split('.').pop()?.toLowerCase() ?? ''
-  const language = LANGUAGE_BY_FORMAT_EXT[extension]
-  if (language === undefined) return null
+export function externalTargetOf(path) {
+  const language = languageOf(path)
   const tool = IDE_LANGUAGE_CAPABILITIES[language]?.format
   if (typeof tool !== 'string' || tool === '' || tool === 'prettier') return null
   return { language, tool }
@@ -121,11 +90,6 @@ export async function externalFormatterStatus(root = '') {
   }
   return tools
 }
-
-/** php 系扩展名，但整篇没有任何 `<?` 开标签时，其实是纯 HTML 模板（常见于 framework 的
- *  `resource/default.php` 这类视图文件）。php parser 会把整篇当成内联 HTML 原样吐出，
- *  结果是「格式化成功但一个字都没变」，用户按 ⇧⌥F 看起来像没反应。这种情况改用 html parser。 */
-const PHP_EXTENSIONS = new Set(['php', 'phtml', 'ctp'])
 
 /**
  * 目标 PHP 版本：必须显式传，不能让 php 插件自己用 'auto'。
@@ -198,8 +162,9 @@ function effectiveParser(parser, rawPath, content) {
   const lower = rawPath.toLowerCase()
   /* blade 单独排除：@if/@foreach 指令塞进 html parser 会被当成文本重排，风险大于收益 */
   if (lower.endsWith('.blade.php')) return parser
-  const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''
-  if (parser === 'php' && PHP_EXTENSIONS.has(extension) && !content.includes('<?')) return 'html'
+  /* php 系扩展名但整篇没有 `<?` 时其实是纯 HTML 模板（如 framework 视图）；php parser 会原样吐出，
+     改用 html parser。这里的 php 判定同样走统一的 languageOf，避免 php4/php5 等别名再漏。 */
+  if (parser === 'php' && languageOf(rawPath) === 'php' && !content.includes('<?')) return 'html'
   return parser
 }
 

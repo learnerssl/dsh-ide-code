@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import {
   IDE_DEFINITION_LANGUAGES_LIST,
   IDE_DIALECT_BY_EXTENSION,
+  IDE_EXTENSION_LANGUAGE,
   IDE_FORMAT_LANGUAGES_LIST,
   IDE_FORMAT_TOOLS,
   IDE_LANGUAGE_CAPABILITIES,
@@ -20,7 +21,7 @@ import {
 } from '../shared/languages.js'
 import { languageOf } from '../host/fs.js'
 import { resolvePath } from '../host/code.js'
-import { externalFormatterStatus, formatDocument } from '../host/format.js'
+import { externalFormatterStatus, externalTargetOf, formatDocument, parserOf } from '../host/format.js'
 import { dropSessions, lspConfigPath, registerLsp } from '../host/lsp.js'
 import { resolveExecutable } from '../host/process-utils.js'
 
@@ -62,6 +63,25 @@ await test('方言扩展名显式映射，不再落到 html / ini', () => {
     assert.equal(languageOf(`DEMO.${ext.toUpperCase()}`), language)
   }
 })
+await test('所有支持格式化的扩展名别名都路由到 parser 或对应外部工具', () => {
+  const missing = []
+  for (const [ext, language] of Object.entries(IDE_DIALECT_BY_EXTENSION)) {
+    assert.equal(languageOf(`demo.${ext}`), language)
+  }
+  for (const [ext, language] of Object.entries(IDE_EXTENSION_LANGUAGE)) {
+    const capability = IDE_LANGUAGE_CAPABILITIES[language]
+    if (!capability || capability.format === '' || capability.format === 'none') continue
+    if (capability.format === 'prettier') {
+      if (!parserOf(`demo.${ext}`)) missing.push(`${ext}:parser`)
+    } else if (externalTargetOf(`demo.${ext}`)?.tool !== capability.format) missing.push(`${ext}:${capability.format}`)
+  }
+  assert.deepEqual([...new Set(missing)], [])
+  assert.equal(parserOf('demo.eslintrc'), 'json')
+  assert.equal(parserOf('demo.mkd'), 'markdown')
+  assert.equal(parserOf('demo.php4'), 'php')
+  assert.equal(externalTargetOf('demo.rpy').tool, 'ruff')
+  assert.equal(externalTargetOf('demo.jav').tool, 'google-java-format')
+})
 await test('lsp 配置路径可由 IDE_CODE_LSP_CONFIG 覆盖', () => {
   const old = process.env.IDE_CODE_LSP_CONFIG
   try {
@@ -102,6 +122,18 @@ try {
     const result = await formatDocument({ root, path: 'demo.py', content: 'x = 1\r\nprint(x)\r\n' }, env)
     assert.equal(result.content, 'X = 1\r\nPRINT(X)\r\n')
     assert.equal(result.formatter, 'ruff')
+  })
+  await test('Python 别名 .rpy 走外部 ruff；.eslintrc/.mkd/.php4 走统一映射', async () => {
+    const rpy = await formatDocument({ root, path: 'legacy.rpy', content: 'x = 1\n' }, env)
+    assert.equal(rpy.formatter, 'ruff')
+    assert.equal(rpy.content, 'X = 1\n')
+    const eslintrc = await formatDocument({ root, path: 'sample.eslintrc', content: '{"a":1}' }, env)
+    assert.equal(eslintrc.content, '{ "a": 1 }\n')
+    const mkd = await formatDocument({ root, path: 'README.mkd', content: '#  Title\n' }, env)
+    assert.equal(mkd.content, '# Title\n')
+    const php4 = await formatDocument({ root, path: 'legacy.php4', content: '<?php echo 1;' }, env)
+    assert.equal(php4.formatter, 'prettier')
+    assert.ok(php4.content.includes('echo 1;'))
   })
   const writeFake = (name, js) => {
     if (process.platform === 'win32') {

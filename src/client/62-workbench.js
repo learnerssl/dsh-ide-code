@@ -250,22 +250,47 @@ G.ideTermLinksIn = function ideTermLinksIn(text) {
   const original = String(text ?? '')
   /* 先把 URL 等长替换成空格：去掉 `://` 后它的 host/path 与真实路径无法区分 */
   const source = original.replace(/[a-z][\w+.-]*:\/\/\S+/giu, (value) => ' '.repeat(value.length))
-  const out = []
+  const word = '[\\p{L}\\p{N}_@+.~-]'
+  const firstSegment = '[^\\s\\r\\n\\\\/:*?"<>|]'
+  const segment = '[^\\r\\n\\\\/:*?"<>|]'
+  const extension = '\\.[A-Za-z][A-Za-z0-9_]{0,11}'
+  const location = ':(\\d{1,6})(?::(\\d{1,4}))?'
   /* 路径段允许点号，否则 src/foo.test.js:3、views/home.blade.php:12 只会截到最后一个点后。
      分隔符同时认 `/` 与 `\`，并允许 `C:\` / `C:/` 这样的盘符前缀：Windows 上多数工具打印
      反斜杠绝对路径，只认 `/` 会把整行漏成不可点。 */
-  const pattern = /((?:[A-Za-z]:[\\/]|[\\/]{2}|[\\/])?(?:[\w@+.~-]+[\\/])*[\w@+.~-]+\.[A-Za-z][\w]{0,11}):(\d{1,6})(?::(\d{1,4}))?/gu
-  let match
-  while ((match = pattern.exec(source)) !== null) {
-    out.push({
-      start: match.index,
-      end: match.index + match[0].length,
-      path: match[1],
-      line: Number(match[2]),
-      column: match[3] === undefined ? 1 : Number(match[3]),
-    })
+  const patterns = [
+    /* 绝对路径、盘符与 UNC：空格和中文都在路径内 */
+    new RegExp(`((?:[A-Za-z]:[\\\\/]|[\\\\/]{2}|[\\\\/])(?=${firstSegment})(?:${segment}+[\\\\/])*${segment}*${extension})${location}`, 'gu'),
+    /* 引号包裹的路径：明确边界，相对路径含空格也不会吞前后正文 */
+    new RegExp(`"((?:[^"\\r\\n]+?)${extension})${location}"`, 'gu'),
+    new RegExp(`'((?:[^'\\r\\n]+?)${extension})${location}'`, 'gu'),
+    /* 未加引号的相对路径：目录段不含空格，文件名段允许空格/中文，如 src/测试 文件.js:4 */
+    new RegExp(`((?:${word}+[\\\\/])+${segment}*${extension})${location}`, 'gu'),
+    /* 原有规则：无空格相对路径与裸文件名 */
+    new RegExp(`((?:[A-Za-z]:[\\\\/]|[\\\\/]{2}|[\\\\/])?(?:${word}+[\\\\/])*${word}+${extension})${location}`, 'gu'),
+  ]
+  const candidates = []
+  for (const pattern of patterns) {
+    let match
+    while ((match = pattern.exec(source)) !== null) {
+      const quoted = match[0][0] === '"' || match[0][0] === "'"
+      candidates.push({
+        start: match.index + (quoted ? 1 : 0),
+        end: quoted ? match.index + match[0].length - 1 : match.index + match[0].length,
+        path: match[1],
+        line: Number(match[2]),
+        column: match[3] === undefined ? 1 : Number(match[3]),
+      })
+    }
   }
-  return out
+  /* 绝对路径会包含后面的相对路径片段，按起点靠前优先去重，避免同一片段生成两个链接 */
+  candidates.sort((a, b) => a.start - b.start || b.end - a.end)
+  const out = []
+  for (const link of candidates) {
+    if (out.some((kept) => link.start < kept.end && link.end > kept.start)) continue
+    out.push(link)
+  }
+  return out.sort((a, b) => a.start - b.start)
 }
 
 /** 终端路径换算的平台差异：Windows 归一分隔符；Windows/macOS 比较项目根时忽略大小写。 */

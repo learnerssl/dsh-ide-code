@@ -36,6 +36,8 @@ function dirsWith(root) {
   } else if (process.platform === 'win32') {
     dirs.push(join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin'), join(process.env.LOCALAPPDATA ?? homedir(), 'Programs'))
   }
+  /* dotnet tool install -g 的默认全局目录：macOS/Windows GUI 进程的 PATH 常没有它 */
+  dirs.push(join(homedir(), '.dotnet', 'tools'))
   return [...new Set(dirs)]
 }
 

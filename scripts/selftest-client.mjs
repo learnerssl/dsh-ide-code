@@ -244,11 +244,9 @@ try {
   let ok = false
   let detail = ''
   try {
-    const hostBody = readFileSync(join(root, 'host', 'fs.js'), 'utf8').match(/export const LANG_BY_EXT = \{([\s\S]*?)\n\}/)[1]
+    const { LANG_BY_EXT: hostTable } = await import('../host/fs.js')
+    const { IDE_DIALECT_BY_EXTENSION } = await import('../shared/languages.js')
     const clientBody = readFileSync(join(root, 'src', 'client', '00-core.js'), 'utf8').match(/  const map = \{\n([\s\S]*?)\n  \}\n  return map\[lower/)[1]
-    const sharedSource = readFileSync(join(root, 'shared', 'languages.js'), 'utf8').replace(/^export\s+/gm, '')
-    const { IDE_DIALECT_BY_EXTENSION } = new Function(`${sharedSource}\nreturn { IDE_DIALECT_BY_EXTENSION }`)()
-    const hostTable = new Function('IDE_DIALECT_BY_EXTENSION', `return ({${hostBody}})`)(IDE_DIALECT_BY_EXTENSION)
     const clientTable = new Function('IDE_DIALECT_BY_EXTENSION', `return ({${clientBody}})`)(IDE_DIALECT_BY_EXTENSION)
     const hostKeys = Object.keys(hostTable).sort()
     const clientKeys = Object.keys(clientTable).sort()
@@ -909,6 +907,22 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     && unc[0].start === 5
     && unc[0].path === '\\\\fileserver\\share\\dir\\app.ts'
     && unc[0].line === 12 && unc[0].column === 3, JSON.stringify(unc))
+  const winSpace = G.ideTermLinksIn('Error at C:\\Users\\John Doe\\proj\\src\\a.js:12:3 done')
+  check('terminal link keeps spaces in windows path', winSpace.length === 1
+    && winSpace[0].path === 'C:\\Users\\John Doe\\proj\\src\\a.js'
+    && winSpace[0].line === 12 && winSpace[0].column === 3, JSON.stringify(winSpace))
+  const posixSpace = G.ideTermLinksIn('Error at /Users/me/My Project/src/a.js:7 done')
+  check('terminal link keeps spaces in posix path', posixSpace.length === 1
+    && posixSpace[0].path === '/Users/me/My Project/src/a.js'
+    && posixSpace[0].line === 7, JSON.stringify(posixSpace))
+  const unicodeSpace = G.ideTermLinksIn('at src/测试 文件.js:4')
+  check('terminal link keeps unicode and spaces in relative path', unicodeSpace.length === 1
+    && unicodeSpace[0].path === 'src/测试 文件.js'
+    && unicodeSpace[0].line === 4, JSON.stringify(unicodeSpace))
+  const quotedSpace = G.ideTermLinksIn('see "src/My Project/a.js:8:2" now')
+  check('terminal link supports quoted relative path with spaces', quotedSpace.length === 1
+    && quotedSpace[0].path === 'src/My Project/a.js'
+    && quotedSpace[0].line === 8 && quotedSpace[0].column === 2, JSON.stringify(quotedSpace))
   const pathQuery = G.pickerFilter([{ id: 'src/main.js', label: 'main.js', detail: 'src' }, { id: 'src/other.js', label: 'other.js', detail: 'src' }], 'src/main.js', 'fuzzy')
   check('picker matches path query', pathQuery.length === 1 && pathQuery[0].id === 'src/main.js')
   check('terminal relative path strips root', G.ideTermRelativePath('/repo', '/repo/src/a.ts') === 'src/a.ts')

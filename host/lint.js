@@ -17,6 +17,7 @@ import { ESLint } from 'eslint'
 import ts from 'typescript'
 
 import { ApiError, badRequest } from './context.js'
+import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 
 const IGNORED_CODES = new Set([
   2307, // Cannot find module（项目的模块解析/依赖不一定完整，避免盖住真正的错误）
@@ -354,7 +355,8 @@ async function eslintDiagnostics(root, absolute, content) {
 
 /** 本机通常没有 php（macOS 自带已移除），改用容器里的 php -l。
  *  镜像是 tag 固定的 php:8.1-cli，可用 IDE_PHP_IMAGE 覆盖。 */
-const PHP_EXTENSIONS = ['php', 'phtml', 'ctp']
+/* 与语言识别、格式化共用同一张扩展名表，避免 php4/php5 这类别名漏检 */
+const PHP_EXTENSIONS = Object.keys(IDE_EXTENSION_LANGUAGE).filter((ext) => IDE_EXTENSION_LANGUAGE[ext] === 'php')
 const PHP_IMAGE = process.env.IDE_PHP_IMAGE ?? 'php:8.1-cli'
 /** 内容哈希 → 诊断：回退/重复内容零成本，编辑器每次重新诊断都命中缓存。 */
 const phpCache = new Map()
