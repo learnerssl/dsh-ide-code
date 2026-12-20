@@ -1450,6 +1450,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const changeWithRepo = (change) => (repoParam !== undefined && change !== null && typeof change === 'object' ? { ...change, repo: repoParam, repoRel: repo.rel ?? '' } : change)
   const [status, setStatus] = useState(null)
   const [aiTurn, setAiTurn] = useState(null)
+  const [aiTurnId, setAiTurnId] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
@@ -1719,8 +1720,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const changes = status?.changes ?? []
   const staged = changes.filter((item) => item.staged)
   const unstaged = changes.filter((item) => !item.staged)
-  const aiActive = aiTurn !== null && typeof aiTurn === 'object' && aiTurn.active !== null && aiTurn.active !== undefined
-  const aiLast = aiTurn !== null && typeof aiTurn === 'object' && !aiActive ? aiTurn.last : null
+  const aiActive = aiTurn !== null && typeof aiTurn === 'object' && Array.isArray(aiTurn.active) && aiTurn.active.length > 0
+  const aiHistory = aiTurn !== null && typeof aiTurn === 'object' && Array.isArray(aiTurn.history) ? aiTurn.history.filter((item) => item !== null && typeof item === 'object' && Array.isArray(item.files)) : []
+  const aiLast = !aiActive ? (aiHistory.find((item) => item.turnId === aiTurnId) ?? aiHistory[0] ?? null) : null
   const askAiAboutStaged = (kind) => {
     if (staged.length === 0) {
       setError(t('git.aiNeedsStaged'))
@@ -1745,6 +1747,20 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     void act(async () => {
       await G.api('ai.turnRestore', { root, turnId: turn.turnId, ...(typeof path === 'string' && path !== '' ? { path } : {}) })
     })
+  }
+
+  const askAiResolveConflict = () => {
+    if (conflict === null || conflict === undefined || typeof conflict.path !== 'string' || conflict.path === '') return
+    if (typeof G.aiConflictPrompt !== 'function' || typeof G.insertIntoComposer !== 'function') {
+      setError(t('git.aiInsertFailed'))
+      return
+    }
+    const prompt = G.aiConflictPrompt(repoParam ?? root ?? '', conflict.path)
+    if (prompt === '' || G.insertIntoComposer(prompt) !== true) {
+      setError(t('git.aiInsertFailed'))
+      return
+    }
+    setConflict(null)
   }
 
   return h(
@@ -1903,6 +1919,24 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                         h('span', { style: { flex: '1 1 auto' } }, t('ai.changesTitle', { count: aiLast.files.length })),
                         aiLast.status === 'restored' ? h('span', { className: 'ide-branch-tag' }, t('ai.restoredAll')) : null,
                       ),
+                      aiHistory.length > 1
+                        ? h(
+                            'select',
+                            {
+                              className: 'ide-select',
+                              'aria-label': t('ai.recentTurns'),
+                              title: t('ai.recentTurns'),
+                              value: aiLast.turnId,
+                              disabled: pending,
+                              onChange: (event) => setAiTurnId(event.target.value),
+                              style: { width: '100%', height: 24, fontSize: 12 },
+                            },
+                            ...aiHistory.map((item, index) => {
+                              const time = new Date(item.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                              return h('option', { key: item.turnId, value: item.turnId }, index === 0 ? t('ai.turnOptionLatest', { count: item.files.length }) : t('ai.turnOption', { time, count: item.files.length }))
+                            }),
+                          )
+                        : null,
                       ...aiLast.files.map((item) =>
                         h(
                           'div',
@@ -2006,6 +2040,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
             h(
               'div',
               { className: 'ide-row', style: { gap: 8, padding: '0 14px 14px', justifyContent: 'flex-end', flexWrap: 'wrap' } },
+              h(G.Button, { disabled: pending, onClick: askAiResolveConflict, title: t('git.aiConflictHint') }, t('git.aiResolveConflict')),
               h(G.Button, { disabled: pending, onClick: () => resolveConflict('ours') }, t('git.conflictUseOurs')),
               h(G.Button, { disabled: pending, onClick: () => resolveConflict('theirs') }, t('git.conflictUseTheirs')),
               h(G.Button, { disabled: pending, primary: true, onClick: () => resolveConflict('both') }, t('git.conflictUseBoth')),

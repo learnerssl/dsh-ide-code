@@ -57,7 +57,7 @@ try {
   turns.register(router, { projects })
 
   const initial = await call(router, 'ai.turnState', { root: repo })
-  check('initial state has no active or last turn', initial.active === null && initial.last === null, JSON.stringify(initial))
+  check('initial state has no active or last turn', Array.isArray(initial.active) && initial.active.length === 0 && initial.last === null, JSON.stringify(initial))
 
   const begun = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-a' })
   check('turn begin returns active snapshot', begun.active === true && typeof begun.turn.turnId === 'string' && begun.turn.status === 'active')
@@ -75,7 +75,7 @@ try {
   check('turn end returns changed files from AI edits', ended.active === false && byPath['keep.txt']?.status === 'M' && byPath['ai-new.txt']?.status === 'A' && byPath['delete-me.txt']?.status === 'D' && byPath['binary.bin']?.status === 'M', JSON.stringify(files))
   check('unchanged and unrelated user files are not listed', byPath['unchanged.txt'] === undefined && byPath['user-only.txt'] === undefined)
   const afterEnd = await call(router, 'ai.turnState', { root: repo })
-  check('state exposes last finished turn', afterEnd.active === null && afterEnd.last.turnId === ended.turn.turnId && afterEnd.last.files.length === files.length)
+  check('state exposes last finished turn', afterEnd.active.length === 0 && afterEnd.last.turnId === ended.turn.turnId && afterEnd.last.files.length === files.length && afterEnd.history.length === 1)
 
   writeFileSync(join(repo, 'keep.txt'), 'user changed after ai turn\n')
   let conflict = null
@@ -136,11 +136,31 @@ try {
   const switchedBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-c' })
   writeFileSync(join(repo, 'keep.txt'), 'changed by c\n')
   const otherBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-d' })
+  writeFileSync(join(repo, 'session-d.txt'), 'changed by d\n')
+  const bothActive = await call(router, 'ai.turnState', { root: repo })
+  check('another session begin keeps the first session active', switchedBegin.turn.turnId !== otherBegin.turn.turnId && bothActive.active.length === 2 && bothActive.active.some((item) => item.sessionId === 'session-c') && bothActive.active.some((item) => item.sessionId === 'session-d'))
   const staleEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-c' })
-  const afterSwitch = await call(router, 'ai.turnState', { root: repo })
-  check('begin from another session finalizes the previous active turn', switchedBegin.turn.turnId !== otherBegin.turn.turnId && afterSwitch.active?.sessionId === 'session-d')
-  check('stale end signal from the old session does not close the new turn', staleEnd.turn === null && afterSwitch.active?.turnId === otherBegin.turn.turnId)
+  const afterC = await call(router, 'ai.turnState', { root: repo })
+  check('ending one session only closes that session turn', staleEnd.turn?.files?.some((item) => item.path === 'keep.txt') === true && afterC.active.length === 1 && afterC.active[0].turnId === otherBegin.turn.turnId)
+  let blockedRestore = null
+  try {
+    await call(router, 'ai.turnRestore', { root: repo, turnId: staleEnd.turn.turnId })
+  } catch (error) {
+    blockedRestore = error
+  }
+  check('restore refuses while another session is still active', blockedRestore?.code === 'turn-active')
   await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-d' })
+  const afterD = await call(router, 'ai.turnState', { root: repo })
+  check('history exposes recent finished turns newest first', afterD.active.length === 0 && afterD.history.length >= 3 && afterD.history[0].turnId !== afterD.history[1].turnId && afterD.history.some((item) => item.turnId === staleEnd.turn.turnId), JSON.stringify(afterD.history.map((item) => item.turnId)))
+  const longActive = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-long' })
+  for (let index = 0; index < 11; index += 1) {
+    await call(router, 'ai.turnBegin', { root: repo, sessionId: `session-r${index}` })
+    await call(router, 'ai.turnEnd', { root: repo, sessionId: `session-r${index}` })
+  }
+  const duringPrune = await call(router, 'ai.turnState', { root: repo })
+  const longEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-long' })
+  const afterPrune = await call(router, 'ai.turnState', { root: repo })
+  check('pruning finished turns never deletes another session active turn', duringPrune.active.some((item) => item.turnId === longActive.turn.turnId) && longEnd.turn?.turnId === longActive.turn.turnId && afterPrune.active.length === 0 && afterPrune.history.length <= 10, JSON.stringify(afterPrune.history.map((item) => item.turnId)))
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

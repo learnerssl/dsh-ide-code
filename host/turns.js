@@ -13,6 +13,8 @@ import { ApiError, badRequest } from './context.js'
 
 const run = promisify(execFile)
 const MAX_BUFFER = 32 * 1024 * 1024
+const MAX_TURNS = 10
+const HISTORY_FILE = 'history.json'
 const SKIP_DIRS = new Set([
   '.git', 'node_modules', 'dist', 'build', 'out', 'target', '.next', '.turbo', '.cache', 'coverage',
   '.venv', 'venv', '__pycache__', 'Pods', 'DerivedData', '.gradle', '.mvn', 'vendor', '.idea', '.vscode',
@@ -192,8 +194,17 @@ async function writeManifest(root, manifest) {
   await writeJsonAtomic(manifestPath(root, manifest.turnId), manifest)
 }
 
+function activeDir(root) {
+  return join(rootDir(root), 'active')
+}
+
+function activePointer(root, sessionId) {
+  const key = createHash('sha256').update(sessionId).digest('hex').slice(0, 24)
+  return join(activeDir(root), `${key}.json`)
+}
+
 async function setActive(root, manifest) {
-  await writeJsonAtomic(join(rootDir(root), 'active.json'), {
+  await writeJsonAtomic(activePointer(root, manifest.sessionId), {
     turnId: manifest.turnId,
     sessionId: manifest.sessionId,
     startedAt: manifest.startedAt,
@@ -201,19 +212,53 @@ async function setActive(root, manifest) {
   })
 }
 
-async function clearActive(root) {
-  await rm(join(rootDir(root), 'active.json'), { force: true })
+async function clearActive(root, sessionId) {
+  await rm(activePointer(root, sessionId), { force: true })
 }
 
-async function readActive(root) {
-  const active = await readJson(join(rootDir(root), 'active.json'))
+async function readActive(root, sessionId) {
+  const active = await readJson(activePointer(root, sessionId))
   if (active === null || !validTurnId(active.turnId)) return null
   const manifest = await readManifest(root, active.turnId).catch(() => null)
-  return manifest !== null && manifest.status === 'active' ? manifest : null
+  return manifest !== null && manifest.status === 'active' && manifest.sessionId === sessionId ? manifest : null
 }
 
-async function writeLastSummary(root, manifest) {
-  await writeJsonAtomic(join(rootDir(root), 'last.json'), publicSummary(manifest, false))
+/** 轮询只读这里的小指针，不解析每个回合的大 manifest；活跃回合的真实收尾仍以 manifest 为准。 */
+async function readActivePointers(root) {
+  let names = []
+  try {
+    names = await readdir(activeDir(root))
+  } catch {
+    return []
+  }
+  const out = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    const active = await readJson(join(activeDir(root), name))
+    if (active === null || !validTurnId(active.turnId)) continue
+    out.push({
+      turnId: active.turnId,
+      sessionId: typeof active.sessionId === 'string' ? active.sessionId : '',
+      status: 'active',
+      startedAt: active.startedAt ?? 0,
+      finishedAt: null,
+      restoredAt: null,
+      files: [],
+    })
+  }
+  out.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+  return out
+}
+
+async function readHistory(root) {
+  const value = await readJson(join(rootDir(root), HISTORY_FILE))
+  return Array.isArray(value) ? value.filter((item) => item !== null && typeof item === 'object' && Array.isArray(item.files)) : []
+}
+
+async function writeHistoryEntry(root, manifest) {
+  const summary = publicSummary(manifest, false)
+  const history = [summary, ...(await readHistory(root)).filter((item) => item.turnId !== summary.turnId)]
+  await writeJsonAtomic(join(rootDir(root), HISTORY_FILE), history.slice(0, MAX_TURNS))
 }
 
 async function listManifests(root) {
@@ -225,7 +270,7 @@ async function listManifests(root) {
   }
   const manifests = []
   for (const name of names) {
-    if (!name.endsWith('.json') || name === 'active.json' || name === 'last.json') continue
+    if (!name.endsWith('.json') || name === HISTORY_FILE) continue
     const turnId = name.slice(0, -'.json'.length)
     if (!validTurnId(turnId)) continue
     const manifest = await readJson(manifestPath(root, turnId))
@@ -277,18 +322,24 @@ async function finalizeLocked(root, manifest) {
     changed: diffSnapshots(manifest.baseline ?? {}, final, restoredPaths),
   }
   await writeManifest(root, finished)
-  await clearActive(root)
-  await writeLastSummary(root, finished)
+  await clearActive(root, manifest.sessionId)
+  await writeHistoryEntry(root, finished)
   await prune(root)
   return finished
 }
 
 async function prune(root) {
   const manifests = await listManifests(root)
-  manifests.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-  for (const manifest of manifests.slice(10)) {
+  const activeIds = new Set(manifests.filter((item) => item.status === 'active').map((item) => item.turnId))
+  const finished = manifests.filter((item) => item.status !== 'active')
+  finished.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+  const kept = finished.slice(0, MAX_TURNS)
+  for (const manifest of finished.slice(MAX_TURNS)) {
     await rm(manifestPath(root, manifest.turnId), { force: true })
   }
+  const keptIds = new Set([...activeIds, ...kept.map((item) => item.turnId)])
+  const history = (await readHistory(root)).filter((item) => keptIds.has(item.turnId)).slice(0, MAX_TURNS)
+  await writeJsonAtomic(join(rootDir(root), HISTORY_FILE), history)
 }
 
 /** 只在回合结束后清理超过 24 小时且没被任何保留回合引用的内容块；刚写入的块留给在途快照。 */
@@ -330,7 +381,7 @@ async function listManifestsByDir(dir) {
   }
   const out = []
   for (const name of names) {
-    if (!name.endsWith('.json') || name === 'active.json' || name === 'last.json') continue
+    if (!name.endsWith('.json') || name === HISTORY_FILE) continue
     const manifest = await readJson(join(dir, name))
     if (manifest !== null && typeof manifest === 'object') out.push(manifest)
   }
@@ -342,12 +393,8 @@ function newTurnId() {
 }
 
 async function beginLocked(root, sessionId) {
-  const active = await readActive(root)
-  if (active !== null) {
-    if (active.sessionId === sessionId) return { active: true, turn: publicSummary(active, true) }
-    /* 同一工作区另一个会话开始：旧回合还没收到结束信号，先按当前磁盘状态收尾，保证下一轮基线准确。 */
-    await finalizeLocked(root, active)
-  }
+  const active = await readActive(root, sessionId)
+  if (active !== null) return { active: true, turn: publicSummary(active, true) }
   const baseline = await snapshotWorkspace(root)
   const manifest = {
     turnId: newTurnId(),
@@ -367,9 +414,11 @@ async function beginLocked(root, sessionId) {
 }
 
 async function endLocked(root, sessionId) {
-  const active = await readActive(root)
-  if (active === null) return { active: false, turn: null }
-  if (sessionId !== '' && active.sessionId !== '' && active.sessionId !== sessionId) return { active: true, turn: null }
+  const active = await readActive(root, sessionId)
+  if (active === null) {
+    await clearActive(root, sessionId)
+    return { active: false, turn: null }
+  }
   const finished = await finalizeLocked(root, active)
   return { active: false, turn: publicSummary(finished, false) }
 }
@@ -384,6 +433,12 @@ async function restoreLocked(root, turnId, rawPath) {
   const manifest = await readManifest(root, turnId)
   if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
   if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
+  for (const item of await readActivePointers(root)) {
+    if (await readActive(root, item.sessionId) !== null) {
+      throw new ApiError('turn-active', '有 AI 会话仍在修改这个工作区，等结束后再撤销', 409)
+    }
+    await clearActive(root, item.sessionId)
+  }
   const changed = Array.isArray(manifest.changed) ? manifest.changed : []
   const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
   const requested = typeof rawPath === 'string' && rawPath !== '' ? rawPath : null
@@ -439,7 +494,7 @@ async function restoreLocked(root, turnId, rawPath) {
   manifest.restoredAt = Date.now()
   manifest.status = nextRestored.length >= changed.length ? 'restored' : 'done'
   await writeManifest(root, manifest)
-  await writeLastSummary(root, manifest)
+  await writeHistoryEntry(root, manifest)
   return { ok: true, restored, status: manifest.status }
 }
 
@@ -462,22 +517,12 @@ export function register(router, env) {
 
   router.method('ai.turnState', async (body) => {
     const root = projectRoot(body)
-    const activeRaw = await readJson(join(rootDir(root), 'active.json'))
-    const active = activeRaw !== null && validTurnId(activeRaw.turnId)
-      ? {
-          turnId: activeRaw.turnId,
-          sessionId: typeof activeRaw.sessionId === 'string' ? activeRaw.sessionId : '',
-          status: 'active',
-          startedAt: activeRaw.startedAt ?? 0,
-          finishedAt: null,
-          restoredAt: null,
-          files: [],
-        }
-      : null
-    const last = await readJson(join(rootDir(root), 'last.json'))
+    const active = await readActivePointers(root)
+    const history = await readHistory(root)
     return {
       active,
-      last: last !== null && typeof last === 'object' && Array.isArray(last.files) ? last : null,
+      last: history[0] ?? null,
+      history,
     }
   })
 

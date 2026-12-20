@@ -1109,6 +1109,28 @@ function IdeTerminalView(props) {
       getSelection() {
         return ideTermReadSelection(term, preRef.current)
       },
+      /** 当前终端缓冲区末尾若干行（xterm 纯文本或降级 pre），供最近任务输出发给 AI。 */
+      getOutput(maxLines = 200) {
+        try {
+          const terminal = termRef.current
+          if (terminal !== null) {
+            const buffer = terminal.buffer.active
+            const take = Math.max(1, maxLines)
+            const start = Math.max(0, buffer.length - take)
+            const lines = []
+            for (let index = start; index < buffer.length; index += 1) {
+              const line = buffer.getLine(index)
+              lines.push(line === null || line === undefined ? '' : line.translateToString(true))
+            }
+            while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop()
+            return lines.join('\n')
+          }
+          if (preRef.current !== null) return String(preRef.current.textContent ?? '')
+        } catch {
+          /* ignore */
+        }
+        return ''
+      },
     }
     channelRef.current = channel
     /** 隐藏标签首次挂载时容器为 0 尺寸，切为活动标签后由这里补一次 open 尝试。 */
@@ -1535,6 +1557,8 @@ G.TerminalPane = function TerminalPane(props) {
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
   const [hasSelection, setHasSelection] = useState(false)
+  const [lastTask, setLastTask] = useState(null)
+  const taskTargetRef = useRef(null)
   const selectionTabsRef = useRef(new Set())
   const rootRef = useRef(root)
   const sizeRef = useRef(null)
@@ -1603,6 +1627,9 @@ G.TerminalPane = function TerminalPane(props) {
     const id = activeRef.current
     const channel = id === null ? undefined : channelsRef.current.get(id)
     if (channel === undefined) return
+    if (id !== null && taskTargetRef.current !== null && taskTargetRef.current.channelId === null) {
+      taskTargetRef.current = { ...taskTargetRef.current, channelId: id }
+    }
     const queue = pendingInputRef.current
     pendingInputRef.current = []
     for (const text of queue) channel.send(text)
@@ -1647,6 +1674,8 @@ G.TerminalPane = function TerminalPane(props) {
     const generation = ++bootRef.current
     const stale = () => !aliveRef.current || bootRef.current !== generation || rootRef.current !== root
     setError('')
+    taskTargetRef.current = null
+    setLastTask(root !== null && typeof G.readLastTask === 'function' ? G.readLastTask(root) : null)
     if (root === null) {
       setSessions([])
       setActiveId(null)
@@ -1713,6 +1742,13 @@ G.TerminalPane = function TerminalPane(props) {
     return G.bus.on('terminal:send', (detail) => {
       const text = detail !== null && typeof detail === 'object' && typeof detail.text === 'string' ? detail.text : ''
       if (text === '') return
+      const task = detail !== null && typeof detail === 'object' && detail.task !== null && typeof detail.task === 'object' && typeof detail.task.id === 'string' && detail.task.id.trim() !== ''
+        ? { id: detail.task.id, label: typeof detail.task.label === 'string' && detail.task.label !== '' ? detail.task.label : detail.task.id }
+        : null
+      if (task !== null) {
+        setLastTask(task)
+        taskTargetRef.current = { task, channelId: activeRef.current }
+      }
       pendingInputRef.current.push(text)
       drainPending()
       if (rootRef.current !== null && sessionsRef.current.length === 0 && !creatingRef.current) void createSession()
@@ -1808,6 +1844,33 @@ G.TerminalPane = function TerminalPane(props) {
     if (typeof G.insertIntoComposer === 'function') G.insertIntoComposer(context)
   }, [props, t])
 
+  const sendTaskOutputToChat = useCallback(() => {
+    if (lastTask === null) {
+      if (typeof G.refToast === 'function') G.refToast(t('tasks.outputEmpty'), 'err')
+      return
+    }
+    const targetId = taskTargetRef.current === null ? null : taskTargetRef.current.channelId
+    const target = typeof targetId === 'string' ? channelsRef.current.get(targetId) : null
+    const active = activeRef.current === null ? null : channelsRef.current.get(activeRef.current)
+    const channel = target === null || target === undefined ? active : target
+    const output = channel !== null && channel !== undefined && typeof channel.getOutput === 'function' ? channel.getOutput() : ''
+    const context = typeof G.terminalTaskOutputContext === 'function' ? G.terminalTaskOutputContext(lastTask, output) : ''
+    if (context === '') {
+      if (typeof G.refToast === 'function') G.refToast(t('tasks.outputEmpty'), 'err')
+      return
+    }
+    if (typeof props.onContext === 'function') {
+      props.onContext(context)
+      if (typeof G.refToast === 'function') G.refToast(t('tasks.outputSent'), 'ok')
+      return
+    }
+    if (typeof G.insertIntoComposer !== 'function' || G.insertIntoComposer(context) !== true) {
+      if (typeof G.refToast === 'function') G.refToast(t('tasks.outputInsertFailed'), 'err')
+      return
+    }
+    if (typeof G.refToast === 'function') G.refToast(t('tasks.outputSent'), 'ok')
+  }, [lastTask, props, t])
+
   const height = typeof props.height === 'number' && props.height > 0 ? props.height : 230
   const tabStrip = []
   for (const session of sessions) {
@@ -1897,6 +1960,11 @@ G.TerminalPane = function TerminalPane(props) {
         G.IconButton,
         { title: t('terminal.sendSelection'), disabled: hasSelection !== true, onClick: sendSelectionToChat },
         h(G.Icon, { name: 'send', size: 13 }),
+      ),
+      h(
+        G.IconButton,
+        { title: lastTask === null ? t('tasks.outputSendNone') : t('tasks.outputSend'), disabled: lastTask === null || sessions.length === 0, onClick: sendTaskOutputToChat },
+        h(G.Icon, { name: 'sparkles', size: 13 }),
       ),
       h(
         G.IconButton,

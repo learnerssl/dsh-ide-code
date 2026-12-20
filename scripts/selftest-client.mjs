@@ -1176,12 +1176,25 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     const huge = G2.terminalContextText('x'.repeat(25000))
     check('terminalContextText 截断超长选区并标明', huge.length < 21000 && huge.includes('20000') && huge.includes('25000'), String(huge.length))
   }
+  check('terminalTaskOutputContext 暴露', typeof G2?.terminalTaskOutputContext === 'function')
+  if (typeof G2?.terminalTaskOutputContext === 'function') {
+    check('terminalTaskOutputContext 无任务或无输出返回空串', G2.terminalTaskOutputContext(null, 'out') === '' && G2.terminalTaskOutputContext({ id: 'npm test' }, '  \r\n\t') === '')
+    const ansi = G2.terminalTaskOutputContext({ id: 'npm test', label: '测试' }, '\u001B[31mFAIL\u001B[0m\r\n\u001B]0;title\u0007line2\u001B[?25l\r\n')
+    check('terminalTaskOutputContext 去 ANSI 控制序列并保留命令与标签', ansi.includes('测试') && ansi.includes('npm test') && ansi.includes('FAIL\nline2') && !ansi.includes('\u001B') && ansi.includes('不代表任务成功'), ansi)
+    const hugeOutput = `HEAD-${'x'.repeat(20000)}-TAIL`
+    const huge = G2.terminalTaskOutputContext({ id: 'make' }, hugeOutput)
+    check('terminalTaskOutputContext 超长只保留末尾并标明截断', huge.includes('-TAIL') && !huge.includes('HEAD') && huge.includes('12000') && huge.includes(String(hugeOutput.length)), String(huge.length))
+    const fenced = G2.terminalTaskOutputContext({ id: 'cat' }, '```\ncode\n```')
+    check('terminalTaskOutputContext 围栏长于输出中的反引号', fenced.includes('````text\n```\ncode\n```\n````'), fenced)
+  }
 
   const problemsSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
   const terminalSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   check('Problems 面板发送入口仅在选区非空时可用', problemsSource.includes('onReference') && problemsSource.includes('G.problemsContextText') && problemsSource.includes('disabled: currentGroup === undefined') && problemsSource.includes('disabled: groups.length === 0'))
   check('终端选区发送入口已接线', terminalSource.includes('getSelection()') && terminalSource.includes('onSelectionChange') && terminalSource.includes('G.terminalContextText') && terminalSource.includes('disabled: hasSelection !== true'))
+  check('终端最近任务输出发送入口已接线', terminalSource.includes('getOutput(maxLines = 200)') && terminalSource.includes('G.terminalTaskOutputContext') && terminalSource.includes('sendTaskOutputToChat') && terminalSource.includes('tasks.outputSend'))
+  check('任务运行事件携带任务信息', appSource.includes('G.bus.emit(\'terminal:send\', { text: `${task.id}\\r`, task })') && terminalSource.includes('taskTargetRef.current = { task, channelId: activeRef.current }'))
   check('工作区弹窗接线隔离工作区创建与清理', appSource.includes('git.worktreeCreate') && appSource.includes('git.worktrees') && appSource.includes('git.worktreeRemove'))
 }
 
@@ -1196,14 +1209,22 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     check('aiCommitPrompt 提交信息只要求回复建议', commit.includes('提交信息') && commit.includes('- src/a.ts') && commit.includes('未暂存改动不在范围内') && commit.includes('不要执行提交、暂存或修改'))
     check('aiCommitPrompt 空暂存清单返回空串', G3.aiCommitPrompt('review', '/repo', []) === '')
   }
+  check('aiConflictPrompt 暴露', typeof G3?.aiConflictPrompt === 'function')
+  if (typeof G3?.aiConflictPrompt === 'function') {
+    const conflictPrompt = G3.aiConflictPrompt('C:\\work\\repo with space', 'src/冲突.ts')
+    check('aiConflictPrompt 只带仓库与冲突文件并限制自动动作', conflictPrompt.includes('C:\\work\\repo with space') && conflictPrompt.includes('src/冲突.ts') && conflictPrompt.includes('不要自动暂存、提交或丢弃') && conflictPrompt.includes('人工复核'), conflictPrompt)
+    check('aiConflictPrompt 空文件返回空串', G3.aiConflictPrompt('/repo', '  ') === '')
+  }
   const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
-  const newKeys = ['worktree.merge', 'worktree.mergeConfirm', 'worktree.merged', 'worktree.mergeUpToDate', 'git.aiReview', 'git.aiCommitMessage', 'git.aiNeedsStaged', 'git.aiInsertFailed', 'git.aiStagedOnlyHint', 'ai.changesRunning', 'ai.changesTitle', 'ai.restoreFile', 'ai.restoreFileConfirm', 'ai.restoreAll', 'ai.restoreAllConfirm', 'ai.restored', 'ai.restoredAll']
+  const newKeys = ['worktree.merge', 'worktree.mergeConfirm', 'worktree.merged', 'worktree.mergeUpToDate', 'git.aiReview', 'git.aiCommitMessage', 'git.aiNeedsStaged', 'git.aiInsertFailed', 'git.aiStagedOnlyHint', 'git.aiResolveConflict', 'git.aiConflictHint', 'ai.changesRunning', 'ai.changesTitle', 'ai.recentTurns', 'ai.turnOptionLatest', 'ai.turnOption', 'ai.restoreFile', 'ai.restoreFileConfirm', 'ai.restoreAll', 'ai.restoreAllConfirm', 'ai.restored', 'ai.restoredAll', 'tasks.outputSend', 'tasks.outputSendNone', 'tasks.outputEmpty', 'tasks.outputSent', 'tasks.outputInsertFailed']
   check('新增文案中英成对', newKeys.every((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length === 2), newKeys.filter((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length !== 2).join(','))
   const panelSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   check('Git 面板接线 AI 回合列表与撤销', panelSource.includes("G.api('ai.turnState'") && panelSource.includes("G.api('ai.turnRestore'") && panelSource.includes('aiLast.files') && panelSource.includes('ai.restoreAll') && panelSource.includes('ai.restoreFile'))
   check('Git 提交区只把已暂存文件交给 AI', panelSource.includes("G.api('git.status'") && panelSource.includes('staged.map((item) => item.path)') && panelSource.includes('askAiAboutStaged') && panelSource.includes('G.insertIntoComposer(prompt)'))
-  check('客户端跟随会话运行状态拍 AI 回合快照', appSource.includes("G.api('ai.turnBegin'") && appSource.includes("G.api('ai.turnEnd'") && appSource.includes('aiTurnWatchRef') && appSource.includes('status?.running === true'))
+  check('Git 面板支持切换最近 AI 回合并按会话列表显示', panelSource.includes('aiTurnId') && panelSource.includes('aiHistory.length > 1') && panelSource.includes("'aria-label': t('ai.recentTurns')") && panelSource.includes('ai.turnOptionLatest'))
+  check('Git 冲突弹窗接线让 AI 解决冲突', panelSource.includes('askAiResolveConflict') && panelSource.includes('G.aiConflictPrompt') && panelSource.includes('git.aiResolveConflict'))
+  check('客户端按会话独立记录 AI 回合快照', appSource.includes("G.api('ai.turnBegin'") && appSource.includes("G.api('ai.turnEnd'") && appSource.includes('aiTurnWatchRef') && appSource.includes('sessions: new Map()') && appSource.includes('sessions.has(key)') && appSource.includes('status?.running === true') && !appSource.includes('previous.running === true'))
   check('工作区弹窗接线隔离工作区合回', appSource.includes("G.api('git.worktreeMerge'") && appSource.includes('mergeWorktree') && appSource.includes('worktree.mergeConfirm'))
 }
 

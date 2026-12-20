@@ -117,6 +117,12 @@ function ideLastTaskKey(root) {
   return `${IDE_LAST_TASK_KEY_PREFIX}${String(root ?? '')}`
 }
 
+G.readLastTask = function readLastTask(root) {
+  const value = root === '' || root === null || root === undefined ? null : readJson(ideLastTaskKey(root))
+  if (value === null || typeof value !== 'object' || typeof value.id !== 'string' || value.id.trim() === '') return null
+  return { id: value.id, label: typeof value.label === 'string' && value.label !== '' ? value.label : value.id }
+}
+
 /** 当前文件若映射到外部 LSP，就把它作为工作区符号的首选语言；内置 TS/JS 与纯文本返回空，交给 Host 按项目标记探测。 */
 G.ideWorkspaceSymbolLanguage = function ideWorkspaceSymbolLanguage(tab) {
   if (tab === null || tab === undefined || typeof tab !== 'object') return ''
@@ -830,7 +836,7 @@ G.IdeApp = function IdeApp(props) {
   /* 会话运行状态（与经典侧边栏同源：uiSession.sessionStatus，含 running/pendingInteraction/completionUnread） */
   const [sessionStatuses, setSessionStatuses] = useState(() => new Map())
   const [sessionStatusReady, setSessionStatusReady] = useState(false)
-  const aiTurnWatchRef = useRef({ key: '', root: '', sessionId: '', running: false, chain: Promise.resolve() })
+  const aiTurnWatchRef = useRef({ chain: Promise.resolve(), sessions: new Map(), settled: new Set() })
   useEffect(() => {
     const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiSession')
     const source = ui?.sessionStatus
@@ -851,30 +857,42 @@ G.IdeApp = function IdeApp(props) {
       if (typeof dispose === 'function') dispose()
     }
   }, [])
-  /* 跟随右侧官方会话的运行状态记录 AI 回合：running 上升沿拍基线，下降沿收尾并生成本轮文件清单。 */
+  /* 每个工作区里的每个会话独立记 AI 回合：切走会话不提前收尾，只有该会话自身停止才结束。 */
   useEffect(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
     const sessionId = typeof currentSessionId === 'string' ? currentSessionId : ''
-    const status = sessionId !== '' && sessionStatuses instanceof Map ? sessionStatuses.get(sessionId) : undefined
-    const running = status?.running === true
     const watch = aiTurnWatchRef.current
-    const key = `${root}\u0000${sessionId}\u0000${running ? '1' : '0'}`
-    if (watch.key === key) return
-    const previous = watch
+    const sessions = new Map(watch.sessions)
+    const settled = new Set(watch.settled)
     const tasks = []
-    if (previous.running === true && previous.root !== '' && previous.sessionId !== '' && (previous.root !== root || previous.sessionId !== sessionId)) {
-      tasks.push(() => G.api('ai.turnEnd', { root: previous.root, sessionId: previous.sessionId }).catch(() => undefined))
+    for (const [key, entry] of sessions) {
+      const status = sessionStatuses instanceof Map ? sessionStatuses.get(entry.sessionId) : undefined
+      /* status 缺失可能只是会话列表尚未同步，不能当成停止；明确不在 running 才收尾。 */
+      if (status !== undefined && status.running !== true) {
+        sessions.delete(key)
+        settled.add(key)
+        tasks.push(() => G.api('ai.turnEnd', { root: entry.root, sessionId: entry.sessionId }).catch(() => undefined))
+      }
     }
-    if (running) {
-      if (root !== '') tasks.push(() => G.api('ai.turnBegin', { root, sessionId }).catch(() => undefined))
-    } else if (previous.running === true && previous.root === root && previous.sessionId === sessionId && root !== '') {
-      tasks.push(() => G.api('ai.turnEnd', { root, sessionId }).catch(() => undefined))
+    if (root !== '' && sessionId !== '') {
+      const status = sessionStatuses instanceof Map ? sessionStatuses.get(sessionId) : undefined
+      const key = `${root}\u0000${sessionId}`
+      if (status?.running === true && !sessions.has(key)) {
+        sessions.set(key, { root, sessionId })
+        settled.delete(key)
+        tasks.push(() => G.api('ai.turnBegin', { root, sessionId }).catch(() => undefined))
+      } else if (status !== undefined && status.running !== true && !sessions.has(key) && !settled.has(key)) {
+        /* 空闲会话补一次收尾：清理上次页面关闭/崩溃时遗留的 active 指针。 */
+        settled.add(key)
+        tasks.push(() => G.api('ai.turnEnd', { root, sessionId }).catch(() => undefined))
+      }
     }
-    const next = { ...previous, key, root, sessionId, running }
-    next.chain = previous.chain.then(async () => {
+    if (tasks.length === 0) return
+    watch.sessions = sessions
+    watch.settled = settled
+    watch.chain = watch.chain.then(async () => {
       for (const task of tasks) await task()
     })
-    aiTurnWatchRef.current = next
   }, [sessionStatuses, currentSessionId, project?.root])
   const [sessionGroupOpen, setSessionGroupOpen] = useState({})
   const [workspaceBusy, setWorkspaceBusy] = useState(false)
@@ -4067,7 +4085,7 @@ G.IdeApp = function IdeApp(props) {
     window.setTimeout(() => {
       try {
         /* CR 而非 LF：Windows ConPTY/cmd 与 POSIX PTY 都以 CR 提交一行；LF 在 cmd 下不会执行。 */
-        G.bus.emit('terminal:send', { text: `${task.id}\r` })
+        G.bus.emit('terminal:send', { text: `${task.id}\r`, task })
       } catch {
         /* ignore */
       }

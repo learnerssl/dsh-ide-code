@@ -79,6 +79,35 @@ G.terminalContextText = function terminalContextText(selection) {
   return `终端选区：\n${truncated}${fence}text\n${body}\n${fence}\n`
 }
 
+/**
+ * 最近一次任务的终端缓冲区末尾 → 对话上下文。
+ * 只把命令名、标签和末尾输出交给 AI，不判断任务是否成功，也不自动发送。
+ */
+G.terminalTaskOutputContext = function terminalTaskOutputContext(task, output) {
+  const command = task !== null && typeof task === 'object' && typeof task.id === 'string' ? task.id.replace(/[\r\n]+/g, ' ').trim() : ''
+  if (command === '') return ''
+  const label = typeof task.label === 'string' && task.label.trim() !== '' ? task.label.trim() : command
+  const raw = String(output ?? '')
+    .replace(/\u001B\][^\u0007]*(?:\u0007|\u001B\\)/g, '')
+    .replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001B[@-_]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, '')
+  if (raw.trim() === '') return ''
+  const limit = 12000
+  let body = raw
+  let truncated = ''
+  if (body.length > limit) {
+    truncated = `… 输出已截断：仅包含末尾 ${limit} / ${body.length} 字符\n`
+    body = body.slice(-limit)
+  }
+  const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length))
+  const fence = '`'.repeat(Math.max(3, longestRun + 1))
+  const title = label === command ? `任务：${command}` : `任务：${label}（${command}）`
+  return `最近一次任务输出（仅供排查，不代表任务成功）：\n${title}\n${truncated}${fence}text\n${body}\n${fence}\n`
+}
+
 /** 取文件 sha256（hex）。 */
 G.sha256OfFile = async function sha256OfFile(file) {
   const buffer = await file.arrayBuffer()
@@ -136,6 +165,13 @@ G.aiCommitPrompt = function aiCommitPrompt(kind, repoPath, files) {
     return `请根据当前已暂存改动生成一条简洁的中文提交信息，只回复提交信息本身，不要执行提交、暂存或修改任何文件。\n${scope}\n只读取这些文件的已暂存 diff；未暂存改动不在范围内。`
   }
   return `请审查当前已暂存的改动。只审查下面这些文件的已暂存内容，不要审查或修改未暂存改动，也不要自动提交、暂存或修改任何文件。\n${scope}\n请先读取这些文件的已暂存 diff，按严重级别指出缺陷并给出最小修复建议。`
+}
+
+/** Git 冲突弹窗的 AI 提示词：只给仓库和冲突文件路径，不自动解冲突、暂存或提交。 */
+G.aiConflictPrompt = function aiConflictPrompt(repoPath, filePath) {
+  const file = String(filePath ?? '').trim()
+  if (file === '') return ''
+  return `请帮我解决以下 Git 合并冲突。\n仓库：${String(repoPath ?? '')}\n冲突文件：${file}\n先读取这个文件里的冲突标记（<<<<<<<、=======、>>>>>>>）和双方改动意图，尽量保留双方有效修改；不确定时先说明取舍。不要自动暂存、提交或丢弃任何一方改动。完成后指出需要人工复核的片段。`
 }
 
 /**
