@@ -880,6 +880,27 @@ try {
   check('lineHistory resolves nested repo root from path', nestedHistory.path === 'index.ts', JSON.stringify(nestedHistory.path))
   check('lineHistory returns nested repo commits', nestedHistory.commits.length === 2 && nestedHistory.commits[0].subject === 'nested change', JSON.stringify(nestedHistory.commits.map((commit) => commit.subject)))
 
+  /* 撤回提交（RED）：detached HEAD 指向根提交时不得删除 .git/HEAD 文件 */
+  const undoRepo = join(sandbox, 'undo-detached')
+  mkdirSync(undoRepo, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: undoRepo })
+  execFileSync('git', ['config', 'user.email', 'selftest@example.com'], { cwd: undoRepo })
+  execFileSync('git', ['config', 'user.name', 'ide selftest'], { cwd: undoRepo })
+  writeFileSync(join(undoRepo, 'root.txt'), 'root\n')
+  execFileSync('git', ['add', '.'], { cwd: undoRepo })
+  execFileSync('git', ['commit', '-qm', 'root commit'], { cwd: undoRepo })
+  const rootSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: undoRepo }).toString('utf8').trim()
+  execFileSync('git', ['checkout', '-q', '--detach', rootSha], { cwd: undoRepo })
+  const undoOpened = (await call(router, 'project.open', { path: undoRepo })).root
+  let undoCode = ''
+  try {
+    await call(router, 'git.undoLastCommit', { root: undoOpened })
+  } catch (error) {
+    undoCode = error.code ?? String(error)
+  }
+  check('undoLastCommit on detached root commit reports failure', undoCode !== '', undoCode)
+  check('undoLastCommit on detached root keeps .git/HEAD intact', existsSync(join(undoRepo, '.git', 'HEAD')), 'HEAD deleted')
+
   /* 未跟踪新文件：还原 = 删除文件；已跟踪文件：还原 = 恢复 HEAD 内容 */
   await call(router, 'fs.create', { root, path: 'src/temp-untracked.ts', kind: 'file' })
   await call(router, 'fs.write', { root, path: 'src/temp-untracked.ts', content: 'temporary\n' })

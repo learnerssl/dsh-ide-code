@@ -480,6 +480,10 @@ export function register(router, env) {
     try {
       await git(root, ['reset', '--soft', 'HEAD~1'], 60_000)
     } catch (error) {
+      /* detach 状态下 HEAD 是直接引用，update-ref -d HEAD 会删掉 .git/HEAD 文件自身、毁掉仓库。
+         只有 attached（符号引用指向分支）时才能用 update-ref -d 制造 unborn 分支；detach 直接报错。 */
+      const attached = await git(root, ['symbolic-ref', '-q', 'HEAD'], 60_000).then(() => true).catch(() => false)
+      if (!attached) throw error
       try {
         await git(root, ['update-ref', '-d', 'HEAD'], 60_000)
       } catch {

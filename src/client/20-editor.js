@@ -4356,7 +4356,21 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           className: 'ide-markdown-preview ide-scroll',
           style: { background: props.backdropMode === true ? 'transparent' : 'var(--ide-bg)' },
         },
-        h('div', { className: 'ide-markdown-body', dangerouslySetInnerHTML: { __html: markdownHtml } }),
+        h('div', {
+          className: 'ide-markdown-body',
+          dangerouslySetInnerHTML: { __html: markdownHtml },
+          /* 预览里的站内相对链接交给 IDE 打开；# 锚点与 http(s)/mailto 外链保持浏览器默认行为。 */
+          onClick: (event) => {
+            const anchor = event.target?.closest?.('a')
+            if (anchor === null || anchor === undefined) return
+            const href = anchor.getAttribute('href') ?? ''
+            if (href === '' || href.startsWith('#')) return
+            const path = G.markdown.resolvePreviewLink(activeTab?.path ?? '', href)
+            if (path === null || /^https?:\/\//i.test(path) || path.startsWith('mailto:')) return
+            event.preventDefault()
+            G.bus.emit('editor:open-at', { path, line: 1, column: 1 })
+          },
+        }),
       )
     }
 

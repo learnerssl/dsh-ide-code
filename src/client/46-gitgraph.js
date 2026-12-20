@@ -46,6 +46,14 @@ G.gitGraphLayout = function gitGraphLayout(commits) {
   return { rows, laneCount, hashRow }
 }
 
+/** 提交连到父提交应落到的泳道：优先下一行实际所在泳道，找不到再回退父提交自身所在行的泳道。 */
+G.gitGraphParentLane = function gitGraphParentLane(row, parent, rows, hashRow) {
+  const afterLane = row.lanesAfter.indexOf(parent)
+  if (afterLane !== -1) return afterLane
+  const targetRow = hashRow.get(parent)
+  return targetRow === undefined ? -1 : rows[targetRow].lane
+}
+
 /** 提交行（含泳道 SVG）。 */
 function ideGraphRow(props) {
   const t = G.useT()
@@ -71,9 +79,7 @@ function ideGraphRow(props) {
   const parents = row.commit.parents ?? []
   parents.forEach((parent, index) => {
     let targetLane = -1
-    const targetRow = props.hashRow.get(parent)
-    if (targetRow !== undefined) targetLane = props.rows[targetRow].lane
-    else targetLane = row.lanesAfter.indexOf(parent)
+    targetLane = G.gitGraphParentLane(row, parent, props.rows, props.hashRow)
     if (targetLane === -1) targetLane = row.lane
     if (targetLane === row.lane) return
     const x1 = cx(row.lane)
@@ -122,6 +128,8 @@ G.GitGraphView = function GitGraphView(props) {
   const [copyTip, setCopyTip] = useState('')
 
   useEffect(() => {
+    /* 提交列表重载（切仓/刷新/切换 all）后旧 selected 可能已不存在于新图，侧栏详情会停在过期提交上 */
+    setSelected(null)
     if (root === null) {
       setState({ status: 'ready', commits: [], branch: '', error: '' })
       return undefined

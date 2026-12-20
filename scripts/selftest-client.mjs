@@ -552,6 +552,20 @@ if (windowStub.__IDE_CODE__?.G?.gitGraphLayout !== undefined) {
       const targetLane = targetRow === undefined ? -1 : repro.rows[targetRow].lane
       return targetRow > rowIndex && (targetLane === row.lane || row.lanesAfter[targetLane] === parent)
     })))
+  /* merge 第二父连线（RED）：criss-cross merge 下应落到下一行实际泳道，而非父提交自身行泳道 */
+  const cross = graphG.gitGraphLayout([
+    { hash: 'c3', parents: ['c2', 'c1'] },
+    { hash: 'c2', parents: ['c1', 'c0'] },
+    { hash: 'c1', parents: ['c0'] },
+    { hash: 'c0', parents: [] },
+  ])
+  check('gitGraphParentLane uses next-row lane for second parent',
+    graphG.gitGraphParentLane(cross.rows[0], 'c1', cross.rows, cross.hashRow) === 1 &&
+    graphG.gitGraphParentLane(cross.rows[0], 'c2', cross.rows, cross.hashRow) === 0,
+    `c1=${graphG.gitGraphParentLane(cross.rows[0], 'c1', cross.rows, cross.hashRow)} c2=${graphG.gitGraphParentLane(cross.rows[0], 'c2', cross.rows, cross.hashRow)}`)
+  check('gitGraphParentLane falls back to hashRow when parent absent from next row',
+    graphG.gitGraphParentLane(cross.rows[2], 'c0', cross.rows, cross.hashRow) === 1)
+
   const single = graphG.gitGraphLayout([{ hash: 'a', parents: [] }])
   check('gitGraphLayout single commit', single.laneCount === 1 && single.rows[0].lane === 0)
   smoke('GitGraphView (no project)', () => G0.GitGraphView({ root: null, refreshToken: 0 }))
@@ -891,6 +905,19 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('markdown drops javascript urls', !/href="javascript:/i.test(mdHtml) && !/<a[^>]*alert/.test(mdHtml), mdHtml)
   check('markdown drops protocol-relative urls', !mdHtml.includes('evil.example'), mdHtml)
   check('markdown image path cannot escape project root', G.markdown.resolveImage('/tmp/proj', 'docs/readme.md', '../../etc/passwd', '') === null)
+  /* 预览内相对链接（RED）：项目内文件解析为项目相对路径交给 IDE 打开；外链/锚点原样，越界拒绝。 */
+  check('markdown preview link resolves in-project paths',
+    G.markdown.resolvePreviewLink('docs/readme.md', './guide.md') === 'docs/guide.md' &&
+    G.markdown.resolvePreviewLink('docs/readme.md', '../README.md') === 'README.md' &&
+    G.markdown.resolvePreviewLink('docs/readme.md', '/src/app.ts') === 'src/app.ts')
+  check('markdown preview link keeps external and fragment urls',
+    G.markdown.resolvePreviewLink('docs/readme.md', 'https://example.com/x') === 'https://example.com/x' &&
+    G.markdown.resolvePreviewLink('docs/readme.md', 'mailto:a@b.c') === 'mailto:a@b.c' &&
+    G.markdown.resolvePreviewLink('docs/readme.md', '#标题') === '#标题')
+  check('markdown preview link cannot escape project root',
+    G.markdown.resolvePreviewLink('docs/readme.md', '../../etc/passwd') === null &&
+    G.markdown.resolvePreviewLink('docs/readme.md', 'javascript:alert(1)') === null)
+
   /* 工作区会话持久化：只存普通标签、过滤虚拟标签/越界/重复、限 40 个，光标只在指向当前标签时保留 */
   const builtSession = G.workspaceSession.build([
     { path: 'src\\a.ts', kind: undefined },

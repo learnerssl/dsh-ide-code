@@ -346,12 +346,8 @@
       return /\.(?:md|markdown|mdx)$/i.test(String(path ?? ''))
     }
 
-    /** 把 Markdown 里的相对图片路径解析到项目资产 URL；越出项目根或危险协议返回 null。 */
-    function resolveImage(root, mdPath, src, revision) {
-      const raw = String(src ?? '').trim()
-      if (raw === '') return null
-      if (/^https?:\/\//i.test(raw)) return raw
-      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) return null
+    /** 把 Markdown 相对路径按当前文档目录消解成项目相对路径；越出项目根返回 null。 */
+    function resolveRelative(mdPath, raw) {
       let clean = raw.split('#')[0].split('?')[0]
       try { clean = decodeURIComponent(clean) } catch { /* 保留原始编码 */ }
       const segments = clean.startsWith('/') ? [] : String(mdPath ?? '').split('/').slice(0, -1)
@@ -364,9 +360,33 @@
           segments.push(part)
         }
       }
-      if (segments.length === 0) return null
-      return G.projectAssetUrl(root, segments.join('/'), revision)
+      return segments.length === 0 ? null : segments.join('/')
     }
 
-    return { render, isMarkdownPath, resolveImage, escapeHtml: esc }
+    /** 把 Markdown 里的相对图片路径解析到项目资产 URL；越出项目根或危险协议返回 null。 */
+    function resolveImage(root, mdPath, src, revision) {
+      const raw = String(src ?? '').trim()
+      if (raw === '') return null
+      if (/^https?:\/\//i.test(raw)) return raw
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) return null
+      const path = resolveRelative(mdPath, raw)
+      return path === null ? null : G.projectAssetUrl(root, path, revision)
+    }
+
+    /* 预览内相对链接交给 IDE 打开：外链/锚点原样返回，危险协议或越出项目根返回 null。 */
+    function resolvePreviewLink(mdPath, href) {
+      const raw = String(href ?? '').trim()
+      if (raw === '') return null
+      if (raw.startsWith('#')) return raw
+      const compact = raw.replace(/[\u0000-\u0020\u007f]+/g, '')
+      if (/^[\\/]{2}/.test(compact)) return null
+      const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(compact)
+      if (scheme !== null) {
+        const name = scheme[1].toLowerCase()
+        return name === 'http' || name === 'https' || name === 'mailto' ? raw : null
+      }
+      return resolveRelative(mdPath, raw)
+    }
+
+    return { render, isMarkdownPath, resolveImage, resolvePreviewLink, escapeHtml: esc }
   })()

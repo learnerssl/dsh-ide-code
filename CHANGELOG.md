@@ -10,6 +10,10 @@
 - **Git 状态双轮询重复扫描**：App 的 3~4s 根仓库轮询与 Git 面板的 5s 全仓摘要轮询各自调用 `git.status`，根仓库被扫两遍。现在客户端加 2s TTL 缓存，以 root+repo+代次隔离，在途请求复用；手动刷新与工作区状态变化会换代次清空缓存穿透。
 - **Windows SSH 连接写死 `ssh` 命令**：`host/ssh.js` 探测到 Windows OpenSSH 的绝对路径（`C:\Windows\System32\OpenSSH\ssh.exe`）只用于展示，点击主机仍在终端执行字面 `ssh <alias>`；PATH 里没有 `ssh` 的 Windows 会报命令不存在。现在把探测到的 binary 透传到终端命令，含空格的路径自动加引号；macOS 仍用 `ssh`。
 - **全局搜索逐文件串行读盘**：搜索每个候选文件串做 realpath / stat / readFile，上万文件受 12s 预算截断，命中不全。现在两处搜索循环共用 8 路有界并发池，工作按数组下标归位、`total` / `truncated` / 上限语义不变，结果仍按路径排序。
+- **撤回提交在 detached HEAD 上摧毁仓库**：HEAD 处于 detached 且指向根提交时点「撤回上次提交」，`reset --soft HEAD~1` 失败后的兜底 `update-ref -d HEAD` 会删掉 `.git/HEAD` 文件本身，仓库随即报 `fatal: not a git repository`。现在兜底前先用 `symbolic-ref` 判断 HEAD 是否附着分支，仅附着时才执行删除，detached 直接报错保留仓库。
+- **Markdown 预览里的相对链接点不开**：预览正文的相对路径链接（如 `./guide.md`）此前按浏览器相对于 `dsh-app://` 解析，无法跳转。现在拦截预览区锚点点击，把站内相对路径交给 IDE 打开；外链、`mailto:` 与 `#` 锚点仍走浏览器默认行为，越界与危险协议被拒绝。
+- **Git Graph 连线画到空泳道**：criss-cross merge 下提交连第二父时优先用父提交自身所在行的泳道，而该泳道已被 `splice` 重排，连线落到空位。现在优先取父提交在下一行的实际泳道，找不到才回退；刷新/切仓时同时清空旧选中项，避免侧栏停在已不存在的提交详情上。
+- **分支菜单与 Git 状态串仓**：打开 A 仓分支菜单后切到 B 仓，A 的迟到响应会写进 B 的菜单（可能 checkout 错分支）；根仓轮询与 Git 面板子仓状态互相覆盖，状态栏/徽标在两仓间跳变。现在分支响应写回前校验仓库路径一致，Git 面板打开时轮询不再覆盖其状态源。
 
 ### 性能
 

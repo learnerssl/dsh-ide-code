@@ -1131,7 +1131,10 @@ G.IdeApp = function IdeApp(props) {
       const value = await G.api('git.status', { root })
       /* 在途期间切了项目就丢弃：否则状态栏会显示上一个仓库的分支与改动 */
       if (G.projectRoot !== root) return
-      setGitStatus(value)
+      /* Git 面板打开时它是状态源（子仓状态由 onStatus 写入，路径带子仓前缀），轮询不要再覆盖，
+         否则状态栏/徽标会在根仓与子仓之间跳变。签名变化仍会推进 token 让面板自行重取。 */
+      const gitPanelActive = (uiRef.current?.sidebarOpen === true && uiRef.current?.view === 'git')
+      if (!gitPanelActive) setGitStatus(value)
       /* 轮询时如果发现工作区状态变化（AI/外部修改了文件），顺带刷新资源管理器与 Git 面板 */
       const signature = JSON.stringify({
         branch: value?.branch ?? '',
@@ -2639,7 +2642,7 @@ G.IdeApp = function IdeApp(props) {
     setBranchMenu({ ...placement, repo: repoPath, loading: true, branches: [], error: '' })
     const loadBranches = () => G.api('git.branches', { root: project.root, repo: repoPath })
       .then((value) => {
-        setBranchMenu((current) => (current === null
+        setBranchMenu((current) => (current === null || current.repo !== repoPath
           ? current
           : {
               ...current,
@@ -2649,7 +2652,7 @@ G.IdeApp = function IdeApp(props) {
             }))
       })
       .catch((error) => {
-        setBranchMenu((current) => (current === null ? current : { ...current, loading: false, error: G.errorText(error) }))
+        setBranchMenu((current) => (current === null || current.repo !== repoPath ? current : { ...current, loading: false, error: G.errorText(error) }))
       })
     void loadBranches()
     /* 远端分支可能只在远端、本地还没 fetch：打开弹窗时后台 fetch 一次再刷新列表 */
