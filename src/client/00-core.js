@@ -61,6 +61,33 @@ G.portal = (function createPortalHelper() {
     return ReactDOM.createPortal(content, ensureHost())
   }
 })()
+
+/** 弹窗内可聚焦控件，按 DOM 顺序返回；用于 Tab 焦点循环。 */
+G.modalFocusableElements = function modalFocusableElements(container) {
+  if (container === null || container === undefined || typeof container.querySelectorAll !== 'function') return []
+  return Array.from(container.querySelectorAll(
+    'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  )).filter((node) => node !== null && node !== undefined && node.hidden !== true)
+}
+
+/** 把 Tab / Shift+Tab 限制在弹窗内；焦点在弹窗外时从首项或末项重新进入。 */
+G.trapModalTab = function trapModalTab(container, event) {
+  if (event === null || event === undefined || event.key !== 'Tab') return false
+  const nodes = G.modalFocusableElements(container)
+  if (nodes.length === 0) {
+    event.preventDefault()
+    return true
+  }
+  const doc = container.ownerDocument ?? document
+  const index = nodes.indexOf(doc?.activeElement)
+  const backwards = event.shiftKey === true
+  const next = backwards
+    ? (index <= 0 ? nodes.length - 1 : index - 1)
+    : (index === -1 || index === nodes.length - 1 ? 0 : index + 1)
+  event.preventDefault()
+  if (typeof nodes[next].focus === 'function') nodes[next].focus()
+  return true
+}
 G.hooks = { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect }
 
 
@@ -3434,7 +3461,7 @@ G.FirstRunGuide = function FirstRunGuide(props) {
         { className: 'ide-firstrun-cards' },
         card('open', 'file', t('onboarding.open.title'), t('onboarding.open.desc'), keyOf('quickOpen'), props.onOpenFile),
         card('ai', 'code', t('onboarding.ai.title'), t('onboarding.ai.desc'), keyOf('insertSelectionRef'), props.onAi),
-        card('shortcuts', 'keyboard', t('onboarding.shortcuts.title'), t('onboarding.shortcuts.desc'), keyOf('shortcutsDialog'), props.onShortcuts),
+        card('shortcuts', 'keyboard', t('onboarding.shortcuts.title'), t('onboarding.shortcuts.desc'), keyOf('shortcuts'), props.onShortcuts),
       ),
     ),
   )

@@ -5,6 +5,33 @@
 
 const IDE_EXPLORER_MOVE_TYPE = 'application/x-ide-explorer-move'
 
+/** 合并同一 key 的并发刷新：在途时只记尾随一次并保留最新参数；结束后释放队列，异常不卡死。 */
+G.createKeyedRefreshQueue = function createKeyedRefreshQueue(run) {
+  const jobs = new Map()
+  return function refresh(key, ...args) {
+    const existing = jobs.get(key)
+    if (existing !== undefined) {
+      existing.pending = true
+      existing.args = args
+      return existing.promise
+    }
+    const job = { pending: false, args, promise: null }
+    job.promise = (async () => {
+      try {
+        do {
+          job.pending = false
+          const current = job.args
+          await run(key, ...current)
+        } while (job.pending)
+      } finally {
+        if (jobs.get(key) === job) jobs.delete(key)
+      }
+    })()
+    jobs.set(key, job)
+    return job.promise
+  }
+}
+
 /* 搜索结果渲染上限：后端已封顶 200 文件 / 500 匹配（host/fs.js），这里再压一档，
    避免一次输入就在搜索面板里建上千个 DOM 行。只截渲染，不改搜索结果与替换的完整数据。 */
 G.limitSearchRender = function limitSearchRender(view, maxFiles, maxMatches) {
@@ -101,7 +128,11 @@ G.Explorer = function Explorer(props) {
   const [viewportH, setViewportH] = useState(560)
   /* 切工作区时旧请求可能后到：只认发起请求那一刻的 root，否则会把旧项目文件回填成「幽灵条目」 */
   const rootRef = useRef(root)
-  rootRef.current = root
+  const rootGenerationRef = useRef(0)
+  if (rootRef.current !== root) {
+    rootRef.current = root
+    rootGenerationRef.current += 1
+  }
   const selectionRootRef = useRef(root)
   const flatRows = useMemo(() => G.explorerBuildRows(dirs, expanded, t), [dirs, expanded, t])
   const entryRows = useMemo(() => flatRows.filter((row) => row.type === 'entry'), [flatRows])
@@ -126,9 +157,11 @@ G.Explorer = function Explorer(props) {
     return set
   }, [props.gitStatuses])
 
-  const loadDir = useCallback(async (path) => {
+  const refreshQueueRef = useRef(null)
+  const fetchDir = useCallback(async (key, requestedRoot, generation, path) => {
+    const isCurrent = () => rootRef.current === requestedRoot && rootGenerationRef.current === generation
+    if (!isCurrent()) return
     // 已有内容时后台静默刷新：不要把整棵树换成 loading（否则每次保存都会闪一下）
-    const requestedRoot = root
     setDirs((current) => {
       const existing = current[path]
       if (existing !== undefined && Array.isArray(existing.entries)) {
@@ -137,17 +170,26 @@ G.Explorer = function Explorer(props) {
       return { ...current, [path]: { status: 'loading', entries: [] } }
     })
     try {
-      const value = await G.api('fs.list', { root, path })
-      if (rootRef.current !== requestedRoot) return
+      const value = await G.api('fs.list', { root: requestedRoot, path })
+      if (!isCurrent()) return
       setDirs((current) => ({ ...current, [path]: { status: 'ready', entries: value.entries, truncated: value.truncated === true, total: value.total } }))
     } catch (error) {
-      if (rootRef.current !== requestedRoot) return
+      if (!isCurrent()) return
       setDirs((current) => {
         const existing = current[path]
         return { ...current, [path]: { ...(existing ?? {}), status: 'error', entries: Array.isArray(existing?.entries) ? existing.entries : [], error: G.errorText(error) } }
       })
     }
-  }, [root])
+  }, [])
+
+  const loadDir = useCallback((path) => {
+    const generation = rootGenerationRef.current
+    if (root !== rootRef.current) return Promise.resolve()
+    if (refreshQueueRef.current === null || refreshQueueRef.current.generation !== generation) {
+      refreshQueueRef.current = { generation, run: G.createKeyedRefreshQueue(fetchDir) }
+    }
+    return refreshQueueRef.current.run(path, root, generation, path)
+  }, [root, fetchDir])
 
   useEffect(() => {
     setDirs({})
@@ -2013,6 +2055,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                       {
                         ref: messageRef,
                         className: 'ide-textarea',
+                        'data-ide-commit-message': '',
                         placeholder: t('git.commitPlaceholder'),
                         value: message,
                         rows: 2,

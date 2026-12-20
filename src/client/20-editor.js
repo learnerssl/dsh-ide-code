@@ -497,6 +497,37 @@ function ideResetProviders(monaco, group) {
   }
 }
 
+/* 项目路径归一：root 统一用 `/` 且去尾斜杠；Windows 盘符/大小写不敏感，POSIX 保持大小写敏感。
+   Monaco 的 fsPath 在 Windows 上常是小写盘符，不能直接与 projectRoot 做 startsWith。 */
+function ideProjectRoot() {
+  return typeof G.projectRoot === 'string' ? G.projectRoot.replace(/\\/g, '/').replace(/\/+$/, '') : ''
+}
+
+function ideProjectRelativePath(root, absolute) {
+  const normalizedRoot = String(root ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+  const normalizedAbsolute = String(absolute ?? '').replace(/\\/g, '/')
+  if (normalizedRoot === '' || normalizedAbsolute === '') return null
+  const windows = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  const rootKey = windows ? normalizedRoot.toLowerCase() : normalizedRoot
+  const absoluteKey = windows ? normalizedAbsolute.toLowerCase() : normalizedAbsolute
+  if (!absoluteKey.startsWith(`${rootKey}/`)) return null
+  return normalizedAbsolute.slice(normalizedRoot.length + 1)
+}
+
+function ideProjectPathOfModel(model) {
+  if (model === null || model === undefined) return null
+  const root = ideProjectRoot()
+  if (root === '') return null
+  let absolute = ''
+  try {
+    absolute = model.uri?.fsPath ?? (typeof model.uri?.path === 'string' ? decodeURIComponent(model.uri.path) : '')
+  } catch {
+    return null
+  }
+  const path = ideProjectRelativePath(root, absolute)
+  return path === null ? null : { root, path }
+}
+
 /** 这些声明类型算「定义级」，多个同名时值得让用户选；普通 const/赋值等弱匹配不轻易弹列表。 */
 const IDE_LSP_WARMED = new Set()
 const IDE_DEFINITION_STRONG_KINDS = new Set(['function', 'class', 'method', 'def', 'func', 'fn', 'type', 'export', 'lsp'])
@@ -678,20 +709,7 @@ function ideRegisterDefinitionInfrastructure(monaco) {
     const slots = ideResetProviders(monaco, 'definition')
     const track = (method) => (language, provider) => slots.add(monaco.languages[method](language, provider))
     G.__ideDefinitionInfra = true
-    const rootAt = () => (typeof G.projectRoot === 'string' ? G.projectRoot.replace(/\\/g, '/').replace(/\/+$/, '') : '')
-    const pathOfModel = (model) => {
-      const root = rootAt()
-      if (root === '' || model === null || model === undefined) return null
-      let absolute = ''
-      try {
-        absolute = model.uri?.fsPath ?? (typeof model.uri?.path === 'string' ? decodeURIComponent(model.uri.path) : '')
-      } catch {
-        return null
-      }
-      absolute = String(absolute).replace(/\\/g, '/')
-      if (!absolute.startsWith(`${root}/`)) return null
-      return { root, path: absolute.slice(root.length + 1) }
-    }
+    const pathOfModel = ideProjectPathOfModel
     const locationsOf = (root, matches, word, monacoNs) => {
       const list = Array.isArray(matches) ? matches : []
       const result = []
@@ -805,7 +823,7 @@ function ideRegisterDefinitionInfrastructure(monaco) {
       if (typeof monaco.editor.registerEditorOpener === 'function') {
         slots.add(monaco.editor.registerEditorOpener({
           openCodeEditor(source, resource, selectionOrPosition) {
-            const root = rootAt()
+            const root = ideProjectRoot()
             if (root === '') return false
             if (resource?.scheme !== undefined && resource.scheme !== 'file') return false
             let absolute = ''
@@ -820,9 +838,10 @@ function ideRegisterDefinitionInfrastructure(monaco) {
               : selectionOrPosition
             const line = Math.max(1, Math.trunc(Number(selection?.startLineNumber ?? selection?.lineNumber ?? 1) || 1))
             const column = Math.max(1, Math.trunc(Number(selection?.startColumn ?? selection?.column ?? 1) || 1))
-            if (absolute.startsWith(`${root}/`)) {
+            const relativePath = ideProjectRelativePath(root, absolute)
+            if (relativePath !== null) {
               try {
-                G.bus.emit('editor:open-at', { path: absolute.slice(root.length + 1), line, column })
+                G.bus.emit('editor:open-at', { path: relativePath, line, column })
               } catch {
                 return false
               }
@@ -885,16 +904,86 @@ function ideRegisterDefinitionInfrastructure(monaco) {
         return null
       }
     }
-    for (const language of IDE_DEFINITION_LANGUAGES) {
+    const registerCompletionForLanguage = (language) => {
+      try {
+        if (typeof monaco.languages.registerCompletionItemProvider === 'function') {
+          track('registerCompletionItemProvider')(language, {
+            /* `->` / `::` 是 PHP 成员访问的触发字符；`$` 用来补变量名 */
+            triggerCharacters: ['.', ':', '>', '$'],
+            async provideCompletionItems(model, position, context, token) {
+              const modelLanguage = model !== null && model !== undefined && typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''
+              const canEmbedded = IDE_EMBEDDED_LANGUAGES.has(modelLanguage)
+              const lsp = lspLanguageOf(model)
+              if (lsp === '' && !canEmbedded) return null
+              const info = pathOfModel(model)
+              if (info === null) return null
+              const sequence = ideCompletionSequence(model)
+              const content = model.getValue()
+              const wordInfo = typeof model.getWordUntilPosition === 'function' ? model.getWordUntilPosition(position) : null
+              const range = wordInfo !== null && wordInfo !== undefined && typeof wordInfo.startColumn === 'number'
+                ? new monaco.Range(position.lineNumber, wordInfo.startColumn, position.lineNumber, wordInfo.endColumn)
+                : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column)
+              const toSuggestions = (items) => ideDedupeSuggestions(items).slice(0, 300).map((item) => ideCompletionSuggestion(monaco, item, range))
+              /* 内嵌块（<style> 里的 CSS、<script> 里的 JS）用对应语言服务；
+                 php 段 handled:false，继续走下面的 intelephense。 */
+              if (canEmbedded) {
+                try {
+                  const embedded = await G.api('embedded.completion', {
+                    root: info.root,
+                    path: info.path,
+                    language: modelLanguage,
+                    content,
+                    offset: model.getOffsetAt(position),
+                  })
+                  if (!ideCompletionIsCurrent(model, sequence) || (token !== null && token !== undefined && token.isCancellationRequested === true)) return null
+                  if (embedded !== null && embedded !== undefined && embedded.handled === true) {
+                    const list = Array.isArray(embedded.items) ? embedded.items : []
+                    return list.length === 0 ? null : { suggestions: toSuggestions(list) }
+                  }
+                } catch {
+                  /* 内嵌服务失败不能连累 intelephense：继续往下走 */
+                }
+                if (lsp === '') return null
+              }
+              try {
+                const result = await G.api('lsp.completion', {
+                  root: info.root,
+                  path: info.path,
+                  line: position.lineNumber,
+                  column: position.column,
+                  language,
+                  content,
+                })
+                if (!ideCompletionIsCurrent(model, sequence) || (token !== null && token !== undefined && token.isCancellationRequested === true)) return null
+                const list = Array.isArray(result?.items) ? result.items : []
+                if (list.length === 0) return null
+                return { suggestions: toSuggestions(list) }
+              } catch {
+                return null
+              }
+            },
+          })
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const registerHoverForLanguage = (language) => {
       try {
         if (typeof monaco.languages.registerHoverProvider === 'function') {
           track('registerHoverProvider')(language, {
             async provideHover(model, position, token) {
-              if (lspLanguageOf(model) === '') return null
+              const modelLanguage = model !== null && model !== undefined && typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''
+              const canEmbedded = IDE_EMBEDDED_LANGUAGES.has(modelLanguage)
+              const lsp = lspLanguageOf(model)
+              if (lsp === '' && !canEmbedded) return null
               const info = pathOfModel(model)
               if (info === null) return null
-              const embedded = await embeddedHover(model, position)
-              if (embedded !== null) return { contents: [embedded] }
+              if (canEmbedded) {
+                const embedded = await embeddedHover(model, position)
+                if (embedded !== null) return { contents: [embedded] }
+                if (lsp === '') return null
+              }
               try {
                 const result = await G.api('lsp.hover', {
                   root: info.root,
@@ -919,6 +1008,12 @@ function ideRegisterDefinitionInfrastructure(monaco) {
       } catch {
         /* ignore */
       }
+    }
+    for (const language of IDE_DEFINITION_LANGUAGES) registerHoverForLanguage(language)
+    for (const language of IDE_EMBEDDED_LANGUAGES) {
+      if (!IDE_DEFINITION_LANGUAGES.includes(language)) registerHoverForLanguage(language)
+    }
+    for (const language of IDE_DEFINITION_LANGUAGES) {
       try {
         if (typeof monaco.languages.registerSignatureHelpProvider === 'function') {
           track('registerSignatureHelpProvider')(language, {
@@ -965,64 +1060,7 @@ function ideRegisterDefinitionInfrastructure(monaco) {
       } catch {
         /* ignore */
       }
-      try {
-        if (typeof monaco.languages.registerCompletionItemProvider === 'function') {
-          track('registerCompletionItemProvider')(language, {
-            /* `->` / `::` 是 PHP 成员访问的触发字符；`$` 用来补变量名 */
-            triggerCharacters: ['.', ':', '>', '$'],
-            async provideCompletionItems(model, position, context, token) {
-              if (lspLanguageOf(model) === '') return null
-              const info = pathOfModel(model)
-              if (info === null) return null
-              const sequence = ideCompletionSequence(model)
-              const content = model.getValue()
-              const wordInfo = typeof model.getWordUntilPosition === 'function' ? model.getWordUntilPosition(position) : null
-              const range = wordInfo !== null && wordInfo !== undefined && typeof wordInfo.startColumn === 'number'
-                ? new monaco.Range(position.lineNumber, wordInfo.startColumn, position.lineNumber, wordInfo.endColumn)
-                : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column)
-              const toSuggestions = (items) => ideDedupeSuggestions(items).slice(0, 300).map((item) => ideCompletionSuggestion(monaco, item, range))
-              /* 内嵌块（<style> 里的 CSS、<script> 里的 JS）用对应语言服务；
-                 php 段 handled:false，继续走下面的 intelephense。 */
-              if (IDE_EMBEDDED_LANGUAGES.has(model.getLanguageId())) {
-                try {
-                  const embedded = await G.api('embedded.completion', {
-                    root: info.root,
-                    path: info.path,
-                    language: model.getLanguageId(),
-                    content,
-                    offset: model.getOffsetAt(position),
-                  })
-                  if (!ideCompletionIsCurrent(model, sequence) || (token !== null && token !== undefined && token.isCancellationRequested === true)) return null
-                  if (embedded !== null && embedded !== undefined && embedded.handled === true) {
-                    const list = Array.isArray(embedded.items) ? embedded.items : []
-                    return list.length === 0 ? null : { suggestions: toSuggestions(list) }
-                  }
-                } catch {
-                  /* 内嵌服务失败不能连累 intelephense：继续往下走 */
-                }
-              }
-              try {
-                const result = await G.api('lsp.completion', {
-                  root: info.root,
-                  path: info.path,
-                  line: position.lineNumber,
-                  column: position.column,
-                  language,
-                  content,
-                })
-                if (!ideCompletionIsCurrent(model, sequence) || (token !== null && token !== undefined && token.isCancellationRequested === true)) return null
-                const list = Array.isArray(result?.items) ? result.items : []
-                if (list.length === 0) return null
-                return { suggestions: toSuggestions(list) }
-              } catch {
-                return null
-              }
-            },
-          })
-        }
-      } catch {
-        /* ignore */
-      }
+      registerCompletionForLanguage(language)
       try {
         if (typeof monaco.languages.registerReferenceProvider === 'function') {
           track('registerReferenceProvider')(language, {
@@ -1260,6 +1298,9 @@ function ideRegisterDefinitionInfrastructure(monaco) {
         /* ignore */
       }
     }
+    for (const language of IDE_EMBEDDED_LANGUAGES) {
+      if (!IDE_DEFINITION_LANGUAGES.includes(language)) registerCompletionForLanguage(language)
+    }
   } catch {
     /* ignore */
   }
@@ -1359,20 +1400,7 @@ function ideRegisterFormattingInfrastructure(monaco) {
     /* 同 definition 组：按 window 释放上一代注册，热重载不叠加 */
     const slots = ideResetProviders(monaco, 'format')
     G.__ideFormatInfra = true
-    const rootAt = () => (typeof G.projectRoot === 'string' ? G.projectRoot.replace(/\\/g, '/').replace(/\/+$/, '') : '')
-    const pathOfModel = (model) => {
-      const root = rootAt()
-      if (root === '' || model === null || model === undefined) return null
-      let absolute = ''
-      try {
-        absolute = model.uri?.fsPath ?? (typeof model.uri?.path === 'string' ? decodeURIComponent(model.uri.path) : '')
-      } catch {
-        return null
-      }
-      absolute = String(absolute).replace(/\\/g, '/')
-      if (!absolute.startsWith(`${root}/`)) return null
-      return { root, path: absolute.slice(root.length + 1) }
-    }
+    const pathOfModel = ideProjectPathOfModel
     const toastError = (error) => {
       try {
         if (typeof G.refToast === 'function') G.refToast(G.errorText(error), 'err')
@@ -1457,20 +1485,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     if (typeof monaco.languages.registerLinkedEditingRangeProvider !== 'function') return
     const slots = ideResetProviders(monaco, 'htmltags')
     G.__ideHtmlTagInfra = true
-    const rootAt = () => (typeof G.projectRoot === 'string' ? G.projectRoot.replace(/\\/g, '/').replace(/\/+$/, '') : '')
-    const pathOfModel = (model) => {
-      const root = rootAt()
-      if (root === '' || model === null || model === undefined) return null
-      let absolute = ''
-      try {
-        absolute = model.uri?.fsPath ?? (typeof model.uri?.path === 'string' ? decodeURIComponent(model.uri.path) : '')
-      } catch {
-        return null
-      }
-      absolute = String(absolute).replace(/\\/g, '/')
-      if (!absolute.startsWith(`${root}/`)) return null
-      return { root, path: absolute.slice(root.length + 1) }
-    }
+    const pathOfModel = ideProjectPathOfModel
     for (const language of IDE_EMBEDDED_LANGUAGES) {
       try {
         slots.add(monaco.languages.registerLinkedEditingRangeProvider(language, {
@@ -1771,18 +1786,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
 
   /** 把 model URI 还原成 {root, path}；不在当前项目里返回 null。 */
   function ideFormatTarget(model) {
-    if (model === null || model === undefined) return null
-    const root = typeof G.projectRoot === 'string' ? G.projectRoot.replace(/\\/g, '/').replace(/\/+$/, '') : ''
-    if (root === '') return null
-    let absolute = ''
-    try {
-      absolute = model.uri?.fsPath ?? (typeof model.uri?.path === 'string' ? decodeURIComponent(model.uri.path) : '')
-    } catch {
-      return null
-    }
-    absolute = String(absolute).replace(/\\/g, '/')
-    if (!absolute.startsWith(`${root}/`)) return null
-    return { root, path: absolute.slice(root.length + 1) }
+    return ideProjectPathOfModel(model)
   }
 
   /** 直接调 Host 格式化并替换文本。

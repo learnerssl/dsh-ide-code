@@ -360,6 +360,18 @@ try {
   check('fs.mtimes marks missing file', mtimes.files['missing-file.txt']?.missing === true)
   const missingMtimes = await call(router, 'fs.mtimes', { root, paths: [] })
   check('fs.mtimes handles empty list', missingMtimes.files !== null && typeof missingMtimes.files === 'object' && Object.keys(missingMtimes.files).length === 0)
+  const orderedMtimes = await call(router, 'fs.mtimes', { root, paths: ['missing-first.txt', 'src/main.ts', 'missing-second.txt'] })
+  check(
+    'fs.mtimes 保留路径顺序与返回形状',
+    JSON.stringify(Object.keys(orderedMtimes.files)) === JSON.stringify(['missing-first.txt', 'src/main.ts', 'missing-second.txt'])
+      && orderedMtimes.files['missing-first.txt']?.missing === true
+      && orderedMtimes.files['missing-second.txt']?.missing === true
+      && orderedMtimes.files['src/main.ts']?.missing === false
+      && typeof orderedMtimes.files['src/main.ts']?.mtimeMs === 'number'
+      && orderedMtimes.files['src/main.ts']?.size === statSync(join(root, 'src/main.ts')).size
+      && JSON.stringify(Object.keys(orderedMtimes.files['src/main.ts']).sort()) === JSON.stringify(['missing', 'mtimeMs', 'size']),
+    JSON.stringify(orderedMtimes),
+  )
 
   const resolvedPath = await call(router, 'code.resolvePath', { root, path: 'main.ts' })
   check('code.resolvePath resolves basename', resolvedPath.path === 'src/main.ts', JSON.stringify(resolvedPath))
@@ -614,6 +626,9 @@ try {
   await call(router, 'fs.create', { root, path: 'node_modules', kind: 'dir' }).catch(() => {})
   await call(router, 'fs.create', { root, path: 'node_modules/hidden.txt', kind: 'file' }).catch(() => {})
   await call(router, 'fs.write', { root, path: 'node_modules/hidden.txt', content: 'beta hidden\n' }).catch(() => {})
+  mkdirSync(join(root, '.next-cache'), { recursive: true })
+  writeFileSync(join(root, '.next-cache', 'hidden.txt'), 'beta cache\n')
+  writeFileSync(join(root, 'binary.exe'), 'beta binary\n')
   /* ⌘P 快速打开的文件清单：只给路径、跳过 node_modules、二次调用走缓存 */
   await call(router, 'fs.create', { root, path: 'open-name.png', kind: 'file' })
   await call(router, 'fs.write', { root, path: 'open-name.png', content: 'png' })
@@ -629,6 +644,7 @@ try {
   check('search finds file', searchAll.files.some((file) => file.path === 'search.txt'))
   check('search total (case-insensitive)', searchAll.total === 4, String(searchAll.total))
   check('search excludes node_modules', !searchAll.files.some((file) => file.path.startsWith('node_modules/')))
+  check('search 排除前缀缓存目录并跳过二进制扩展名', !searchAll.files.some((file) => file.path.startsWith('.next-cache/')) && !searchAll.files.some((file) => file.path === 'binary.exe'), JSON.stringify(searchAll.files.map((file) => file.path)))
   const searchFile = searchAll.files.find((file) => file.path === 'search.txt')
   check('search line numbers', searchFile.matches[0].line === 1 && searchFile.matches[0].column === 7, JSON.stringify(searchFile.matches[0]))
   const searchCased = await call(router, 'fs.search', { root, query: 'beta', options: { caseSensitive: true } })
@@ -661,6 +677,8 @@ try {
   await call(router, 'fs.delete', { root, path: 'big.txt' }).catch(() => {})
   await call(router, 'fs.delete', { root, path: 'search.txt' }).catch(() => {})
   await call(router, 'fs.delete', { root, path: 'node_modules' }).catch(() => {})
+  rmSync(join(root, '.next-cache'), { recursive: true, force: true })
+  rmSync(join(root, 'binary.exe'), { force: true })
 
   console.log('git.status / stage / commit')
   execFileSync('git', ['init', '-q'], { cwd: projectDir })
@@ -2376,6 +2394,41 @@ try {
   const sshHosts = await call(router, 'ssh.hosts')
   check('ssh.hosts shape', Array.isArray(sshHosts.hosts))
   check('ssh.hosts 报告 ssh 可用性', typeof sshHosts.available === 'boolean', String(sshHosts.available))
+  const savedSshEnv = { SystemRoot: process.env.SystemRoot, windir: process.env.windir }
+  try {
+    const captureSshCandidates = async (platform) => {
+      const seen = []
+      await ssh.findSshBinary({
+        platform,
+        exec: async (file) => {
+          seen.push(file)
+          const error = new Error('missing')
+          error.code = 'ENOENT'
+          throw error
+        },
+      })
+      return seen
+    }
+    delete process.env.SystemRoot
+    delete process.env.windir
+    const defaultSshCandidates = await captureSshCandidates('win32')
+    check('ssh win32 默认回退 C:\\Windows', JSON.stringify(defaultSshCandidates) === JSON.stringify(['ssh', 'C:\\Windows\\System32\\OpenSSH\\ssh.exe']), JSON.stringify(defaultSshCandidates))
+    process.env.SystemRoot = 'D:\\CustomWindows\\'
+    process.env.windir = 'E:\\IgnoredWindows'
+    const systemRootCandidates = await captureSshCandidates('win32')
+    check('ssh win32 优先 SystemRoot 且归一尾分隔符', JSON.stringify(systemRootCandidates) === JSON.stringify(['ssh', 'D:\\CustomWindows\\System32\\OpenSSH\\ssh.exe']), JSON.stringify(systemRootCandidates))
+    delete process.env.SystemRoot
+    process.env.windir = 'E:\\OtherWindows'
+    const windirCandidates = await captureSshCandidates('win32')
+    check('ssh win32 无 SystemRoot 时使用 windir', JSON.stringify(windirCandidates) === JSON.stringify(['ssh', 'E:\\OtherWindows\\System32\\OpenSSH\\ssh.exe']), JSON.stringify(windirCandidates))
+    const posixCandidates = await captureSshCandidates('darwin')
+    check('ssh 非 win32 只探测 PATH 中的 ssh', JSON.stringify(posixCandidates) === JSON.stringify(['ssh']), JSON.stringify(posixCandidates))
+  } finally {
+    if (savedSshEnv.SystemRoot === undefined) delete process.env.SystemRoot
+    else process.env.SystemRoot = savedSshEnv.SystemRoot
+    if (savedSshEnv.windir === undefined) delete process.env.windir
+    else process.env.windir = savedSshEnv.windir
+  }
   /* Windows 文件关联打开：命令行必须带 %1 与带引号的脚本路径 */
   const winCommand = openWith.windowsOpenCommand('C:\\Users\\x\\IdeCodeOpen\\open.ps1')
   check('windows open-with 命令行含 %1 与脚本', winCommand.includes('"%1"') && winCommand.includes('-File "C:\\Users\\x\\IdeCodeOpen\\open.ps1"'), winCommand)

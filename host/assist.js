@@ -5,8 +5,7 @@
  * （免费档返回 false），Monaco 对 PHP 既没有 code action 也没有语法折叠。这里只做真实项目里
  * 最常咬人的三类修复（未使用的 use、缺失的 use、new 表达式缺括号）和按大括号 / 内嵌块算折叠。
  */
-import { readFileSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { open, readdir } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { ApiError, badRequest } from './context.js'
@@ -18,6 +17,8 @@ const EXCLUDED_DIRS = new Set([
   '__pycache__', '.idea', '.cache', '.turbo', '.nuxt', '.output', 'coverage', '.gradle', 'DerivedData',
 ])
 const MAX_SCANNED_FILES = 4000
+const CLASS_INDEX_TEXT_LIMIT = 4000
+const CLASS_INDEX_PREFIX_BYTES = 16 * 1024
 const CLASS_INDEX_TTL = 60000
 
 /* ── 项目类索引：类名 → { fqcn, namespace } ──
@@ -57,9 +58,21 @@ async function classIndex(root) {
   for (const rel of await walkPhpFiles(root)) {
     let text = ''
     try {
-      const raw = readFileSync(join(root, rel), 'utf8')
-      /* 类声明都在文件靠前的位置，读前 4000 字符足够，避免大文件拖慢索引 */
-      text = raw.slice(0, 4000)
+      const handle = await open(join(root, rel), 'r')
+      try {
+        const buffer = Buffer.alloc(CLASS_INDEX_PREFIX_BYTES)
+        let offset = 0
+        while (offset < buffer.length) {
+          const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset)
+          if (bytesRead <= 0) break
+          offset += bytesRead
+        }
+        /* 类声明都在文件靠前的位置，只读固定前缀，避免大文件拖慢索引；
+           16 KiB 足以覆盖 UTF-8 下 4000 个 UTF-16 code units，再保留原 slice 截断语义。 */
+        text = buffer.toString('utf8', 0, offset).slice(0, CLASS_INDEX_TEXT_LIMIT)
+      } finally {
+        await handle.close()
+      }
     } catch {
       continue
     }

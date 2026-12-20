@@ -4,12 +4,15 @@
  * 用法：node scripts/selftest-assist-fixes.mjs
  */
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { actions } from '../host/assist.js'
 
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const root = mkdtempSync(join(tmpdir(), 'ide-assist-fixes-'))
 const env = { projects: { ensure: (value) => ({ root: value }) } }
 let passed = 0
@@ -30,6 +33,12 @@ const runActions = async (content, extra = {}) => (
   await actions({ root, path: 'app/test.php', content, ...extra }, env)
 ).actions
 const wrapOf = async (content) => (await runActions(content)).filter((item) => item.id === 'wrap-new-parens')
+const missingUseOf = async (targetRoot, word) => {
+  const line = `$model = new ${word}();`
+  const content = ['<?php', 'namespace App;', '', line, ''].join('\n')
+  const result = await actions({ root: targetRoot, path: 'app/test.php', content, line: 4, column: line.indexOf(word) + 1 }, env)
+  return result.actions.find((item) => item.id === 'add-missing-use')
+}
 
 try {
   mkdirSync(join(root, 'lib'), { recursive: true })
@@ -177,6 +186,79 @@ try {
     assert.ok(openAt !== -1 && namespaceAt > openAt, '原 namespace 仍在 PHP 段内')
     assert.ok(useAt > namespaceAt, 'use 应在 namespace 之后')
     assert.ok(closeAt !== -1 && useAt < closeAt, 'use 应在 PHP 段内（?> 之前）')
+  })
+
+  console.log('assist: classIndex 前缀读取')
+  const indexRoot = join(root, 'class-index-root')
+  mkdirSync(join(indexRoot, 'lib'), { recursive: true })
+  writeFileSync(join(indexRoot, 'lib', 'Visible.php'), '<?php\nnamespace Vendor\\Index;\n\nclass VisibleClass {}\n')
+  writeFileSync(join(indexRoot, 'lib', 'Wide.php'), `<?php\nnamespace Vendor\\Index;\n/*${'界'.repeat(3800)}*/\nclass WideClass {}\n`)
+  writeFileSync(join(indexRoot, 'lib', 'Late.php'), `<?php\nnamespace Vendor\\Index;\n/*${'x'.repeat(4500)}*/\nclass LateClass {}\n`)
+
+  await test('前缀内类可见（含 16 KiB 内的多字节前缀）', async () => {
+    const visible = await missingUseOf(indexRoot, 'VisibleClass')
+    assert.ok(visible, '4000 字符前缀内普通类应可补 use')
+    assert.equal(visible.title, '导入 Vendor\\Index\\VisibleClass')
+    const wide = await missingUseOf(indexRoot, 'WideClass')
+    assert.ok(wide, '16 KiB 内、4000 code units 内的多字节前缀类应可补 use')
+    assert.equal(wide.title, '导入 Vendor\\Index\\WideClass')
+  })
+
+  await test('4000 字符截断后的类仍不可见', async () => {
+    assert.equal(await missingUseOf(indexRoot, 'LateClass'), undefined)
+  })
+
+  const largeRoot = join(root, 'class-index-large')
+  mkdirSync(join(largeRoot, 'lib'), { recursive: true })
+  const largeFile = join(largeRoot, 'lib', 'Huge.php')
+  writeFileSync(largeFile, `<?php\nnamespace Vendor\\Large;\n\nclass PrefixClass {}\n/*${'x'.repeat(50_000)}*/\nclass TailClass {}\n`)
+  const probeFile = join(root, 'probe-class-index.mjs')
+  writeFileSync(probeFile, [
+    "import fsCjs from 'node:fs'",
+    "import { join } from 'node:path'",
+    "import { syncBuiltinESMExports } from 'node:module'",
+    'const originalOpen = fsCjs.promises.open',
+    'let opens = 0',
+    'let maxRequested = 0',
+    'let bytesRead = 0',
+    'fsCjs.promises.open = async (...args) => {',
+    '  opens += 1',
+    '  const handle = await originalOpen(...args)',
+    '  const originalRead = handle.read.bind(handle)',
+    '  handle.read = async (...readArgs) => {',
+    "    const requested = typeof readArgs[0] === 'number' ? readArgs[0] : Number(typeof readArgs[1] === 'number' ? readArgs[2] ?? readArgs[0]?.length : readArgs[0]?.length ?? 0)",
+    '    maxRequested = Math.max(maxRequested, requested)',
+    '    const result = await originalRead(...readArgs)',
+    '    bytesRead += result.bytesRead',
+    '    return result',
+    '  }',
+    '  return handle',
+    '}',
+    'syncBuiltinESMExports()',
+    `const { actions } = await import(${JSON.stringify(pathToFileURL(join(repoRoot, 'host/assist.js')).href)})`,
+    `const root = ${JSON.stringify(largeRoot)}`,
+    'const env = { projects: { ensure: (value) => ({ root: value }) } }',
+    'const runFor = async (word) => {',
+    "  const line = '$model = new ' + word + '();'",
+    "  const content = '<?php\\nnamespace App;\\n\\n' + line + '\\n'",
+    "  const result = await actions({ root, path: 'app/test.php', content, line: 4, column: line.indexOf(word) + 1 }, env)",
+    "  return result.actions.some((item) => item.id === 'add-missing-use')",
+    '}',
+    "const visible = await runFor('PrefixClass')",
+    "const hidden = await runFor('TailClass')",
+    "const size = fsCjs.statSync(join(root, 'lib', 'Huge.php')).size",
+    'console.log(JSON.stringify({ visible, hidden, opens, maxRequested, bytesRead, size }))',
+  ].join('\n'))
+
+  await test('classIndex 异步只读固定前缀而不读取整文件', () => {
+    const child = spawnSync(process.execPath, [probeFile], { cwd: repoRoot, encoding: 'utf8' })
+    assert.equal(child.status, 0, child.stderr || child.error?.message)
+    const probe = JSON.parse(child.stdout.trim().split('\n').at(-1))
+    assert.equal(probe.visible, true, '前缀内类应可见')
+    assert.equal(probe.hidden, false, '前缀后的类不可见')
+    assert.ok(probe.opens > 0, '应通过异步 open 读取')
+    assert.ok(probe.maxRequested > 0 && probe.maxRequested <= 16 * 1024, `单次读取不得超过 16 KiB，实际 ${probe.maxRequested}`)
+    assert.ok(probe.bytesRead > 0 && probe.bytesRead < probe.size, `读取字节数应小于整文件大小，实际 ${probe.bytesRead}/${probe.size}`)
   })
 } finally {
   rmSync(root, { recursive: true, force: true })

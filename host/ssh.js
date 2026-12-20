@@ -4,13 +4,16 @@
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 
-/** Windows 的 OpenSSH 是可选功能，装在 System32\OpenSSH 但未必进 PATH。 */
-const WIN_SSH = 'C:\\Windows\\System32\\OpenSSH\\ssh.exe'
+/** Windows 的 OpenSSH 是可选功能，装在 System32\OpenSSH 但未必进 PATH；系统根目录可能被重定向。 */
+function windowsSshFallback() {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+  return win32.join(systemRoot, 'System32', 'OpenSSH', 'ssh.exe')
+}
 
 /**
  * 找到可用的 ssh 客户端；找不到返回空串。
@@ -19,7 +22,7 @@ const WIN_SSH = 'C:\\Windows\\System32\\OpenSSH\\ssh.exe'
 export async function findSshBinary(options = {}) {
   const {
     platform = process.platform,
-    candidates = platform === 'win32' ? ['ssh', WIN_SSH] : ['ssh'],
+    candidates = platform === 'win32' ? ['ssh', windowsSshFallback()] : ['ssh'],
     exec = (file) => run(file, ['-V'], { timeout: 5000, maxBuffer: 1024 * 1024 }),
   } = options
   for (const candidate of candidates) {

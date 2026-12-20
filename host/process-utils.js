@@ -59,16 +59,20 @@ export function resolveExecutable(command, root = '') {
   }
   const dirs = dirsWith(root)
   for (const dir of dirs) {
-    /* 显式字面名优先：`foo.cmd` 不该被再拼后缀成 `foo.cmd.CMD`；已有扩展名时不再按 PATHEXT 探测。 */
     const literal = join(dir, value)
-    if (isFile(literal)) return literal
-    if (process.platform !== 'win32' || extname(value) !== '') continue
-    for (const ext of exts) {
-      const file = join(dir, `${value}${ext}`)
-      if (isFile(file)) return file
+    if (process.platform === 'win32' && extname(value) === '') {
+      /* npm/pnpm 的全局 bin 常同时放无扩展名 sh 垫片与 .cmd；Windows 应先按 PATHEXT 找可执行包装。 */
+      for (const ext of exts) {
+        const file = join(dir, `${value}${ext}`)
+        if (isFile(file)) return file
+      }
+      if (isFile(literal)) return literal
+      const exe = join(dir, `${value}.exe`)
+      if (isFile(exe)) return exe
+      continue
     }
-    const exe = join(dir, `${value}.exe`)
-    if (isFile(exe)) return exe
+    /* 显式字面名优先：`foo.cmd` 不该被再拼后缀成 `foo.cmd.CMD`；已有扩展名时不再按 PATHEXT 探测。 */
+    if (isFile(literal)) return literal
   }
   return ''
 }

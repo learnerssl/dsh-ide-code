@@ -827,6 +827,45 @@ test('formatTarget 还原项目内路径', async () => {
   assert.equal(G.EditorPane.internals.formatTarget(null), null)
 })
 
+test('项目内路径：Windows 盘符与大小写不敏感，POSIX 仍大小写敏感', () => {
+  const { G } = createIdeModule()
+  const internals = G.EditorPane.internals
+  G.isWindowsPlatform = () => true
+  G.projectRoot = 'C:/Repo'
+  assert.deepEqual(internals.formatTarget({ uri: { fsPath: 'c:\\Repo\\src\\a.ts' } }), { root: 'C:/Repo', path: 'src/a.ts' })
+  assert.equal(internals.formatTarget({ uri: { fsPath: 'c:/repo/src/b.ts' } })?.path, 'src/b.ts')
+  assert.equal(internals.formatTarget({ uri: { fsPath: 'D:/Repo/src/a.ts' } }), null)
+  assert.equal(internals.formatTarget({ uri: { fsPath: 'C:/Repository/src/a.ts' } }), null, '同前缀兄弟目录不算项目内')
+
+  G.isWindowsPlatform = () => false
+  G.projectRoot = '/proj'
+  assert.equal(internals.formatTarget({ uri: { fsPath: '/proj/src/a.ts' } })?.path, 'src/a.ts')
+  assert.equal(internals.formatTarget({ uri: { fsPath: '/Proj/src/a.ts' } }), null, 'POSIX 大小写敏感')
+})
+
+test('openCodeEditor 项目内跳转同样按平台归一 Windows 路径', () => {
+  const { G } = createIdeModule()
+  const internals = G.EditorPane.internals
+  let opener = null
+  const disposable = () => ({ dispose() {} })
+  internals.registerDefinitionInfrastructure({
+    languages: { registerDefinitionProvider: disposable },
+    editor: {
+      registerEditorOpener(value) {
+        opener = value
+        return disposable()
+      },
+    },
+  })
+  assert.ok(opener !== null)
+  G.isWindowsPlatform = () => true
+  G.projectRoot = 'C:/Repo'
+  const events = []
+  G.bus = { emit: (name, payload) => events.push([name, payload]) }
+  assert.equal(opener.openCodeEditor(null, { scheme: 'file', fsPath: 'c:\\Repo\\src\\a.ts' }, { lineNumber: 2, column: 3 }), true)
+  assert.deepEqual(events, [['editor:open-at', { path: 'src/a.ts', line: 2, column: 3 }]])
+})
+
 test('lineHistoryRange 去掉行首结束列的那一行', () => {
   const { G } = createIdeModule()
   const internals = G.EditorPane.internals
@@ -1750,6 +1789,105 @@ test('completion PHP 内嵌 miss 回退 LSP 时只复制一次全文', async () 
   const result = await provider.provideCompletionItems(model, { lineNumber: 1, column: 8 }, {}, { isCancellationRequested: false })
   assert.equal(model.getValueCalls, 1, '内嵌 miss 后回退 intelephense 不应再 getValue')
   assert.deepEqual(result.suggestions.map((item) => item.label), ['fromLsp'])
+})
+
+function providerRegistryOf(internals) {
+  const registered = { hover: {}, completion: {} }
+  const disposable = () => ({ dispose() {} })
+  const monaco = {
+    Range: class FakeCompletionRange {
+      constructor(startLineNumber, startColumn, endLineNumber, endColumn) {
+        Object.assign(this, { startLineNumber, startColumn, endLineNumber, endColumn })
+      }
+    },
+    languages: {
+      CompletionItemKind: { Text: 0, Method: 1, Function: 2, Variable: 5, Class: 6, Keyword: 13 },
+      CodeActionKind: { QuickFix: 'quickfix' },
+      registerDefinitionProvider: disposable,
+      registerHoverProvider(id, provider) {
+        (registered.hover[id] ??= []).push(provider)
+        return disposable()
+      },
+      registerSignatureHelpProvider: disposable,
+      registerReferenceProvider: disposable,
+      registerDocumentSymbolProvider: disposable,
+      registerCodeActionProvider: disposable,
+      registerFoldingRangeProvider: disposable,
+      registerCompletionItemProvider(id, provider) {
+        (registered.completion[id] ??= []).push(provider)
+        return disposable()
+      },
+    },
+    editor: { registerEditorOpener: disposable },
+  }
+  internals.registerDefinitionInfrastructure(monaco)
+  return registered
+}
+
+test('HTML/Vue/Svelte/Astro 注册 hover/completion provider 且优先调用 embedded.*', async () => {
+  for (const language of ['html', 'vue', 'svelte', 'astro']) {
+    const { G } = createIdeModule()
+    G.projectRoot = '/proj'
+    const calls = []
+    G.api = async (method) => {
+      calls.push(method)
+      if (method === 'embedded.hover') return { handled: true, contents: `**${language} hover**` }
+      if (method === 'embedded.completion') return { handled: true, items: [{ label: `${language}Item`, kind: 5 }] }
+      return null
+    }
+    const registered = providerRegistryOf(G.EditorPane.internals)
+    assert.equal(registered.hover[language]?.length, 1, `${language} 恰好一个 hover provider`)
+    assert.equal(registered.completion[language]?.length, 1, `${language} 恰好一个 completion provider`)
+    const model = fakeCompletionModel('<div/>', language, `a.${language}`)
+    const hover = await registered.hover[language][0].provideHover(model, { lineNumber: 1, column: 2 }, { isCancellationRequested: false })
+    assert.deepEqual(hover.contents, [{ value: `**${language} hover**` }])
+    const completion = await registered.completion[language][0].provideCompletionItems(model, { lineNumber: 1, column: 2 }, {}, { isCancellationRequested: false })
+    assert.deepEqual(completion.suggestions.map((item) => item.label), [`${language}Item`])
+    assert.deepEqual(calls, ['embedded.hover', 'embedded.completion'])
+  }
+})
+
+test('内嵌模板语言 embedded 未处理时不回退 LSP；PHP 仍回退 Intelephense 且 provider 不重复', async () => {
+  {
+    const { G } = createIdeModule()
+    G.projectRoot = '/proj'
+    const calls = []
+    G.api = async (method) => {
+      calls.push(method)
+      if (method === 'embedded.hover' || method === 'embedded.completion') return { handled: false }
+      if (method === 'lsp.hover') return { contents: 'fromLsp' }
+      if (method === 'lsp.completion') return { items: [{ label: 'fromLsp', kind: 5 }] }
+      return null
+    }
+    const registered = providerRegistryOf(G.EditorPane.internals)
+    const htmlModel = fakeCompletionModel('<div/>', 'html', 'a.html')
+    const hover = await registered.hover.html[0].provideHover(htmlModel, { lineNumber: 1, column: 2 }, { isCancellationRequested: false })
+    const completion = await registered.completion.html[0].provideCompletionItems(htmlModel, { lineNumber: 1, column: 2 }, {}, { isCancellationRequested: false })
+    assert.equal(hover, null)
+    assert.equal(completion, null)
+    assert.deepEqual(calls, ['embedded.hover', 'embedded.completion'])
+  }
+  {
+    const { G } = createIdeModule()
+    G.projectRoot = '/proj'
+    const calls = []
+    G.api = async (method) => {
+      calls.push(method)
+      if (method === 'embedded.hover' || method === 'embedded.completion') return { handled: false }
+      if (method === 'lsp.hover') return { contents: 'fromLsp' }
+      if (method === 'lsp.completion') return { items: [{ label: 'fromLsp', kind: 5 }] }
+      return null
+    }
+    const registered = providerRegistryOf(G.EditorPane.internals)
+    assert.equal(registered.hover.php?.length, 1, 'php 同时属于 definition 与 embedded，provider 只注册一次')
+    assert.equal(registered.completion.php?.length, 1, 'php completion provider 不重复')
+    const phpModel = fakeCompletionModel('<?php $foo', 'php', 'a.php')
+    const hover = await registered.hover.php[0].provideHover(phpModel, { lineNumber: 1, column: 2 }, { isCancellationRequested: false })
+    assert.deepEqual(hover.contents, [{ value: 'fromLsp' }])
+    const completion = await registered.completion.php[0].provideCompletionItems(phpModel, { lineNumber: 1, column: 2 }, {}, { isCancellationRequested: false })
+    assert.deepEqual(completion.suggestions.map((item) => item.label), ['fromLsp'])
+    assert.deepEqual(calls, ['embedded.hover', 'lsp.hover', 'embedded.completion', 'lsp.completion'])
+  }
 })
 
 test('definition 回退：lsp-missing/lsp-exited 走 code.definition，timeout 不回退', async () => {

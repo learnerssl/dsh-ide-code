@@ -392,6 +392,7 @@ const SEARCH_EXCLUDED = new Set([
   'coverage', '.gradle', 'DerivedData', 'Pods', '.tox', '.mypy_cache', '.pytest_cache', '.ruff_cache',
   '.electron-cache', '.npm-cache', '.pip-cache', '.yarn', '.pnpm-store', '.pnpm',
 ])
+/* 明显是二进制的扩展名：不读文件，避免把大量图片/压缩包计入扫描数 */
 const SEARCH_SKIP_EXT = new Set([
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'icns', 'bmp', 'tiff', 'pdf', 'zip', 'gz', 'tgz', 'tar', '7z', 'rar', 'dmg', 'iso',
   'mp4', 'mp3', 'wav', 'mov', 'avi', 'mkv', 'flac', 'jar', 'class', 'o', 'a', 'so', 'dylib', 'dll', 'exe', 'bin', 'dat',
@@ -884,16 +885,17 @@ export function register(router, env) {
   router.method('fs.mtimes', async (body) => {
     const root = await projectOf(env, body)
     const paths = Array.isArray(body.paths) ? body.paths.filter((value) => typeof value === 'string' && value !== '').slice(0, 100) : []
-    const files = {}
-    for (const path of paths) {
+    const results = await mapBounded(paths, 8, async (path) => {
       try {
         const absolute = await resolveProjectPath(root, path)
         const info = await stat(absolute)
-        files[path] = { mtimeMs: info.mtimeMs, size: info.size, missing: false }
+        return { mtimeMs: info.mtimeMs, size: info.size, missing: false }
       } catch {
-        files[path] = { missing: true }
+        return { missing: true }
       }
-    }
+    })
+    const files = {}
+    for (let index = 0; index < paths.length; index += 1) files[paths[index]] = results[index]
     return { files }
   })
 
@@ -1217,23 +1219,6 @@ export function register(router, env) {
       if (caseSensitive) needle = query
       else regex = new RegExp(escapeRegExp(query), 'gi')
     }
-    const EXCLUDED = new Set([
-      'node_modules', '.git', 'dist', 'build', 'out', '.next', 'vendor', 'target', '.venv', 'venv',
-      '__pycache__', '.idea', '.cache', '.turbo', '.parcel-cache', '.svelte-kit', '.nuxt', '.output',
-      'coverage', '.gradle', 'DerivedData', 'Pods', '.tox', '.mypy_cache', '.pytest_cache', '.ruff_cache',
-      '.electron-cache', '.npm-cache', '.pip-cache', '.yarn', '.pnpm-store', '.pnpm',
-    ])
-    /* 明显是二进制的扩展名：不读文件，避免把大量图片/压缩包计入扫描数 */
-    const SKIP_EXT = new Set([
-      'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'icns', 'bmp', 'tiff', 'pdf', 'zip', 'gz', 'tgz', 'tar', '7z', 'rar', 'dmg', 'iso',
-      'mp4', 'mp3', 'wav', 'mov', 'avi', 'mkv', 'flac', 'jar', 'class', 'o', 'a', 'so', 'dylib', 'dll', 'exe', 'bin', 'dat',
-      'woff', 'woff2', 'ttf', 'otf', 'eot', 'wasm', 'pyc', 'node',
-    ])
-    const extensionOf = (rel) => {
-      const base = String(rel).split('/').pop() ?? ''
-      const dot = base.lastIndexOf('.')
-      return dot <= 0 ? '' : base.slice(dot + 1).toLowerCase()
-    }
     const files = []
     let total = 0
     let scanned = 0
@@ -1360,7 +1345,7 @@ export function register(router, env) {
       for (let offset = 0; offset < candidates.length; offset += SEARCH_BATCH) {
         const batch = candidates.slice(offset, offset + SEARCH_BATCH)
         const results = await mapBounded(batch, 8, (rel) => (
-          SKIP_EXT.has(extensionOf(rel)) ? { matches: [], skippedLarge: 0, skippedBinary: 0 } : searchFile(rel)
+          SEARCH_SKIP_EXT.has(searchExtensionOf(rel)) ? { matches: [], skippedLarge: 0, skippedBinary: 0 } : searchFile(rel)
         ))
         acceptResults(batch, results)
         if (truncated || searchLimitReached()) {
@@ -1388,12 +1373,12 @@ export function register(router, env) {
         const batch = []
         for (const entry of entries) {
           if (entry.isDirectory()) {
-            if (!EXCLUDED.has(entry.name) && !SEARCH_EXCLUDE_PREFIXES.some((prefix) => entry.name.startsWith(prefix))) queue.push(dirRel === '' ? entry.name : `${dirRel}/${entry.name}`)
+            if (!searchDirExcluded(entry.name)) queue.push(dirRel === '' ? entry.name : `${dirRel}/${entry.name}`)
             continue
           }
-          if (!entry.isFile() || EXCLUDED.has(entry.name)) continue
+          if (!entry.isFile() || SEARCH_EXCLUDED.has(entry.name)) continue
           const rel = dirRel === '' ? entry.name : `${dirRel}/${entry.name}`
-          if (SKIP_EXT.has(extensionOf(rel))) continue
+          if (SEARCH_SKIP_EXT.has(searchExtensionOf(rel))) continue
           batch.push(rel)
         }
         const SEARCH_BATCH = 8

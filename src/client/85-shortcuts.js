@@ -33,6 +33,17 @@ G.isWindowsPlatform = function isWindowsPlatform() {
   }
 }
 
+/** Git 提交信息框是否持有焦点：提交快捷键只在真正输入提交信息时生效。 */
+G.isGitCommitInputFocused = function isGitCommitInputFocused() {
+  try {
+    const active = document.activeElement
+    return active !== null && active !== undefined && typeof active.closest === 'function'
+      && active.closest('[data-ide-commit-message]') !== null
+  } catch {
+    return false
+  }
+}
+
 /** 主修饰键是否按下。 */
 function ideShortcutModifier(event) {
   return G.isMacPlatform() ? event.metaKey === true : event.ctrlKey === true
@@ -172,6 +183,7 @@ G.installShortcutBridge = function installShortcutBridge() {
       const active = document.activeElement
       if (active === null || active === undefined || typeof active.closest !== 'function' || active.closest('.monaco-editor') === null) return
     }
+    if (action === 'commit' && G.isGitCommitInputFocused() !== true) return
     const handler = handlers[action]
     if (typeof handler !== 'function') return
     try {
@@ -906,7 +918,7 @@ G.COMMAND_ENTRIES = [
   ['commands', 'palette.palette', 'common', ['命令', '指令', '命令面板']],
   ['save', 'shortcuts.save', 'common', ['保存', '保存文件', '存盘']],
   ['refresh', 'palette.refresh', 'common', ['刷新', '刷新文件', '重新加载文件树']],
-  ['shortcutsDialog', 'palette.shortcuts', 'common', ['快捷键', '帮助', '上手指南', '键盘快捷键']],
+  ['shortcuts', 'palette.shortcuts', 'common', ['快捷键', '帮助', '上手指南', '键盘快捷键']],
   ['insertSelectionRef', 'palette.insertSelectionRef', 'edit', ['插入选区', '发给 AI', '发给ai', '引用选区', '选中代码']],
   ['deleteLine', 'palette.deleteLine', 'edit', ['删除行', '删行', '删除当前行']],
   ['selectAllOccurrences', 'palette.selectAllOccurrences', 'edit', ['选中所有匹配', '全选匹配', '选中相同项']],

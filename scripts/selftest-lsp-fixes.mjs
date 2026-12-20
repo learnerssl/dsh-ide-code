@@ -50,6 +50,8 @@ writeFileSync(join(exeRoot, 'node_modules', '.bin', 'fixture-lsp.cmd'), '@echo o
 writeFileSync(join(exeRoot, 'node_modules', '.bin', 'fixture-tool.cmd'), '@echo off\r\n')
 writeFileSync(join(exeRoot, 'node_modules', '.bin', 'fixture-plain.exe'), 'MZ')
 writeFileSync(join(exeRoot, 'node_modules', '.bin', 'fixture-decoy.cmd.cmd'), '@echo off\r\n')
+writeFileSync(join(exeRoot, 'node_modules', '.bin', 'fixture-conflict'), '#!/bin/sh\n')
+writeFileSync(join(exeRoot, 'node_modules', '.bin', 'fixture-conflict.cmd'), '@echo off\r\n')
 
 await test('含分隔符的相对命令按 root 解析为绝对路径', () => {
   assert.equal(resolveExecutable('./bin/lsp', exeRoot), resolve(exeRoot, 'bin', 'lsp'))
@@ -80,6 +82,7 @@ await test('PATH 中无扩展名命令按 PATHEXT 探测且显式扩展名不追
     "  exe: resolveExecutable('fixture-plain', root),",
     "  decoy: resolveExecutable('fixture-decoy.cmd', root),",
     "  pathTool: resolveExecutable('path-tool', root),",
+    "  conflict: resolveExecutable('fixture-conflict', root),",
     '}',
     'console.log(JSON.stringify(out))',
   ].join('\n')
@@ -95,6 +98,7 @@ await test('PATH 中无扩展名命令按 PATHEXT 探测且显式扩展名不追
   assert.equal(out.exe, join(binDir, 'fixture-plain.exe'))
   assert.equal(out.decoy, '', '显式扩展名命令不能匹配追加 PATHEXT 后的错误文件')
   assert.equal(out.pathTool, join(binDir, 'path-tool'))
+  assert.equal(out.conflict, join(binDir, 'fixture-conflict.cmd'), 'win32 裸命令优先按 PATHEXT 探测，同目录无扩展名 sh 垫片不应遮蔽 .cmd')
 })
 
 await test('PATH 不含 ~/.dotnet/tools 时仍能探测 dotnet 全局工具', () => {

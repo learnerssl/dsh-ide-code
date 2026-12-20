@@ -835,6 +835,8 @@ G.IdeApp = function IdeApp(props) {
   const [tabMenu, setTabMenu] = useState(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [shortcutsTab, setShortcutsTab] = useState('keys')
+  const shortcutsDialogRef = useRef(null)
+  const shortcutsReturnFocusRef = useRef(null)
   const [aiTurnsOpen, setAiTurnsOpen] = useState(false)
   const [lspGuide, setLspGuide] = useState(null)
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => (typeof G.onboarding?.dismissed === 'function' ? G.onboarding.dismissed() : false))
@@ -1300,7 +1302,7 @@ G.IdeApp = function IdeApp(props) {
 
   /* AI/外部进程改了文件时，Git 面板与资源管理器要能自动出现标识，不需要手动点 Git 按钮。
      - Git 状态按使用状态自适应：Git 面板打开 3s，交互中 4s，空闲降到 20s；签名变化才刷新面板/资源管理器
-     - 非 Git 项目：资源管理器打开 6s，交互中 8s，空闲降到 30s 重读已加载目录 */
+     - 非 Git 项目：只在资源管理器可见时每 6s 重读已加载目录，隐藏时停刷 */
   useEffect(() => {
     if (project === null) return undefined
     let lastActivity = Date.now()
@@ -1321,9 +1323,8 @@ G.IdeApp = function IdeApp(props) {
         gitElapsed = 0
         void refreshGit()
       }
-      if (project.isGit !== true) {
-        const treeEvery = explorerOpen ? 6000 : active && !idle ? 8000 : 30000
-        if (treeElapsed >= treeEvery) {
+      if (project.isGit !== true && explorerOpen) {
+        if (treeElapsed >= 6000) {
           treeElapsed = 0
           setRefreshToken((token) => token + 1)
         }
@@ -4669,6 +4670,7 @@ G.IdeApp = function IdeApp(props) {
 
   const ideShortcutHandlers = useMemo(() => ({
     commit: () => {
+      if (G.isGitCommitInputFocused() !== true) return
       patchUi({ view: 'git' })
       if (G.bus !== undefined && G.bus !== null && typeof G.bus.emit === 'function') G.bus.emit('git:commit')
     },
@@ -4745,7 +4747,6 @@ G.IdeApp = function IdeApp(props) {
       const next = tabs[(index - 1 + tabs.length) % tabs.length]
       if (next !== undefined) activateTab(next.path)
     },
-    shortcutsDialog: () => setShortcutsOpen((open) => open === false),
     shortcuts: () => setShortcutsOpen((open) => open === false),
     commentLine: () => {
       // 主修饰键+/ 只切换行注释；不在编辑器内时不拦截其他界面行为。
@@ -4884,6 +4885,30 @@ G.IdeApp = function IdeApp(props) {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [shortcutsOpen, aiTurnsOpen, lspGuide])
+
+  /* 快捷键弹窗焦点：打开时移入弹窗并循环 Tab，关闭时还给原来的控件。 */
+  useEffect(() => {
+    if (shortcutsOpen !== true) return undefined
+    const dialog = shortcutsDialogRef.current
+    const previous = document.activeElement
+    shortcutsReturnFocusRef.current = previous
+    const timer = window.setTimeout(() => {
+      const nodes = G.modalFocusableElements(dialog)
+      if (nodes.length > 0 && typeof nodes[0].focus === 'function') nodes[0].focus()
+    }, 0)
+    const onKey = (event) => { G.trapModalTab(dialog, event) }
+    if (dialog !== null && typeof dialog.addEventListener === 'function') dialog.addEventListener('keydown', onKey)
+    return () => {
+      window.clearTimeout(timer)
+      if (dialog !== null && typeof dialog.removeEventListener === 'function') dialog.removeEventListener('keydown', onKey)
+      const restore = shortcutsReturnFocusRef.current
+      shortcutsReturnFocusRef.current = null
+      if (restore !== null && restore !== undefined && typeof restore.focus === 'function'
+        && (typeof document.contains !== 'function' || document.contains(restore))) {
+        restore.focus()
+      }
+    }
+  }, [shortcutsOpen])
 
   useEffect(() => {
     if (tabMenu === null) return undefined
@@ -5997,7 +6022,7 @@ G.IdeApp = function IdeApp(props) {
       { className: 'ide-modal-backdrop', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
       h(
         'div',
-        { className: 'ide-modal ide-shortcuts-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('shortcuts.title') },
+        { ref: shortcutsDialogRef, className: 'ide-modal ide-shortcuts-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('shortcuts.title') },
         h(
           'div',
           { className: 'ide-modal-head' },
@@ -6021,7 +6046,6 @@ G.IdeApp = function IdeApp(props) {
                 step('ai', 2, t('shortcuts.guide.ai.title'), t('shortcuts.guide.ai.desc', { key: shortcutKeyOf('insertSelectionRef') }), [shortcutKeyOf('insertSelectionRef')]),
                 step('changes', 3, t('shortcuts.guide.changes.title'), t('shortcuts.guide.changes.desc'), []),
                 step('commit', 4, t('shortcuts.guide.commit.title'), t('shortcuts.guide.commit.desc', { save: shortcutKeyOf('save') }), [shortcutKeyOf('save'), shortcutKeyOf('commands')]),
-                h('div', { key: 'guide-lsp', className: 'ide-guide-intro' }, t('lspGuide.unsupported')),
               ]
             : [
                 ...G.SHORTCUTS.map((entry) =>

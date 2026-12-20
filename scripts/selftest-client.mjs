@@ -1563,5 +1563,86 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     JSON.stringify({ menuZ, backingZ }))
 }
 
+/* 易用性：快捷键动作 id、提交框守卫、指南无无关提示、焦点循环 helper 与目录刷新合并 */
+if (windowStub.__IDE_CODE__?.G !== undefined) {
+  const G0 = windowStub.__IDE_CODE__.G
+  const entryIds = Array.isArray(G0.COMMAND_ENTRIES) ? G0.COMMAND_ENTRIES.map((entry) => entry[0]) : []
+  check('快捷键弹窗动作 id 与命令表一致（shortcuts）',
+    entryIds.includes('shortcuts') && !entryIds.includes('shortcutsDialog')
+    && G0.SHORTCUTS.some((entry) => entry.action === 'shortcuts')
+    && !/keyOf\('shortcutsDialog'\)/.test(code) && !/guide-lsp/.test(code))
+
+  const savedActive = documentStub.activeElement
+  try {
+    documentStub.activeElement = { closest: (selector) => selector === '[data-ide-commit-message]' ? {} : null }
+    check('提交输入框聚焦时允许 commit 动作', G0.isGitCommitInputFocused() === true)
+    documentStub.activeElement = { closest: () => null }
+    check('编辑器/普通控件聚焦时不触发 commit 动作', G0.isGitCommitInputFocused() === false)
+    documentStub.activeElement = null
+    check('无焦点时不触发 commit 动作', G0.isGitCommitInputFocused() === false)
+  } finally {
+    documentStub.activeElement = savedActive
+  }
+  const shortcutSrc = readFileSync(join(root, 'src', 'client', '85-shortcuts.js'), 'utf8')
+  const appSrc = readFileSync(join(root, 'src', 'client', '90-app.js'), 'utf8')
+  const panelSrc = readFileSync(join(root, 'src', 'client', '50-panels.js'), 'utf8')
+  check('提交快捷键在 bridge 与动作 handler 双处守卫',
+    shortcutSrc.includes("if (action === 'commit' && G.isGitCommitInputFocused() !== true) return")
+    && /commit: \(\) => \{\s*if \(G\.isGitCommitInputFocused\(\) !== true\) return/.test(appSrc)
+    && panelSrc.includes("'data-ide-commit-message': ''"))
+
+  {
+    let focused = ''
+    const make = (name) => ({ name, hidden: false, focus() { focused = name } })
+    const nodes = [make('first'), make('last')]
+    const doc = { activeElement: nodes[1] }
+    const dialog = { ownerDocument: doc, querySelectorAll: () => nodes }
+    let prevented = 0
+    const event = (shiftKey) => ({ key: 'Tab', shiftKey, preventDefault() { prevented += 1 } })
+    G0.trapModalTab(dialog, event(false))
+    check('弹窗焦点循环：末项 Tab 回到首项', focused === 'first' && prevented === 1)
+    doc.activeElement = nodes[0]
+    G0.trapModalTab(dialog, event(true))
+    check('弹窗焦点循环：首项 Shift+Tab 回到末项', focused === 'last' && prevented === 2)
+    doc.activeElement = null
+    G0.trapModalTab(dialog, event(false))
+    check('弹窗焦点循环：焦点在弹窗外时 Tab 进入首项', focused === 'first' && prevented === 3)
+    doc.activeElement = null
+    G0.trapModalTab(dialog, event(true))
+    check('弹窗焦点循环：焦点在弹窗外时 Shift+Tab 进入末项', focused === 'last' && prevented === 4)
+  }
+
+  {
+    const calls = []
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    const refresh = G0.createKeyedRefreshQueue(async (key, value) => {
+      calls.push([key, value])
+      if (calls.length === 1) await gate
+    })
+    const first = refresh('dir', 1)
+    const second = refresh('dir', 2)
+    const other = refresh('other', 3)
+    check('目录刷新合并：同 key 在途只发一次，不同 key 不受影响', calls.length === 2)
+    release()
+    await Promise.all([first, second, other])
+    check('目录刷新合并：尾随一次并采用最新参数',
+      calls.filter(([key]) => key === 'dir').map(([, value]) => value).join(',') === '1,2'
+      && calls.filter(([key]) => key === 'other').length === 1)
+  }
+  {
+    let attempts = 0
+    const refresh = G0.createKeyedRefreshQueue(async () => {
+      attempts += 1
+      if (attempts === 1) throw new Error('boom')
+    })
+    let failedOnce = false
+    try { await refresh('dir') } catch { failedOnce = true }
+    let recovered = false
+    try { await refresh('dir'); recovered = true } catch { /* ignore */ }
+    check('目录刷新合并：异常后释放队列，后续可重试', failedOnce && recovered && attempts === 2)
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
