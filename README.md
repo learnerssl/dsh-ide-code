@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-267%20%2F%20479%20%2F%2018%20%2F%20103-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-400%20%2F%20522%20%2F%2020%20%2F%2098-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.18.0
+dsh plugin --profile desktop add dsh-ide-code@1.18.1
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.18.0
+dsh plugin --profile web add dsh-ide-code@1.18.1
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -97,9 +97,9 @@ dsh plugin --profile web add dsh-ide-code@1.18.0
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.18.0
+dsh plugin --profile desktop add dsh-ide-code@1.18.1
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.18.0
+dsh plugin --profile web add dsh-ide-code@1.18.1
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -114,7 +114,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.18.0.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.18.1.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
@@ -251,6 +251,7 @@ cd dsh-ide-code && npm install --omit=dev
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
 - **1.18.0**：新增上手引导与语言服务引导、AI 回合改动 diff 与撤销、隔离工作区合回主工作区、Git 提交区 AI 审查/生成提交信息、终端任务输出发给 AI、终端内查找、Git Stash、分支重命名/删除等体验增强；同时按双轮深度审查修复跨平台路径、LSP 进程退出、终端上限、回合撤销与 Git 字面路径边界。
+- **1.18.1**：全量审计缺陷修复：文件写入锁统一到共享模块并覆盖保存、粘贴、上传、回收站与 AI 回合撤销；Windows 回合撤销先备份软链、失败回滚；非 Git 工作区软链与 POSIX 反斜杠路径进入快照；修复 LSP 配置切换、CSS 段解析、TS 定义越界、ESLint 回退、Monarch provider、Git 面板与终端/搜索/弹窗竞态，以及 Windows `.cmd` 参数转义；静态资产改用 `no-cache`。
 - **1.17.0**：接通外部 LSP 实时诊断与工作区符号搜索、补齐补全 snippet 与项目外只读定义；大文件按键懒读取、资源管理器虚拟滚动、后台轮询自适应；修复撤回提交毁仓库、Markdown 相对链接、Git Graph 连线、分支菜单串仓，以及 Windows SSH 命令与全局搜索并发。
 - **1.16.0**：资源管理器右键文件夹新增「重命名」（与 F2 同一路径，跨大小写改名兼容 macOS APFS / Windows NTFS）。
 - **1.15.0**：保存版本冲突升级为左右可编辑对比合并（磁盘再次变化时刷新左侧保留草稿）；未保存草稿自动本地备份并在重启后提示恢复；`⌘⇧T` / `Ctrl+Shift+T` 重开刚关闭的标签；修复草稿恢复时的覆盖层崩溃；诊断内容单次取值与搜索结果渲染上限优化；双端修复（Windows 任务命令用 CR 提交、LSP/npm 进程树终止、上传文件名非法字符清洗，macOS 剪贴板路径保留首尾空格，提交提示平台无关）。

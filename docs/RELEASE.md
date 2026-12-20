@@ -10,34 +10,41 @@
 
 仓库里**没有** `.github/workflows`，也没有 trusted publishing / OIDC：GitHub 上建 Release 不会触发任何发布。npm 包由维护者在本机直接发布。
 
-1. **改版本号**：`package.json` 与 `index.json`（顶层 `version` 与 `plugins[0].versions[0].version`）一起改；`index.json` 的 `publishTimestamp` 在新包上传后回填（秒级 epoch）。
-2. **写更新日志**：`CHANGELOG.md` 加新版本段（中文正文，标题形如 `## 1.9.7（2026-12-14）`）。
+1. **改版本号**：`package.json`、`package-lock.json` 与 `index.json`（顶层 `version` 与 `plugins[0].versions[0].version`）一起改；纯修复升 patch，新功能升 minor；`index.json` 的 `publishTimestamp` 在新包上传后回填（秒级 epoch）。
+2. **写更新日志**：`CHANGELOG.md` 加新版本段（中文正文，标题形如 `## 1.18.1（2026-12-20）`），同步 README 安装命令、更新日志要点与测试徽章，以及 `docs/ENHANCEMENTS.md`、`docs/PERFORMANCE.md`、`docs/market-submission.md` 中的版本/计数。
 3. **验证**：
    ```sh
    npm run build:client                     # 重建 client.js（改了 src/client/* 才需要）
-   npm test                                 # 九套全量自测（含 LSP 回归）
+   node --check client.js
+   npm test                                 # 32 套全量自测（Host + 客户端 + 各回归套件）
+   npm pack --dry-run                       # 核对包清单
    npm pack                                 # 产出 dsh-ide-code-<version>.tgz
    ```
-4. **本地先验装**（可选但推荐）：把 `~/.dsh/profiles/desktop/package.json` 里 `dsh-ide-code` 的 `file:` 指向新 tgz，然后 `pnpm install`，核对 `node_modules/dsh-ide-code/package.json` 的版本。
-5. **提交并打 tag**：
+4. **提交并打 tag**：
    ```sh
-   git add -A && git commit -m "chore(1.9.x)：..."
-   git tag -a v1.9.x -m "1.9.x：..."
+   git add -A && git commit -m "chore(<version>)：..."
+   git tag -a v<version> -m "<version>：..."
    git push origin HEAD --tags
    ```
-6. **发布到 npm**（本机 `npm config get registry` 指向 npmmirror 只读镜像，直接 `npm publish` 会 `ENEEDAUTH`，必须显式打官方源）：
+5. **发布到 npm**（本机 `npm config get registry` 指向 npmmirror 只读镜像，直接 `npm publish` 会 `ENEEDAUTH`，必须显式打官方源）：
    ```sh
    npm publish --registry=https://registry.npmjs.org
    ```
-7. **验证**（元数据约 2–3 分钟才传播，`npm view` 短暂显示旧版属正常）：
+6. **验证发布**（元数据约 2–3 分钟才传播，`npm view` 短暂显示旧版属正常；核对 latest 与目标版本 tarball shasum）：
    ```sh
    curl -s https://registry.npmjs.org/dsh-ide-code \
-     | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions['1.9.x']))})"
+     | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions['1.18.1']))})"
    ```
+   把 `index.json` 的 `publishTimestamp` 回填为上传时间（秒级 epoch），提交并推送。
+7. **更新本机 profile**（发布后按目标版本安装；24 小时内的新版本写死版本号，避免市场等待期）：
+   ```sh
+   dsh plugin --profile <profile> add dsh-ide-code@<version>
+   ```
+   核对 `~/.dsh/profiles/<profile>/package.json`、`node_modules/dsh-ide-code/package.json` 均为目标版本，再重启或重载 DSH 使新插件入口生效。Electron 独占管理的 `desktop` profile 会拒绝 CLI 改写，需要在应用内升级；本地 tgz 验装时先备份该 profile 的 `package.json` 与 `pnpm-lock.yaml`，把依赖路径切到新 tgz，在 profile 目录用应用自带 pnpm 安装并核对版本，失败则恢复备份。
 
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-   - `npm test` 九套全绿（当前计数 267 / 479 / 18 / 103 / 29 / 84 / 48 / 19 + LSP 回归）；
+   - `npm test` 32 套全绿（当前主计数 `selftest-client` 400 / `selftest-host` 522 / `selftest-languages` 20 / `test-editor` 98，其余回归套件全部通过）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/`；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。
