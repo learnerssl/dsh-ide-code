@@ -63,6 +63,11 @@ await test('方言扩展名显式映射，不再落到 html / ini', () => {
     assert.equal(languageOf(`DEMO.${ext.toUpperCase()}`), language)
   }
 })
+await test('Python 类型存根 .pyi 映射到 python（含大写）', () => {
+  assert.equal(IDE_EXTENSION_LANGUAGE.pyi, 'python')
+  assert.equal(languageOf('demo.pyi'), 'python')
+  assert.equal(languageOf('typeshed/DEMO.PYI'), 'python')
+})
 await test('Dockerfile / Containerfile 后缀变体识别为 dockerfile', () => {
   assert.equal(languageOf('Dockerfile.dev'), 'dockerfile')
   assert.equal(languageOf('dockerfile-prod'), 'dockerfile')
