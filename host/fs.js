@@ -1458,6 +1458,18 @@ export function register(router, env) {
         ? body.dismissed.filter((item) => typeof item === 'string' && item !== '').slice(0, 5000)
         : [],
     )
+    /* 搜索结果路径来自 Git 索引：在大小写不敏感文件系统上其大小写可能与磁盘不同。
+       把忽略键按真实路径再登记一次，否则「忽略」的匹配会被替换。 */
+    const realRootForDismiss = await realpath(root).catch(() => root)
+    for (const key of Array.from(dismissed)) {
+      const match = /^(.*):(\d+):(\d+)$/.exec(key)
+      if (match === null) continue
+      try {
+        const realPath = await realpath(resolve(root, match[1]))
+        const canonical = relativePath(realRootForDismiss, realPath)
+        if (canonical !== match[1]) dismissed.add(`${canonical}:${match[2]}:${match[3]}`)
+      } catch { /* 路径已不存在：保留原键，由后续 stale 分支处理 */ }
+    }
 
     /* 模式 A：只替换某一个匹配（搜索结果行上的替换按钮），用行/列定位。 */
     const target = body.target !== null && typeof body.target === 'object' ? body.target : null

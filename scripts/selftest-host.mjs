@@ -1189,6 +1189,14 @@ try {
   const skipIgnoredSingle = await call(router, 'fs.replace', { root, query: 'foo', replacement: 'y', target: { path: 'replace.txt', line: 1, column: 1 }, dismissed: ['replace.txt:1:1'] })
   const skipIgnoredSingleDoc = await call(router, 'fs.read', { root, path: 'replace.txt' })
   check('single replace skips dismissed target', skipIgnoredSingle.replacedCount === 0 && skipIgnoredSingle.stale === true && skipIgnoredSingleDoc.content === 'foo x\n', JSON.stringify(skipIgnoredSingle))
+  /* Git 索引里的文件名大小写可能与磁盘不同（大小写不敏感文件系统上改名常见），忽略项仍须生效。 */
+  const aliasDismissed = await call(router, 'fs.replace', { root, query: 'foo', replacement: 'z', target: { path: 'replace.txt', line: 1, column: 1 }, dismissed: ['REPLACE.TXT:1:1'] })
+  const aliasDoc = await call(router, 'fs.read', { root, path: 'replace.txt' })
+  const caseInsensitiveFs = process.platform === 'darwin' || process.platform === 'win32'
+  check('replace 忽略项按真实路径匹配（大小写别名）', caseInsensitiveFs
+    ? aliasDismissed.replacedCount === 0 && aliasDismissed.stale === true && aliasDoc.content === 'foo x\n'
+    : aliasDismissed.replacedCount === 1 && aliasDoc.content === 'z x\n', JSON.stringify({ result: aliasDismissed, doc: aliasDoc.content }))
+  if (!caseInsensitiveFs) await call(router, 'fs.write', { root, path: 'replace.txt', content: 'foo x\n', expectedRevision: aliasDoc.revision })
   /* 非 UTF-8 文件不替换，避免整篇按 utf8 写回变乱码 */
   writeFileSync(join(root, 'gbk.txt'), Buffer.from([0x61, 0xc4, 0xe3, 0x0a]))
   const gbkReplace = await call(router, 'fs.replace', { root, query: 'a', replacement: 'z', paths: ['gbk.txt'] })
