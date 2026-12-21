@@ -1,6 +1,6 @@
 {
   "name": "dsh-ide-code",
-  "version": "1.18.1",
+  "version": "1.18.2",
   "description": "dsh-ide-code：一键把 DSH 主面板变成 VS Code 风格 IDE（Monaco 编辑器、文件树、Git、SSH、真实终端 + 右侧官方会话）",
   "icon": "icon.svg",
   "keywords": [

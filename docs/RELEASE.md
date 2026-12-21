@@ -11,12 +11,12 @@
 仓库里**没有** `.github/workflows`，也没有 trusted publishing / OIDC：GitHub 上建 Release 不会触发任何发布。npm 包由维护者在本机直接发布。
 
 1. **改版本号**：`package.json`、`package-lock.json` 与 `index.json`（顶层 `version` 与 `plugins[0].versions[0].version`）一起改；纯修复升 patch，新功能升 minor；`index.json` 的 `publishTimestamp` 在新包上传后回填（秒级 epoch）。
-2. **写更新日志**：`CHANGELOG.md` 加新版本段（中文正文，标题形如 `## 1.18.1（2026-12-20）`），同步 README 安装命令、更新日志要点与测试徽章，以及 `docs/ENHANCEMENTS.md`、`docs/PERFORMANCE.md`、`docs/market-submission.md` 中的版本/计数。
+2. **写更新日志**：`CHANGELOG.md` 加新版本段（中文正文，标题形如 `## 1.18.2（2026-12-21）`），同步 README 安装命令、更新日志要点与测试徽章，以及 `docs/ENHANCEMENTS.md`、`docs/PERFORMANCE.md`、`docs/market-submission.md` 中的版本/计数。
 3. **验证**：
    ```sh
    npm run build:client                     # 重建 client.js（改了 src/client/* 才需要）
    node --check client.js
-   npm test                                 # 32 套全量自测（Host + 客户端 + 各回归套件）
+   npm test                                 # 40 组全量自测（Host + 客户端 + 各回归套件）
    npm pack --dry-run                       # 核对包清单
    npm pack                                 # 产出 dsh-ide-code-<version>.tgz
    ```
@@ -33,7 +33,7 @@
 6. **验证发布**（元数据约 2–3 分钟才传播，`npm view` 短暂显示旧版属正常；核对 latest 与目标版本 tarball shasum）：
    ```sh
    curl -s https://registry.npmjs.org/dsh-ide-code \
-     | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions['1.18.1']))})"
+     | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions["1.18.2"]))})"
    ```
    把 `index.json` 的 `publishTimestamp` 回填为上传时间（秒级 epoch），提交并推送。
 7. **更新本机 profile**（发布后按目标版本安装；24 小时内的新版本写死版本号，避免市场等待期）：
@@ -45,6 +45,6 @@
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-   - `npm test` 32 套全绿（当前主计数 `selftest-client` 400 / `selftest-host` 522 / `selftest-languages` 20 / `test-editor` 98，其余回归套件全部通过）；
+- `npm test` 40 组全绿（当前主计数 `selftest-client` 400 / `selftest-host` 524 / `selftest-languages` 20 / `test-editor` 98，其余回归套件全部通过）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/`；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。
