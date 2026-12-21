@@ -3685,11 +3685,13 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                       /* kind === 'none'：Host 没给出可跳转目标。以前直接静默落到原生兜底，
                          而 PHP 没有原生 provider，于是「什么都没发生」。现在明确告诉用户。
                          定义语言已注册 Monaco provider，落到原生 action 会重复发一次同一请求。 */
-                      try {
-                        if (typeof G.refToast === 'function') {
-                          const behindVirtual = resolved !== null && resolved !== undefined && Number(resolved.unsupported) > 0
-                          G.refToast(G.t(behindVirtual ? 'editor.definitionExternalUnsupported' : 'editor.definitionNotFound'), 'info')
-                        }
+                       try {
+                         /* 非 IDE 定义语言靠 Monaco 原生跳转兜底，没拿到 IDE 结果属正常，
+                           先弹「未找到定义」再跳转成功会把用户误导。 */
+                         if (IDE_DEFINITION_LANGUAGES.includes(clickLanguage) && typeof G.refToast === 'function') {
+                           const behindVirtual = resolved !== null && resolved !== undefined && Number(resolved.unsupported) > 0
+                           G.refToast(G.t(behindVirtual ? 'editor.definitionExternalUnsupported' : 'editor.definitionNotFound'), 'info')
+                         }
                       } catch {
                         /* ignore */
                       }

@@ -2323,7 +2323,9 @@ G.savePipeline = {
        不是「整理把用户刚敲的几行重排了多少」。 */
     const changedLines = ideChangedLineCount(baseline, content)
     const total = baseline.split('\n').length
-    const preview = changedLines >= this.previewLines()
+    /* 界面写明「行数填 0 表示永不预览」；0 不能再当作「任意改动都预览」。 */
+    const preview = this.previewLines() > 0
+      && changedLines >= this.previewLines()
       && changedLines >= Math.ceil(total * this.previewRatio())
       && this.previewed(root, path) !== true
       ? { changedLines, total }
@@ -3548,6 +3550,8 @@ G.Modal = function Modal(props) {
   }, [])
   useEffect(() => {
     const onKey = (event) => {
+      /* 中文等输入法确认候选时也会发 Escape；关掉弹窗会丢掉正在重命名的输入。 */
+      if (event.isComposing === true || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.stopPropagation()
         props.onCancel()

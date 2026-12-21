@@ -206,7 +206,7 @@ const searchTree = (tree, query) => ({ files: query === 'foo'
   check('SearchPanel 确认框显示新结果的数量', textOf(tree).includes('search.confirmReplace') && find(tree, (n) => n.type === 'button' && textOf(n) === 'search.confirmYes') !== undefined, textOf(tree));
   find(tree, (n) => n.type === 'button' && textOf(n) === 'search.confirmYes').props.onClick();
   await tick(); await tick(); env.h.flush(); tree = env.h.update(props);
-  check('SearchPanel 确认后替换请求绑定新 query 与快照选项', replaces.length === 1 && replaces[0].query === 'bar' && replaces[0].root === '/projA' && replaces[0].options.caseSensitive === false, JSON.stringify(replaces));
+  check('SearchPanel 确认后替换请求绑定新 query、快照选项与可见范围', replaces.length === 1 && replaces[0].query === 'bar' && replaces[0].root === '/projA' && replaces[0].options.caseSensitive === false && replaces[0].paths?.includes('src/b.js') === true && replaces[0].maxReplacements === 2, JSON.stringify(replaces));
 
   // 确认框绑定快照：换替换词后旧确认消失、新确认携带新替换词
   find(tree, (n) => n.props?.title === 'search.replaceToggle');

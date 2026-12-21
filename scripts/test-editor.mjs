@@ -1849,8 +1849,31 @@ test('阈值调高后小改动不再弹预览', async () => {
   G.api = async (method) => (method === 'format.document' ? { content: after } : { diagnostics: [] })
   /* 默认 200 行阈值：30 行改动不弹 */
   assert.equal((await G.savePipeline.prepare({ root: '/p', path: 'a.php', language: 'php', content: before })).preview, null)
-  G.savePipeline.writePreviewPrefs({ lines: 10, ratio: 0 })
+  G.savePipeline.writePreviewPrefs({ lines: 10, ratio: 0.1 })
   assert.notEqual((await G.savePipeline.prepare({ root: '/p', path: 'a.php', language: 'php', content: before })).preview, null)
+})
+
+test('行数阈值设为 0 时永不弹整理预览', async () => {
+  const storage = createLocalStorageStub()
+  const { G } = createIdeModule({ localStorage: storage })
+  const before = Array.from({ length: 30 }, () => 'old').join('\n')
+  const after = Array.from({ length: 30 }, () => 'new').join('\n')
+  G.api = async (method) => (method === 'format.document' ? { content: after } : { diagnostics: [] })
+  G.savePipeline.writePreviewPrefs({ lines: 0, ratio: 0 })
+  const prepared = await G.savePipeline.prepare({ root: '/p', path: 'a.php', language: 'php', content: before })
+  assert.equal(prepared.preview, null, '界面写明「行数填 0 表示永不预览」')
+  G.savePipeline.writePreviewPrefs({ lines: 10, ratio: 0.1 })
+  assert.notEqual((await G.savePipeline.prepare({ root: '/p', path: 'a.php', language: 'php', content: before })).preview, null)
+})
+
+test('G.Modal 输入法组合态 Esc 不关闭弹窗，普通 Esc 仍关闭', () => {
+  const modal = readFileSync(join(partsDir, '00-core.js'), 'utf8').match(/G\.Modal = function Modal\(props\) \{[\s\S]*?\n\}/)?.[0] ?? ''
+  assert.match(modal, /event\.isComposing === true \|\| event\.keyCode === 229/)
+  assert.match(modal, /event\.key === 'Escape'/)
+})
+
+test('非 IDE 定义语言提示不在原生跳转之前报「未找到定义」', () => {
+  assert.match(editorSource, /IDE_DEFINITION_LANGUAGES\.includes\(clickLanguage\) && typeof G\.refToast === 'function'[\s\S]{0,500}editor\.definitionNotFound/)
 })
 
 /* ── 基线缓存键必须区分 Docker 可用性 ────────────────────────────────── */

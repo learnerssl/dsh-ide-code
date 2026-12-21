@@ -6,10 +6,11 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import vm from 'node:vm'
 
-const root = new URL('..', import.meta.url).pathname
+const root = fileURLToPath(new URL('..', import.meta.url))
 const refSrc = readFileSync(join(root, 'src/client/58-insert-ref.js'), 'utf8')
 const panelsSrc = readFileSync(join(root, 'src/client/50-panels.js'), 'utf8')
 const appSrc = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')

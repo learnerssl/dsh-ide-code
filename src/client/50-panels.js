@@ -1222,6 +1222,9 @@ G.SearchPanel = function SearchPanel(props) {
         query: query.trim(),
         replacement,
         options: { caseSensitive, regex, wholeWord, preserveCase, include: includeText, exclude: excludeText },
+        /* 确认框只授权用户看得见的匹配：渲染结果已被截掉的文件和匹配不能被批量改掉。 */
+        paths: (renderedView?.files ?? []).map((file) => file.path),
+        maxReplacements: renderedView?.total ?? 0,
         /* 面板上被「忽略」的匹配不能被替换，否则确认数 ≠ 实际改动数 */
         dismissed: [...ignored],
       },
