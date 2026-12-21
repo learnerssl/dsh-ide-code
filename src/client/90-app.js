@@ -66,13 +66,17 @@ G.gitStatusCache = (function createGitStatusCache() {
       return promise
     },
     setGeneration(next) {
-      if (next === generation) return false
-      generation = next
+      /* generation 只增不减：clear() 已推进过代次，后续渲染用旧 token 回调不得倒退，
+         否则在途请求拿到的旧 key 会重新对准新请求。 */
+      const advanced = Math.max(generation, next)
+      if (advanced === generation) return false
+      generation = advanced
       values.clear()
       pending.clear()
       return true
     },
     clear() {
+      generation += 1
       values.clear()
       pending.clear()
     },
@@ -447,11 +451,11 @@ function ideNormalizeProjectPath(value) {
 }
 
 G.ideOpenRelativePath = function ideOpenRelativePath(root, absolute) {
-  const base = String(root ?? '').replace(/\\/g, '/').replace(/\/+$/u, '')
-  const file = String(absolute ?? '').replace(/\\/g, '/').replace(/\/+$/u, '')
+  const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  const base = (win ? String(root ?? '').replace(/\\/g, '/') : String(root ?? '')).replace(/\/+$/u, '')
+  const file = (win ? String(absolute ?? '').replace(/\\/g, '/') : String(absolute ?? '')).replace(/\/+$/u, '')
   if (file.startsWith(`${base}/`)) return file.slice(base.length + 1)
-  if (typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
-      && file.length > base.length && file[base.length] === '/'
+  if (win && file.length > base.length && file[base.length] === '/'
       && G.sameWorkspacePath(base, file.slice(0, base.length))) {
     return file.slice(base.length + 1)
   }
@@ -1821,9 +1825,11 @@ G.IdeApp = function IdeApp(props) {
   openFileRef.current = openFile
   useEffect(() => {
     const sleep = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms) })
-    const normalize = (value) => String(value ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+    const slash = (value) => win ? String(value ?? '').replace(/\\/g, '/') : String(value ?? '')
+    const normalize = (value) => slash(value).replace(/\/+$/, '')
     const dirOf = (value) => {
-      const normalized = String(value ?? '').replace(/\\/g, '/')
+      const normalized = slash(value)
       const index = normalized.lastIndexOf('/')
       return index > 0 ? String(value).slice(0, value.length - (normalized.length - index)) : value
     }
@@ -3878,6 +3884,7 @@ G.IdeApp = function IdeApp(props) {
       && !tab.path.startsWith('~')
       && tab.kind !== 'graph'
       && tab.kind !== 'history'
+      && tab.kind !== 'diff'
       && !tab.path.startsWith('ide-diff:')
       && !tab.path.startsWith('ide-commit:')
       && !tab.path.startsWith('ai-turn:'))
@@ -4378,8 +4385,10 @@ G.IdeApp = function IdeApp(props) {
   }, [patchUi])
 
   const connectSsh = useCallback((alias, binary) => {
+    /* 发起时锁定工作区：400ms 后若已切到别的项目，这条命令不得落到新工作区的终端。 */
+    const root = projectRef.current?.root ?? ''
     patchUi({ terminalOpen: true })
-    window.setTimeout(() => G.bus.emit('terminal:send', { text: `${G.sshTerminalCommand(binary, alias)}\r` }), 400)
+    window.setTimeout(() => G.bus.emit('terminal:send', { text: `${G.sshTerminalCommand(binary, alias)}\r`, root }), 400)
   }, [patchUi])
 
   /* ── 插入 AI 生成代码 ──────────────────────────────────────────────── */
@@ -4526,13 +4535,17 @@ G.IdeApp = function IdeApp(props) {
     const cursor = G.cursorStore?.get?.() ?? null
     const anchorPath = cursor !== null && typeof cursor.path === 'string' ? cursor.path : (activePath ?? null)
     const anchorLine = cursor !== null && anchorPath === activePath ? (Number(cursor.line) || 0) : 0
+    const anchorColumn = cursor !== null && anchorPath === activePath ? (Number(cursor.column) || 0) : 0
     /* 排序用的是 localeCompare，定位也必须用同一个口径：
        混用 `<` / `>` 会在 `a_b.php` vs `a-b.php` 这类路径上给出不同的相邻顺序，
-       F8 就会跳错或原地打转。compare(item) 返回 item 相对锚点的位置。 */
+       F8 就会跳错或原地打转。compare(item) 返回 item 相对锚点的位置。
+       同一行要按列比，否则同行多条诊断被当成同一个位置，F8 会跳过光标后的那条。 */
     const compare = (item) => {
       const byPath = item.path.localeCompare(anchorPath ?? '')
       if (byPath !== 0) return byPath
-      return anchorLine === 0 ? 1 : item.line - anchorLine
+      const byLine = anchorLine === 0 ? 1 : item.line - anchorLine
+      if (byLine !== 0 || anchorLine === 0) return byLine
+      return item.column - anchorColumn
     }
     let index
     if (direction > 0) {
@@ -4623,8 +4636,9 @@ G.IdeApp = function IdeApp(props) {
     /* 等终端面板挂载（首次打开时才创建会话）再投递命令 */
     window.setTimeout(() => {
       try {
-        /* CR 而非 LF：Windows ConPTY/cmd 与 POSIX PTY 都以 CR 提交一行；LF 在 cmd 下不会执行。 */
-        G.bus.emit('terminal:send', { text: `${task.id}\r`, task })
+        /* CR 而非 LF：Windows ConPTY/cmd 与 POSIX PTY 都以 CR 提交一行；LF 在 cmd 下不会执行。
+           携带发起时的 root：切换工作区后终端据此丢弃不属于自己的命令。 */
+        G.bus.emit('terminal:send', { text: `${task.id}\r`, task, root })
       } catch {
         /* ignore */
       }

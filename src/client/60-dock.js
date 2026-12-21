@@ -508,7 +508,8 @@ async function ideOpenMention(mention) {
     rawPath = rawPath.replace(/^file:\/\//i, '')
     try { rawPath = decodeURIComponent(rawPath) } catch { /* ignore */ }
   }
-  rawPath = rawPath.replace(/\\/g, '/').replace(/^\/[A-Za-z]:\//, (m) => m.slice(1))
+  const mentionWin = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  rawPath = (mentionWin ? rawPath.replace(/\\/g, '/') : rawPath).replace(/^\/[A-Za-z]:\//, (m) => m.slice(1))
   let resolved = null
   try {
     resolved = await G.api('code.resolvePath', { root, path: rawPath })

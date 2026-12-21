@@ -1839,7 +1839,10 @@ G.TerminalPane = function TerminalPane(props) {
         const activeAlive = activeSession !== undefined && activeSession.exited !== true
         taskTargetRef.current = { task, channelId: activeAlive ? activeId : null, exited: false, exitCode: null }
       }
-      pendingInputRef.current.push({ text, root: rootRef.current, generation: bootRef.current })
+      /* 命令携带发起工作区 root 时用它标记，切换工作区后 drainPending 会丢弃不属于自己的命令。 */
+      const originRoot = detail !== null && typeof detail === 'object' && typeof detail.root === 'string' && detail.root !== ''
+        ? detail.root : rootRef.current
+      pendingInputRef.current.push({ text, root: originRoot, generation: bootRef.current })
       drainPending()
       const activeCreation = creatingRef.current
       const busy = activeCreation !== null && activeCreation.root === rootRef.current && activeCreation.generation === bootRef.current

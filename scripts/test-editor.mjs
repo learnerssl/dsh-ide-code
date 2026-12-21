@@ -253,7 +253,13 @@ test('model URI = file:///<root>/<path>（root 为项目绝对路径）', () => 
   modelUri(fakeMonaco, '', 'README.md')
   assert.deepEqual(captured, ['/README.md'])
   captured.length = 0
+  /* POSIX 文件名可含字面反斜杠，不当分隔符；只有 Windows 才归一。 */
   modelUri(fakeMonaco, '/Users/jeff/demo/', '/lib\\b.js')
+  assert.deepEqual(captured, ['/Users/jeff/demo/lib\\b.js'])
+  captured.length = 0
+  const winModule = createIdeModule()
+  winModule.G.isWindowsPlatform = () => true
+  winModule.G.EditorPane.internals.modelUri(fakeMonaco, '/Users/jeff/demo/', '/lib\\b.js')
   assert.deepEqual(captured, ['/Users/jeff/demo/lib/b.js'])
 })
 

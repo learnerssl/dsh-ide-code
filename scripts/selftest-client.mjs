@@ -1233,11 +1233,15 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     cache.store(k1, 'old', t0)
     cache.store(kRepo, 'sub', t0)
     check('gitStatusCache 不同 key 不串值', cache.value(k1, t0) === 'old' && cache.value(kRepo, t0) === 'sub')
-    check('gitStatusCache setGeneration 换代清空', cache.setGeneration(1) === true && cache.value(k1, t0) === undefined && cache.value(kRepo, t0) === undefined)
-    check('gitStatusCache setGeneration 同代幂等', cache.setGeneration(1) === false)
+    /* clear() 现在推进 generation（防在途旧响应回写），故换代要用比当前更大的 token。 */
+    check('gitStatusCache setGeneration 换代清空', cache.setGeneration(2) === true && cache.value(k1, t0) === undefined && cache.value(kRepo, t0) === undefined)
+    check('gitStatusCache setGeneration 同代幂等', cache.setGeneration(2) === false)
     cache.store(k1, 'x', t0)
     cache.clear()
     check('gitStatusCache clear 穿透', cache.value(k1, t0) === undefined)
+    /* clear 推进 generation：旧 key 不再被新请求复用，防在途旧响应污染；且代次只增不减。 */
+    const keyAfterClear = cache.key('/a', '/a')
+    check('gitStatusCache clear 推进 generation', keyAfterClear !== k1 && cache.setGeneration(2) === false)
   }
 }
 
@@ -1307,7 +1311,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('图标悬停提示全局接线且保留 title/aria-label', coreSource.includes('G.installHoverTips') && coreSource.includes("closest('[title], [data-ide-tip]')") && coreSource.includes("'aria-label': props.title") && mainSource.includes('G.installHoverTips'))
   check('终端选区发送入口已接线', terminalSource.includes('getSelection()') && terminalSource.includes('onSelectionChange') && terminalSource.includes('G.terminalContextText') && terminalSource.includes('disabled: hasSelection !== true'))
   check('终端最近任务输出发送入口已接线', terminalSource.includes('getOutput(maxLines = 200)') && terminalSource.includes('G.terminalTaskOutputContext') && terminalSource.includes('sendTaskOutputToChat') && terminalSource.includes('tasks.outputSend'))
-  check('任务运行事件携带任务信息与状态字段', appSource.includes('G.bus.emit(\'terminal:send\', { text: `${task.id}\\r`, task })') && terminalSource.includes('taskTargetRef.current = { task, channelId: activeAlive ? activeId : null, exited: false, exitCode: null }') && terminalSource.includes('started: targetId !== null'))
+  check('任务运行事件携带任务信息与状态字段', appSource.includes('G.bus.emit(\'terminal:send\', { text: `${task.id}\\r`, task, root })') && terminalSource.includes('taskTargetRef.current = { task, channelId: activeAlive ? activeId : null, exited: false, exitCode: null }') && terminalSource.includes('started: targetId !== null'))
   check('工作区弹窗接线隔离工作区创建与清理', appSource.includes('git.worktreeCreate') && appSource.includes('git.worktrees') && appSource.includes('git.worktreeRemove'))
 }
 

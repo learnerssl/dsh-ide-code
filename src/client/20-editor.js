@@ -500,16 +500,18 @@ function ideResetProviders(monaco, group) {
 /* 项目路径归一：root 统一用 `/` 且去尾斜杠；Windows 盘符/大小写不敏感，POSIX 保持大小写敏感。
    Monaco 的 fsPath 在 Windows 上常是小写盘符，不能直接与 projectRoot 做 startsWith。 */
 function ideProjectRoot() {
-  return typeof G.projectRoot === 'string' ? G.projectRoot.replace(/\\/g, '/').replace(/\/+$/, '') : ''
+  const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  const raw = typeof G.projectRoot === 'string' ? G.projectRoot : ''
+  return (win ? raw.replace(/\\/g, '/') : raw).replace(/\/+$/, '')
 }
 
 function ideProjectRelativePath(root, absolute) {
-  const normalizedRoot = String(root ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
-  const normalizedAbsolute = String(absolute ?? '').replace(/\\/g, '/')
+  const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  const normalizedRoot = (win ? String(root ?? '').replace(/\\/g, '/') : String(root ?? '')).replace(/\/+$/, '')
+  const normalizedAbsolute = win ? String(absolute ?? '').replace(/\\/g, '/') : String(absolute ?? '')
   if (normalizedRoot === '' || normalizedAbsolute === '') return null
-  const windows = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
-  const rootKey = windows ? normalizedRoot.toLowerCase() : normalizedRoot
-  const absoluteKey = windows ? normalizedAbsolute.toLowerCase() : normalizedAbsolute
+  const rootKey = win ? normalizedRoot.toLowerCase() : normalizedRoot
+  const absoluteKey = win ? normalizedAbsolute.toLowerCase() : normalizedAbsolute
   if (!absoluteKey.startsWith(`${rootKey}/`)) return null
   return normalizedAbsolute.slice(normalizedRoot.length + 1)
 }
@@ -1699,8 +1701,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
    * @param {string} path 项目内相对路径（例：src/a.ts）
    */
   function ideModelUri(monaco, root, path) {
-    const normalizedRoot = String(root ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
-    const relativePath = String(path ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+    const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+    const normalizedRoot = (win ? String(root ?? '').replace(/\\/g, '/') : String(root ?? '')).replace(/\/+$/, '')
+    const relativePath = (win ? String(path ?? '').replace(/\\/g, '/') : String(path ?? '')).replace(/^\/+/, '')
     const absolute = normalizedRoot === '' ? `/${relativePath}` : `${normalizedRoot}/${relativePath}`
     try {
       if (monaco.Uri !== undefined && monaco.Uri !== null && typeof monaco.Uri.file === 'function') {
