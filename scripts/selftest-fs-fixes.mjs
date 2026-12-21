@@ -35,6 +35,11 @@ const { ProjectRegistry } = await import('../host/context.js')
 
 let passed = 0
 let failed = 0
+let skipped = 0
+function skip(name, why) {
+  skipped += 1
+  console.log(`  skip ${name} — ${why}`)
+}
 function check(name, condition, detail) {
   if (condition) {
     passed += 1
@@ -213,14 +218,14 @@ try {
     check('符号链接别名指向源内子目录被拒绝', pasted.copied.length === 0 && pasted.failed.length === 1 && pasted.failed[0].error === '不能把文件夹复制到自身内部' && !existsSync(join(root, 'paste-src', 'inner', 'paste-src')), JSON.stringify(pasted))
     rmSync(join(root, 'paste-src', 'inner', 'paste-src'), { recursive: true, force: true })
   } else {
-    check('符号链接别名指向源内子目录被拒绝', true, 'skip: symlink unavailable')
+    skip('符号链接别名指向源内子目录被拒绝', 'symlink unavailable')
   }
   if (existsSync(join(root, 'PASTE-SRC', 'inner'))) {
     const pasted = await call('fs.pasteClipboard', { root, to: 'PASTE-SRC/inner' })
     check('大小写别名指向源内子目录被拒绝', pasted.copied.length === 0 && pasted.failed.length === 1 && pasted.failed[0].error === '不能把文件夹复制到自身内部' && !existsSync(join(root, 'paste-src', 'inner', 'paste-src')), JSON.stringify(pasted))
     rmSync(join(root, 'paste-src', 'inner', 'paste-src'), { recursive: true, force: true })
   } else {
-    check('大小写别名指向源内子目录被拒绝', true, 'skip: case-sensitive fs')
+    skip('大小写别名指向源内子目录被拒绝', 'case-sensitive fs')
   }
   clipboardSources.value = []
 
@@ -245,5 +250,5 @@ try {
   rmSync(sandbox, { recursive: true, force: true })
 }
 
-console.log(`\n${passed} passed, ${failed} failed`)
+console.log(`\n${passed} passed, ${failed} failed, ${skipped} skipped`)
 process.exit(failed === 0 ? 0 : 1)

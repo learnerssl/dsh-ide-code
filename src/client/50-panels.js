@@ -859,7 +859,8 @@ G.Explorer = function Explorer(props) {
           setMulti([])
           setSelected(null)
           menuTriggerRef.current = containerRef.current
-          setMenu({ x: event.clientX, y: event.clientY, path: '', kind: 'dir', entries: [], blank: true })
+          const pos = clampMenuPosition(event.clientX, event.clientY, 180, 200)
+          setMenu({ x: pos.x, y: pos.y, path: '', kind: 'dir', entries: [], blank: true })
         },
       },
       menuError !== ''
@@ -1260,8 +1261,9 @@ G.SearchPanel = function SearchPanel(props) {
       || payload.dismissed.length !== ignored.size
       || !payload.dismissed.every((key) => ignored.has(key))
     if (changed) return
-    /* 确认框停留期间结果被新搜索/条件变化作废，或结果数量已变：不能沿用旧确认数 */
-    if (!canReplace || view === null || view.total !== pending.count || view.files.length !== pending.files) return
+    /* 确认框停留期间结果被新搜索/条件变化作废，或结果数量已变：不能沿用旧确认数。
+       count/files 与载荷同源 renderedView，未截断的 view 会因渲染上限必然不相等。 */
+    if (!canReplace || view === null || renderedView === null || renderedView.total !== pending.count || renderedView.files.length !== pending.files) return
     void applyReplace(payload)
   }
   const replaceFile = (file) => {

@@ -30,6 +30,7 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
 
 let passed = 0
 let failed = 0
+let skipped = 0
 function check(name, condition, detail) {
   if (condition) {
     passed += 1
@@ -312,7 +313,13 @@ try {
   chmodSync(scriptPath, 0o755)
   const scriptDoc = await call(router, 'fs.read', { root, path: 'run.sh' })
   await call(router, 'fs.write', { root, path: 'run.sh', content: '#!/bin/sh\necho hello\n', expectedRevision: scriptDoc.revision })
-  check('保存保留可执行位', (statSync(scriptPath).mode & 0o777) === 0o755, (statSync(scriptPath).mode & 0o777).toString(8))
+  if (process.platform === 'win32') {
+    skipped += 1
+    console.log('  skip 保存保留可执行位 — win32 无 POSIX 可执行位，仅验内容')
+    check('保存保留可执行位时内容正确写入', readFileSync(scriptPath, 'utf8') === '#!/bin/sh\necho hello\n')
+  } else {
+    check('保存保留可执行位', (statSync(scriptPath).mode & 0o777) === 0o755, (statSync(scriptPath).mode & 0o777).toString(8))
+  }
 
   writeFileSync(join(root, 'real.txt'), 'one\n')
   symlinkSync('real.txt', join(root, 'link.txt'))
@@ -2919,5 +2926,5 @@ if (process.platform !== 'win32') {
   rmSync(sandbox, { recursive: true, force: true })
 }
 
-console.log(`\n${passed} passed, ${failed} failed`)
+console.log(`\n${passed} passed, ${failed} failed, ${skipped} skipped`)
 process.exit(failed === 0 ? 0 : 1)

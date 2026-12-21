@@ -200,8 +200,8 @@ G.installShortcutBridge = function installShortcutBridge() {
     }
     if (action === null) return
     if (G.shortcutServiceActive !== null && G.shortcutServiceActive !== undefined && G.shortcutServiceActive.runtime === 'web' && G.shortcutServiceActive.actions.has(action)) return
-    /* ⌘⇧K 删除行只属于编辑器；焦点在终端/聊天时不能拦截，否则会吞掉按键 */
-    if (action === 'deleteLine') {
+    /* ⌘⇧K 删除行、⌘/ 注释行只属于编辑器；焦点在终端/聊天时不能拦截，否则会吞掉按键 */
+    if (action === 'deleteLine' || action === 'commentLine') {
       const active = document.activeElement
       if (active === null || active === undefined || typeof active.closest !== 'function' || active.closest('.monaco-editor') === null) return
     }

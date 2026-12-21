@@ -10,10 +10,10 @@
  */
 import assert from 'node:assert/strict'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const host = await import(join(root, 'host/chat.js'))
+const host = await import(pathToFileURL(join(root, 'host/chat.js')).href)
 
 /** 只记录注册回调的 router mock。 */
 function mockRouter() {

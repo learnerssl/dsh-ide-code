@@ -8,7 +8,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 export async function canonicalProjectPath(root, absolute) {
   if (typeof root !== 'string' || root === '' || typeof absolute !== 'string' || absolute === '') return absolute
   const rel = relative(root, absolute)
-  if (rel === '' || rel === '.' || rel.startsWith('..') || isAbsolute(rel)) return absolute
+  if (rel === '' || rel === '.' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return absolute
   const parts = rel.split(sep).filter((part) => part !== '' && part !== '.')
   let current = root
   for (const part of parts) {

@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -132,7 +132,7 @@ function sleep(ms) {
 /* ══════════════════════════════════════════════════════════════════════ */
 console.log('\n[host/chat.js] 纯函数')
 
-const host = await import(join(root, 'host/chat.js'))
+const host = await import(pathToFileURL(join(root, 'host/chat.js')).href)
 
 test('readDefaultSelection：无 context → 固定回落', () => {
   assert.deepEqual(host.readDefaultSelection(undefined), { provider: 'deepseek-official', model: 'deepseek-flash' })

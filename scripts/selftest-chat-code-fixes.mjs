@@ -17,6 +17,11 @@ import { normalizeReferencePath, resolvePath } from '../host/code.js'
 
 let passed = 0
 let failed = 0
+let skipped = 0
+function skip(name, why) {
+  skipped += 1
+  console.log(`  skip ${name} — ${why}`)
+}
 function check(name, condition, detail) {
   if (condition) {
     passed += 1
@@ -148,7 +153,7 @@ try {
       const insideLink = await resolvePath({ root, path: 'link-main.js' }, resolveEnv)
       check('根内软链返回引用处相对路径', insideLink.path === 'link-main.js', JSON.stringify(insideLink))
     } else {
-      check('软链围栏', true, 'skip: symlink unavailable')
+      skip('软链围栏', 'symlink unavailable')
     }
 
     const nonGitRoot = join(sandbox, 'non-git')
@@ -174,7 +179,7 @@ try {
     const slashResolved = await resolvePath({ root, path: 'src/a.js' }, resolveEnv)
     check('POSIX 正斜杠请求仍解析到 src/a.js', slashResolved.path === 'src/a.js', JSON.stringify(slashResolved))
   } else {
-    check('POSIX 字面反斜杠文件名', true, 'skip: win32 反斜杠是路径分隔符，无字面反斜杠文件名')
+    skip('POSIX 字面反斜杠文件名', 'win32 反斜杠是路径分隔符，无字面反斜杠文件名')
   }
 
   console.log('4. Windows 路径提示归一（纯函数，win32 分支不受宿主平台限制）')
@@ -191,5 +196,5 @@ try {
   rmSync(sandbox, { recursive: true, force: true })
 }
 
-console.log(`\n${passed} passed, ${failed} failed`)
+console.log(`\n${passed} passed, ${failed} failed, ${skipped} skipped`)
 process.exit(failed === 0 ? 0 : 1)

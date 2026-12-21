@@ -72,8 +72,24 @@ check('lint 的 docker 调用统一走 resolveExecutable',
   try {
     const bin = join(tmp, 'bin')
     mkdirSync(bin)
-    const shim = join(bin, 'docker')
-    writeFileSync(shim, [
+    const win32 = process.platform === 'win32'
+    const shim = join(bin, win32 ? 'docker.cmd' : 'docker')
+    const lines = win32 ? [
+      '@echo off',
+      'if "%~1"=="ps" exit /b 0',
+      'if "%~1"=="inspect" (',
+      '  echo true',
+      '  exit /b 0',
+      ')',
+      'if "%~1"=="exec" (',
+      '  findstr /r "^" >nul',
+      '  echo Parse error: syntax error in Standard input code on line 2',
+      '  echo Errors parsing Standard input code',
+      '  exit /b 255',
+      ')',
+      'exit /b 0',
+      '',
+    ] : [
       '#!/bin/sh',
       'case "$1" in',
       '  ps) exit 0 ;;',
@@ -82,7 +98,8 @@ check('lint 的 docker 调用统一走 resolveExecutable',
       'esac',
       'exit 0',
       '',
-    ].join('\n'), { mode: 0o755 })
+    ]
+    writeFileSync(shim, lines.join(win32 ? '\r\n' : '\n'), { mode: 0o755 })
     const project = join(tmp, 'proj')
     mkdirSync(project)
     const runner = join(tmp, 'runner.mjs')

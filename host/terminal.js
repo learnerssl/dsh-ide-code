@@ -722,7 +722,7 @@ export function register(router, env) {
     }
     const root = url.searchParams.get('root') ?? ''
     const id = url.searchParams.get('id') ?? ''
-    const session = groups.get(root)?.get(id)
+    const session = findSessionByBody({ root, id })
     debugLog('ws-socket', { id, root, found: session !== undefined, sockets: sessions.size })
     if (session === undefined) {
       wsJson(connection, { type: 'error', message: '终端不存在或已关闭' })

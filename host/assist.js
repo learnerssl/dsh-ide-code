@@ -643,11 +643,19 @@ export async function actions(body, env) {
 
 const BRACKETS = new Map([['{', '}'], ['[', ']'], ['(', ')']])
 
+/** 以 `#` 作行注释的语言（Monaco languageId，词表见 shared/languages.js）。
+    PHP 虽支持 # 注释，但模板里 `#id` 选择器更常见，折叠时不吞它的开括号。 */
+const HASH_COMMENT_LANGUAGES = new Set([
+  'shell', 'powershell', 'python', 'ruby', 'yaml', 'toml', 'ini',
+  'makefile', 'cmake', 'dockerfile', 'perl', 'r', 'julia', 'elixir',
+  'coffeescript', 'hcl', 'tcl', 'redis', 'sparql', 'graphql', 'mips',
+])
+
 /**
  * 扫描大括号/方括号/圆括号配对，返回 [{ start, end }]（1 起行号，start 是开括号所在行）。
  * 跳过字符串与注释，否则 `{` 出现在字符串里会算出离谱区间。
  */
-function bracketRanges(content) {
+function bracketRanges(content, language) {
   const stack = []
   const ranges = []
   const starts = lineStartsOf(content)
@@ -659,7 +667,7 @@ function bracketRanges(content) {
     const next = content[index + 1]
     if (state === 'code') {
       if (ch === '/' && next === '/') { state = 'line-comment'; index += 2; continue }
-      if (ch === '#') { state = 'line-comment'; index += 1; continue }
+      if (HASH_COMMENT_LANGUAGES.has(language) && ch === '#') { state = 'line-comment'; index += 1; continue }
       if (ch === '/' && next === '*') { state = 'block-comment'; index += 2; continue }
       if (ch === "'") { state = 'single'; index += 1; continue }
       if (ch === '"') { state = 'double'; index += 1; continue }
@@ -767,7 +775,7 @@ export async function folding(body, env) {
   if (rel !== '' && (isAbsolute(rel) || rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const content = typeof body?.content === 'string' ? body.content : ''
   const language = typeof body?.language === 'string' ? body.language : ''
-  const ranges = [...bracketRanges(content)]
+  const ranges = [...bracketRanges(content, language)]
   if (MARKUP_LANGUAGES.has(language)) {
     ranges.push(...blockRanges(content, language), ...phpBlockRanges(content))
     /* 模板里的 CSS/JS 段也按各自的大括号算一遍（`<style>` 里的大括号已在 bracketRanges 覆盖，

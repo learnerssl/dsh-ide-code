@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const source = fs.readFileSync(path.join(root, 'src/client/85-shortcuts.js'), 'utf8')
+
+const startMarker = '  const onKeyDown = (event) => {'
+const endMarker = "  window.addEventListener('keydown', onKeyDown, true)"
+const start = source.indexOf(startMarker)
+const end = source.indexOf(endMarker, start)
+assert.ok(start >= 0 && end > start, '无法从 85-shortcuts.js 抽取 onKeyDown 源码')
+const onKeyDownSource = source.slice(start, end)
+
+function makeHarness({ action, focusEditor, handler, activeElement }) {
+  let preventCalls = 0
+  let stopCalls = 0
+  let handlerCalls = 0
+  const G = {
+    shortcutAction: () => action,
+    shortcutServiceActive: null,
+    ideShortcutsBlocked: () => false,
+    isGitCommitInputFocused: () => false,
+    api: () => Promise.resolve(),
+  }
+  const document = {
+    activeElement: activeElement === undefined ? {
+      closest: (selector) => (focusEditor && selector === '.monaco-editor' ? {} : null),
+    } : activeElement,
+  }
+  const sandbox = {
+    G,
+    document,
+    navigator: { platform: 'MacIntel' },
+    console,
+    ideKeyDiagnosticsLeft: 0,
+    ideShortcutFiredLogsLeft: 0,
+    ideShortcutHandlers: { [action]: () => { handlerCalls += 1; handler() } },
+  }
+  const onKeyDown = vm.runInNewContext(`${onKeyDownSource}\n onKeyDown`, sandbox, { filename: '85-shortcuts.js#onKeyDown' })
+  const event = {
+    key: '/',
+    code: 'Slash',
+    metaKey: true,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    defaultPrevented: false,
+    target: { tagName: 'TEXTAREA' },
+    preventDefault() { preventCalls += 1; this.defaultPrevented = true },
+    stopPropagation() { stopCalls += 1 },
+  }
+  return {
+    fire: () => onKeyDown(event),
+    counts: () => ({ preventCalls, stopCalls, handlerCalls }),
+  }
+}
+
+// 外部聚焦：commentLine 既不执行 handler，也不吞按键（preventDefault/stopPropagation）
+{
+  const h = makeHarness({ action: 'commentLine', focusEditor: false, handler: () => {} })
+  h.fire()
+  assert.deepEqual(h.counts(), { preventCalls: 0, stopCalls: 0, handlerCalls: 0 },
+    '焦点在终端/聊天时 commentLine 不得拦截按键')
+}
+
+// 编辑器聚焦：commentLine 仍需 preventDefault 并执行 handler
+{
+  const h = makeHarness({ action: 'commentLine', focusEditor: true, handler: () => {} })
+  h.fire()
+  assert.deepEqual(h.counts(), { preventCalls: 1, stopCalls: 1, handlerCalls: 1 },
+    '焦点在 monaco-editor 时 commentLine 应正常拦截并调用 handler')
+}
+
+// activeElement 为 null：按外部聚焦处理
+{
+  const h = makeHarness({ action: 'commentLine', activeElement: null, handler: () => {} })
+  h.fire()
+  assert.deepEqual(h.counts(), { preventCalls: 0, stopCalls: 0, handlerCalls: 0 })
+}
+
+console.log('PASS 3/3')

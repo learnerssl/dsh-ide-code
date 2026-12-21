@@ -22,9 +22,10 @@ function check(name, condition, detail) {
   }
 }
 
-const ROOT_A = '/tmp/dsh-audit3-host-term/CaseRoot'
-const ROOT_B = '/tmp/dsh-audit3-host-term/OtherRoot'
-const ROOT_UNKNOWN = '/tmp/dsh-audit3-host-term/UnknownRoot'
+const rootKey = (value) => resolvePath(normalize(value))
+const ROOT_A = rootKey('/tmp/dsh-audit3-host-term/CaseRoot')
+const ROOT_B = rootKey('/tmp/dsh-audit3-host-term/OtherRoot')
+const ROOT_UNKNOWN = rootKey('/tmp/dsh-audit3-host-term/UnknownRoot')
 const ROOTS = new Map([
   [ROOT_A.toLowerCase(), ROOT_A],
   [ROOT_B.toLowerCase(), ROOT_B],
@@ -65,11 +66,12 @@ function createHarness({ done = new Promise(() => {}), terminate = () => Promise
   }
   const methods = new Map()
   const streams = new Map()
+  const wsHandlers = new Map()
   const middlewares = []
   const router = {
     method(name, fn) { methods.set(name, fn) },
     stream(name, fn) { streams.set(name, fn) },
-    ws() {},
+    ws(name, fn) { wsHandlers.set(name, fn) },
     onDispose() {},
   }
   const env = {
@@ -90,7 +92,7 @@ function createHarness({ done = new Promise(() => {}), terminate = () => Promise
     store.pending?.clear()
   }
   register(router, env)
-  return { methods, streams, middlewares, handles }
+  return { methods, streams, wsHandlers, middlewares, handles }
 }
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -195,8 +197,61 @@ async function testNormalizedRootLookup() {
     `frames=${JSON.stringify(sseFrames)}`)
 }
 
+/* ── 0. ROOTS 白名单键与 projects.ensure() 归一化口径一致 ── */
+function testRootsKeyConsistency() {
+  const roots = [ROOT_A, ROOT_B]
+  const consistent = roots.every((root) => {
+    const key = resolvePath(normalize(root)).toLowerCase()
+    return ROOTS.get(key) === root && projects.ensure(root).root === root
+  })
+  check('0. ROOTS 键与 projects.ensure() 的 resolvePath(normalize(...)) 归一化一致',
+    consistent,
+    `keys=${[...ROOTS.keys()].join(', ')}, roots=${roots.join(', ')}`)
+}
+
+/* ── 4. WS 用大小写/尾斜杠变体 root 仍能 attach，未知 root 仍返回 not-found ── */
+async function testWsNormalizedRootLookup() {
+  const h = createHarness()
+  const created = await h.methods.get('terminal.create')({ root: ROOT_A })
+  const id = created.id
+  const variantRoot = `${ROOT_A.toLowerCase()}/`
+  const wsHandler = h.wsHandlers.get('terminal')
+  const connectWs = (root) => {
+    const frames = []
+    const connection = {
+      readyState: 1,
+      bufferedAmount: 0,
+      send(raw) { frames.push(JSON.parse(String(raw))) },
+      close(code, reason) { this.readyState = 3; this.closeReason = [code, reason] },
+      ping() {},
+      on() {},
+      once() {},
+    }
+    const url = new URL(`/ide-code/ws?channel=terminal&root=${encodeURIComponent(root)}&id=${encodeURIComponent(id)}`, 'http://dsh.local')
+    const detach = wsHandler(connection, url)
+    return { frames, connection, detach }
+  }
+
+  const variant = connectWs(variantRoot)
+  check('4a. router.ws 用大小写/尾斜杠变体 root attach 同一会话',
+    variant.frames.some((frame) => frame?.type === 'hello' && frame.id === id)
+      && !variant.frames.some((frame) => frame?.type === 'error')
+      && variant.connection.readyState === 1
+      && typeof variant.detach === 'function',
+    `frames=${JSON.stringify(variant.frames)}, closeReason=${JSON.stringify(variant.connection.closeReason)}`)
+  variant.detach?.()
+
+  const unknown = connectWs(ROOT_UNKNOWN)
+  check('4b. router.ws 未知 root 仍返回 not-found 并关闭连接',
+    unknown.frames.some((frame) => frame?.type === 'error' && frame.message === '终端不存在或已关闭')
+      && unknown.connection.closeReason?.[0] === 1011,
+    `frames=${JSON.stringify(unknown.frames)}, closeReason=${JSON.stringify(unknown.connection.closeReason)}`)
+}
+
+testRootsKeyConsistency()
 await testCreateTerminateRejection()
 await testCloseNoGlobalFallback()
 await testNormalizedRootLookup()
+await testWsNormalizedRootLookup()
 console.log(`\n通过 ${passed}，失败 ${failed}`)
 process.exitCode = failed === 0 ? 0 : 1

@@ -15,6 +15,7 @@ import * as turns from '../host/turns.js'
 
 let passed = 0
 let failed = 0
+let skipped = 0
 function check(name, condition, detail) {
   if (condition) {
     passed += 1
@@ -23,6 +24,10 @@ function check(name, condition, detail) {
     failed += 1
     console.error(`  FAIL ${name}${detail === undefined ? '' : ` — ${detail}`}`)
   }
+}
+function skip(name, why) {
+  skipped += 1
+  console.log(`  skip ${name} — ${why}`)
 }
 
 function makeRouter() {
@@ -207,6 +212,7 @@ try {
   const rootDir = join(fakeHome, '.dsh', 'ide-code', 'turns', 'roots', rootKey)
   const blobsDir = join(fakeHome, '.dsh', 'ide-code', 'turns', 'blobs')
 
+  const WIN32 = process.platform === 'win32'
   const modeRepo = join(temp, 'mode workspace')
   mkdirSync(modeRepo)
   await projects.open(modeRepo)
@@ -218,10 +224,15 @@ try {
   const modeRootKey = createHash('sha256').update(modeRepo).digest('hex').slice(0, 24)
   const modeManifestPath = join(fakeHome, '.dsh', 'ide-code', 'turns', 'roots', modeRootKey, `${modeEnd.turn.turnId}.json`)
   const modeManifest = JSON.parse(readFileSync(modeManifestPath, 'utf8'))
-  check('chmod-only change is listed as changed', modeBegin.active === true && modeEntry?.status === 'M' && modeManifest.baseline['script.sh'].mode === 0o644 && modeManifest.final['script.sh'].mode === 0o755, JSON.stringify(modeEntry))
+  if (WIN32) {
+    skip('chmod-only change is listed as changed', 'win32 忽略 POSIX mode，不产生文件变更')
+  } else {
+    check('chmod-only change is listed as changed', modeBegin.active === true && modeEntry?.status === 'M' && modeManifest.baseline['script.sh'].mode === 0o644 && modeManifest.final['script.sh'].mode === 0o755, JSON.stringify(modeEntry))
+  }
   /* 保持 AI 改后的 755：撤销必须把权限恢复到 baseline 的 644，内容 hash 不变不触发冲突 */
   const modeRestore = await call(router, 'ai.turnRestore', { root: modeRepo, turnId: modeEnd.turn.turnId })
-  check('restore writes back baseline mode', modeRestore.ok === true && (statSync(join(modeRepo, 'script.sh')).mode & 0o777) === 0o644, JSON.stringify(modeRestore))
+  check('restore writes back baseline mode', modeRestore.ok === true && readFileSync(join(modeRepo, 'script.sh'), 'utf8') === '#!/bin/sh\necho hi\n' && (!WIN32 || (statSync(join(modeRepo, 'script.sh')).mode & 0o777) === 0o644), JSON.stringify(modeRestore))
+  if (WIN32) skip('restore 的 POSIX mode 恢复比较', 'win32 无 POSIX 可执行位')
 
   const lateModeRepo = join(temp, 'later mode workspace')
   mkdirSync(lateModeRepo)
@@ -237,7 +248,12 @@ try {
   } catch (error) {
     lateModeError = error
   }
-  check('restore refuses mode-only edits made after turn end', lateModeError?.code === 'turn-conflict' && (statSync(join(lateModeRepo, 'late.sh')).mode & 0o777) === 0o755 && readFileSync(join(lateModeRepo, 'late.sh'), 'utf8') === 'ai\n', JSON.stringify(lateModeError))
+  if (WIN32) {
+    check('restore 保持 mode-only 编辑后的内容', readFileSync(join(lateModeRepo, 'late.sh'), 'utf8') === 'ai\n', JSON.stringify(lateModeError))
+    skip('restore 拒绝 mode-only 编辑', 'win32 忽略 POSIX mode，不产生 turn-conflict')
+  } else {
+    check('restore refuses mode-only edits made after turn end', lateModeError?.code === 'turn-conflict' && readFileSync(join(lateModeRepo, 'late.sh'), 'utf8') === 'ai\n' && (statSync(join(lateModeRepo, 'late.sh')).mode & 0o777) === 0o755, JSON.stringify(lateModeError))
+  }
 
   const reusedContent = 'reused old blob content\n'
   const reusedBlob = join(blobsDir, createHash('sha256').update(reusedContent).digest('hex'))
@@ -315,5 +331,5 @@ try {
   rmSync(temp, { recursive: true, force: true })
 }
 
-console.log(`\n${passed} passed, ${failed} failed`)
+console.log(`\n${passed} passed, ${failed} failed, ${skipped} skipped`)
 process.exit(failed === 0 ? 0 : 1)
