@@ -10,6 +10,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { ApiError, badRequest } from './context.js'
 import { detectPhpVersion } from './format.js'
+import { mapBounded } from './fs.js'
 import { MARKUP_LANGUAGES, segmentsOf } from './segments.js'
 
 const EXCLUDED_DIRS = new Set([
@@ -55,8 +56,9 @@ async function classIndex(root) {
   const cached = CLASS_INDEX.get(root)
   if (cached !== undefined && Date.now() - cached.at < CLASS_INDEX_TTL) return cached.map
   const map = new Map()
-  for (const rel of await walkPhpFiles(root)) {
-    let text = ''
+  const rels = await walkPhpFiles(root)
+  /* 文件头读取可并发；解析仍按 walkPhpFiles 顺序做，保持 first-win 与串行版完全一致。 */
+  const texts = await mapBounded(rels, 8, async (rel) => {
     try {
       const handle = await open(join(root, rel), 'r')
       try {
@@ -69,13 +71,16 @@ async function classIndex(root) {
         }
         /* 类声明都在文件靠前的位置，只读固定前缀，避免大文件拖慢索引；
            16 KiB 足以覆盖 UTF-8 下 4000 个 UTF-16 code units，再保留原 slice 截断语义。 */
-        text = buffer.toString('utf8', 0, offset).slice(0, CLASS_INDEX_TEXT_LIMIT)
+        return buffer.toString('utf8', 0, offset).slice(0, CLASS_INDEX_TEXT_LIMIT)
       } finally {
         await handle.close()
       }
     } catch {
-      continue
+      return ''
     }
+  })
+  rels.forEach((rel, index) => {
+    const text = texts[index]
     const namespace = /\bnamespace\s+([A-Za-z_][\w\\]*)\s*[;{]/.exec(text)?.[1] ?? ''
     const re = /\b(?:final\s+|abstract\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)/g
     let match
@@ -84,7 +89,7 @@ async function classIndex(root) {
       if (map.has(name)) continue
       map.set(name, { fqcn: namespace === '' ? name : `${namespace}\\${name}`, namespace, path: rel })
     }
-  }
+  })
   CLASS_INDEX.set(root, { at: Date.now(), map })
   return map
 }

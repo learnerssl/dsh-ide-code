@@ -132,8 +132,9 @@ function mountComponent(componentText, name) {
     bus: { on: () => noop, emit: noop },
     portal: (node) => node,
     resolveConflictText: () => null,
-    /* 真入口里由 90-app 定义；这里只挂载面板组件。 */
+    /* 真入口里由 50-panels/90-app 定义；这里只挂载面板组件。 */
     useModalFocus: noop,
+    useExplorerMenuFocus: noop,
   };
   const window = {
     innerWidth: 1200, innerHeight: 800,

@@ -19,6 +19,8 @@ G.refToast = function refToast(text, kind) {
     host.textContent = String(text)
     host.style.background = kind === 'err' ? 'rgba(180,35,24,.92)' : kind === 'ok' ? 'rgba(6,118,71,.92)' : 'rgba(28,30,38,.92)'
     host.style.color = '#fff'
+    host.setAttribute('role', kind === 'err' ? 'alert' : 'status')
+    host.setAttribute('aria-live', kind === 'err' ? 'assertive' : 'polite')
     clearTimeout(G.refToast.timer)
     G.refToast.timer = window.setTimeout(() => {
       if (host.parentNode !== null) host.parentNode.removeChild(host)

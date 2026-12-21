@@ -1476,6 +1476,8 @@ G.SearchPanel = function SearchPanel(props) {
           type: 'button',
           className: 'ide-search-toggle',
           'data-active': caseSensitive ? '' : undefined,
+          'aria-pressed': caseSensitive ? 'true' : 'false',
+          'aria-label': t('search.caseSensitive'),
           title: t('search.caseSensitive'),
           onClick: () => setCaseSensitive((value) => !value),
         }, 'Aa'),
@@ -1483,6 +1485,8 @@ G.SearchPanel = function SearchPanel(props) {
           type: 'button',
           className: 'ide-search-toggle',
           'data-active': wholeWord ? '' : undefined,
+          'aria-pressed': wholeWord ? 'true' : 'false',
+          'aria-label': t('search.wholeWord'),
           title: t('search.wholeWord'),
           onClick: () => setWholeWord((value) => !value),
         }, 'ab'),
@@ -1490,6 +1494,8 @@ G.SearchPanel = function SearchPanel(props) {
           type: 'button',
           className: 'ide-search-toggle',
           'data-active': regex ? '' : undefined,
+          'aria-pressed': regex ? 'true' : 'false',
+          'aria-label': t('search.regex'),
           title: t('search.regex'),
           onClick: () => setRegex((value) => !value),
         }, '.*'),
@@ -1776,6 +1782,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const [discardArmed, setDiscardArmed] = useState(false)
   const [headMenu, setHeadMenu] = useState(null)
   const [rowMenu, setRowMenu] = useState(null)
+  const headMenuRef = useRef(null)
+  const rowMenuRef = useRef(null)
   const [conflict, setConflict] = useState(null)
   const [stashOpen, setStashOpen] = useState(false)
   const [stashes, setStashes] = useState([])
@@ -2005,6 +2013,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       window.removeEventListener('blur', close)
     }
   }, [headMenu, rowMenu])
+  G.useExplorerMenuFocus(headMenu, headMenuRef, null, () => setHeadMenu(null))
+  G.useExplorerMenuFocus(rowMenu, rowMenuRef, null, () => setRowMenu(null))
 
   /** 菜单项公共动作：执行后关闭菜单。 */
   const menuAction = (fn) => () => {
@@ -2337,6 +2347,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
           'div',
           {
             className: 'ide-menu',
+            ref: headMenuRef,
+            role: 'menu',
+            tabIndex: -1,
             style: { left: headMenu.x, top: headMenu.y, position: 'fixed', minWidth: 210 },
             onMouseDown: (event) => event.stopPropagation(),
           },
@@ -2404,6 +2417,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
           'div',
           {
             className: 'ide-menu',
+            ref: rowMenuRef,
+            role: 'menu',
+            tabIndex: -1,
             style: { left: rowMenu.x, top: rowMenu.y, position: 'fixed', minWidth: 190 },
             onMouseDown: (event) => event.stopPropagation(),
           },

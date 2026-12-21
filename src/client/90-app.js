@@ -889,6 +889,7 @@ G.IdeApp = function IdeApp(props) {
   const gitFetchRef = useRef({ root: '', at: 0 })
   const [modal, setModal] = useState(null)
   const [tabMenu, setTabMenu] = useState(null)
+  const tabMenuRef = useRef(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [shortcutsTab, setShortcutsTab] = useState('keys')
   const shortcutsDialogRef = useRef(null)
@@ -5110,6 +5111,7 @@ G.IdeApp = function IdeApp(props) {
       window.removeEventListener('blur', close)
     }
   }, [tabMenu])
+  G.useExplorerMenuFocus(tabMenu, tabMenuRef, null, () => setTabMenu(null))
 
   useEffect(() => {
     const raw = G.insertIntoComposer
@@ -5261,7 +5263,7 @@ G.IdeApp = function IdeApp(props) {
       ? null
       : h(
           'div',
-          { className: 'ide-tabs' },
+          { className: 'ide-tabs', role: 'tablist' },
           navButtons,
           ...tabs.map((tab) =>
             h(
@@ -5271,6 +5273,7 @@ G.IdeApp = function IdeApp(props) {
                 className: 'ide-tab',
                 'data-active': activePath === tab.path ? '' : undefined,
                 role: 'tab',
+                'aria-controls': 'ide-editor-host',
                 tabIndex: 0,
                 'aria-selected': activePath === tab.path ? 'true' : 'false',
                 title: tab.title !== undefined && tab.title !== null ? tab.title : tab.path,
@@ -5564,7 +5567,7 @@ G.IdeApp = function IdeApp(props) {
             banner !== ''
               ? h(
                   'div',
-                  { className: 'ide-error-banner' },
+                  { className: 'ide-error-banner', role: 'alert', 'aria-live': 'assertive' },
                   h(G.Icon, { name: 'warn', size: 13 }),
                   h('span', { style: { flex: '1 1 auto' } }, banner),
                   bannerAction !== null && bannerAction !== undefined && bannerAction.next !== undefined
@@ -5590,7 +5593,7 @@ G.IdeApp = function IdeApp(props) {
                   h(G.IconButton, { title: t('common.close'), onClick: () => { setBanner(''); setBannerAction(null) } }, h(G.Icon, { name: 'close', size: 12 })),
                 )
               : null,
-            hostStale ? h('div', { className: 'ide-error-banner', style: { borderColor: 'var(--dsw-alias-state-warn-primary)', color: 'var(--dsw-alias-state-warn-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent)' } }, h(G.Icon, { name: 'warn', size: 13 }), h('span', { style: { flex: '1 1 auto' } }, t('app.hostStale')), h(G.IconButton, { title: t('common.close'), onClick: () => setHostStale(false) }, h(G.Icon, { name: 'close', size: 12 }))) : null,
+            hostStale ? h('div', { className: 'ide-error-banner', role: 'status', 'aria-live': 'polite', style: { borderColor: 'var(--dsw-alias-state-warn-primary)', color: 'var(--dsw-alias-state-warn-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent)' } }, h(G.Icon, { name: 'warn', size: 13 }), h('span', { style: { flex: '1 1 auto' } }, t('app.hostStale')), h(G.IconButton, { title: t('common.close'), onClick: () => setHostStale(false) }, h(G.Icon, { name: 'close', size: 12 }))) : null,
             welcome ?? h(
               React.Fragment,
               null,
@@ -5598,7 +5601,7 @@ G.IdeApp = function IdeApp(props) {
               breadcrumb,
               h(
                 'div',
-                { className: 'ide-editor-host' },
+                { className: 'ide-editor-host', id: 'ide-editor-host' },
                 activeTab === null
                   ? (onboardingDismissed
                       ? h(G.Empty, { icon: 'seal', title: t('editor.noFile'), hint: t('editor.noFileHint') })
@@ -6193,6 +6196,9 @@ G.IdeApp = function IdeApp(props) {
           'div',
           {
             className: 'ide-menu',
+            ref: tabMenuRef,
+            role: 'menu',
+            tabIndex: -1,
             style: { left: tabMenu.x, top: tabMenu.y, position: 'fixed', minWidth: 190, zIndex: 2147483050 },
             onMouseDown: (event) => event.stopPropagation(),
           },
