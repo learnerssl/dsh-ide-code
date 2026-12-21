@@ -171,7 +171,8 @@ async function buildOpenerApp(deps = defaultDeps) {
     try {
       await deps.run('codesign', ['--force', '--deep', '-s', '-', tmpApp], { timeout: 30000 })
     } catch {
-      /* ad-hoc 签名失败不阻塞 */
+      /* Apple Silicon 强制校验签名：Info.plist 改写后签名失败却继续安装，会得到装好却打不开的 app。 */
+      throw new Error('打开器签名失败，已保留原版本')
     }
     if (!(await isMacOpenerComplete(tmpApp, PLUGIN_VERSION, deps))) throw new Error('生成的打开器不完整')
     let hadOld = false
@@ -513,6 +514,9 @@ export function register(router) {
       stop()
       return
     }
+    /* 首次 emit 与 watcher 注册之间落盘的请求没人通知，补发一次覆盖这个窗口。 */
+    await emit()
+    if (stopped) return
     await new Promise((resolve) => {
       finish = resolve
       if (stopped) {

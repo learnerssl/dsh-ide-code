@@ -992,6 +992,17 @@ try {
     discardOutsideRejected = error.code === 'bad-request'
   }
   check('git.discard 拒绝经外部目录软链触达的未跟踪文件且不移走外部文件', discardOutsideRejected && readFileSync(discardVictim, 'utf8') === 'keep me\n', JSON.stringify({ rejected: discardOutsideRejected, exists: existsSync(discardVictim) }))
+  /* 批量校验必须在动磁盘前完成：合法项不能因后一项越界而被提前移走 */
+  const discardBatchKeep = join(root, 'src', 'discard-batch-keep.txt')
+  writeFileSync(discardBatchKeep, 'keep me\n')
+  let discardBatchRejected = false
+  try {
+    await call(router, 'git.discard', { root, paths: ['src/discard-batch-keep.txt', 'discard-outside-link/victim.txt'] })
+  } catch (error) {
+    discardBatchRejected = error.code === 'bad-request'
+  }
+  check('git.discard 批量越界时前面合法文件未被提前移走', discardBatchRejected && existsSync(discardBatchKeep), JSON.stringify({ rejected: discardBatchRejected, kept: existsSync(discardBatchKeep) }))
+  rmSync(discardBatchKeep, { force: true })
   rmSync(discardOutsideLink, { force: true })
   rmSync(discardOutsideDir, { recursive: true, force: true })
 

@@ -7,7 +7,7 @@
  * 编译结果稳定，且可以随插件依赖（typescript）一起分发。
  */
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -74,6 +74,10 @@ async function diagnoseWithTsc(body, env, content) {
   if (rawPath === '') throw badRequest('path is required')
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  /* 项目内指向外部的软链不能借 lint 读取越界文件。 */
+  const realRoot = await realpath(root).catch(() => root)
+  const realAbsolute = await realpath(absolute).catch(() => undefined)
+  if (realAbsolute !== undefined && !inside(realRoot, realAbsolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''
   if (!['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].includes(extension)) return { diagnostics: [] }
   const virtual = new Map([
@@ -698,6 +702,10 @@ export async function diagnose(body, env) {
   if (rawPath === '') throw badRequest('path is required')
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  /* 项目内指向外部的软链不能借 lint 读取越界文件。 */
+  const realRoot = await realpath(root).catch(() => root)
+  const realAbsolute = await realpath(absolute).catch(() => undefined)
+  if (realAbsolute !== undefined && !inside(realRoot, realAbsolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''
   if (!['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', ...PHP_EXTENSIONS].includes(extension)) return { diagnostics: [] }
   let content = typeof body.content === 'string' ? body.content : ''

@@ -1782,6 +1782,8 @@ G.TerminalPane = function TerminalPane(props) {
         if (restored.length > 0) setActiveId(restored[0].id)
         restoringRef.current = false
         setRestoring(false)
+        /* 恢复列表全是已退出会话时，排队任务没有可写目标；补建一个存活终端补发。 */
+        if (pendingInputRef.current.length > 0 && restored.every((item) => item.exited === true)) await createSession(generation)
       } catch (listError) {
         if (stale()) return
         restoringRef.current = false

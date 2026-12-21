@@ -615,13 +615,13 @@ export function register(router, env) {
   /** 撤销指定文件的未暂存改动；未跟踪的新文件没有 HEAD 版本，直接删除文件。 */
   router.method('git.discard', async (body) => {
     const ctx = await repoContext(env, body)
-    const requested = Array.isArray(body.paths) ? body.paths.filter((item) => isGitPath(item)) : []
-    if (requested.length === 0) throw badRequest('paths is required')
+    /* 整批先校验：不能先回收前面的文件再在后面的路径上抛错。 */
+    const gitPaths = toGitPaths(ctx, body)
+    const requested = gitPaths.map((gitPath, index) => ({ gitPath, path: body.paths[index] }))
     const removed = []
     const tracked = []
-    for (const path of requested) {
-      const gitPath = toGitPath(ctx, path)
-      if (gitPath === undefined) throw badRequest('path is invalid')
+    const toTrash = []
+    for (const { gitPath, path } of requested) {
       const isTracked = (await git(ctx.root, ['ls-files', '--error-unmatch', '--', literal(gitPath)]).catch(() => '')).trim() !== ''
       if (isTracked) {
         tracked.push(gitPath)
@@ -636,6 +636,10 @@ export function register(router, env) {
       const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
       const realTarget = await realpath(target).catch(() => undefined)
       if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) throw badRequest('path is invalid')
+      toTrash.push({ target, path })
+    }
+    /* 所有路径校验通过后才动磁盘，避免前几项已进回收站、后一项才报 400。 */
+    for (const { target, path } of toTrash) {
       await moveToTrash(target)
       removed.push(path)
     }

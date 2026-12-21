@@ -14,7 +14,7 @@
  * lsp.diagnostics 先登记等待者再发 didOpen/didChange，收到推送或超时后返回。
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, realpathSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -726,6 +726,11 @@ async function openDocument(body, env, beforeSync, holdLock = false) {
   if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  /* 词法路径在根内不代表真实文件在根内：项目内指向外部的软链不能借 LSP 打开越界文件。 */
+  const realRoot = realpathSync(root)
+  let realAbsolute
+  try { realAbsolute = realpathSync(absolute) } catch { realAbsolute = null }
+  if (realAbsolute !== null && !inside(realRoot, realAbsolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   let content
   if (typeof body.content === 'string') {
     content = body.content

@@ -225,17 +225,17 @@ async function runExternal(content, target, absolute, root) {
       result = await runWithStdin(exe, args, content, { cwd: root, timeoutMs: 20000 })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      lastError = new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+      lastError = new ApiError('format-failed', `格式化失败（${candidate.label ?? candidate.command ?? spec.label}）：${detail}`, 422)
       continue
     }
     if (result.code !== 0) {
       const detail = result.stderr.trim().split(/\r?\n/)[0] || `exit ${result.code}`
-      lastError = new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+      lastError = new ApiError('format-failed', `格式化失败（${candidate.label ?? candidate.command ?? spec.label}）：${detail}`, 422)
       continue
     }
     if (result.stdout === '') {
       const detail = result.stderr.trim().split(/\r?\n/)[0] || '输出为空'
-      lastError = new ApiError('format-failed', `格式化失败（${spec.label}）：${detail}`, 422)
+      lastError = new ApiError('format-failed', `格式化失败（${candidate.label ?? candidate.command ?? spec.label}）：${detail}`, 422)
       continue
     }
     return eol === '' ? result.stdout : applyEol(result.stdout, eol)

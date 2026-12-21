@@ -1197,6 +1197,8 @@ G.IdeApp = function IdeApp(props) {
     setTabs([])
     setActivePath(null)
     setSelection(null)
+    if (selectionTimerRef.current !== null) { window.clearTimeout(selectionTimerRef.current); selectionTimerRef.current = null }
+    pendingSelectionRef.current = null
     clearEditorBuffers()
     if (flushTimerRef.current !== null) { window.clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
     G.cursorStore.set(null)
@@ -2584,6 +2586,12 @@ G.IdeApp = function IdeApp(props) {
       /* 一次报错往往不止一条（实测 `resource/Channels/index.php` 有 15 条同类），
          只显示第一条用户就没法逐个看。另一个按钮点到下一条，游标存在 ref 里。 */
       pipelineBlockedRef.current.add(path)
+      /* prepare 可能超过自动保存的 700ms；期间继续输入会重排计时器，拦截后再撤一次。 */
+      const lateTimer = autoSaveTimersRef.current.get(path)
+      if (lateTimer !== undefined) {
+        window.clearTimeout(lateTimer)
+        autoSaveTimersRef.current.delete(path)
+      }
       pipelineErrorCursorRef.current.set(path, { errors: prepared.errors, index: 0 })
       setBanner(G.translate('editor.pipelineBlocked', {
         count: prepared.errors.length,
@@ -2660,10 +2668,10 @@ G.IdeApp = function IdeApp(props) {
     if (project === null || G.projectRoot !== project.root) return
     const before = readEditorBuffer(pending.path, typeof tab.content === 'string' ? tab.content : '')
     if (typeof pending.source === 'string' && before !== pending.source) return
-    /* 只有真正按这份预览继续保存时才标记已看过，且必须带项目根。 */
-    G.savePipeline.markPreviewed(project.root, pending.path)
     pipelineBlockedRef.current.delete(pending.path)
     const ok = await saveFile(pending.path, { content: pending.content, sourceContent: pending.source })
+    /* 写盘成功后才标记已看过：失败时下次保存仍需重新预览，不能跳过直接写大 diff。 */
+    if (ok === true) G.savePipeline.markPreviewed(project.root, pending.path)
     const buffer = readEditorBuffer(pending.path, undefined)
     if (ok === true && (buffer === undefined || buffer === pending.content) && pending.content !== (typeof tab.content === 'string' ? tab.content : '') && G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') {
       G.bus.emit('editor:external-reload', { path: pending.path, content: pending.content })
@@ -2695,15 +2703,42 @@ G.IdeApp = function IdeApp(props) {
   const moveOpenPaths = useCallback((from, to) => {
     capturePendingEditorBuffers()
     const buffers = editorBuffersRef.current
+    const remapped = []
     for (const key of Array.from(buffers.keys())) {
       if (key === from) {
         const value = buffers.get(key)
         buffers.delete(key)
         buffers.set(to, value)
+        remapped.push([key, to])
       } else if (key.startsWith(`${from}/`)) {
         const value = buffers.get(key)
         buffers.delete(key)
-        buffers.set(to + key.slice(from.length), value)
+        const next = to + key.slice(from.length)
+        buffers.set(next, value)
+        remapped.push([key, next])
+      }
+    }
+    /* 自检拦截状态与待触发的自动保存也要跟随路径迁移，否则移动后旧 key 失效会绕过拦截。 */
+    const remapPath = (path) => path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : null
+    for (const store of [pipelineBlockedRef.current, pipelineErrorCursorRef.current, autoSaveTimersRef.current]) {
+      for (const key of Array.from(store.keys())) {
+        const next = remapPath(key)
+        if (next === null || next === key) continue
+        const value = store.get(key)
+        store.delete(key)
+        store.set(next, value)
+      }
+    }
+    const draftRoot = project?.root ?? ''
+    if (typeof draftRoot === 'string' && draftRoot !== '') {
+      for (const [oldPath, newPath] of remapped) {
+        const content = buffers.get(newPath)
+        if (typeof content !== 'string') continue
+        cancelDraftTimer(oldPath)
+        void enqueueDraftTask(`${draftRoot}\0${newPath}`, async () => {
+          try { await G.api('fs.draftSave', { root: draftRoot, path: newPath, content }) } catch { /* 草稿迁移失败不阻塞移动 */ }
+          try { await G.api('fs.draftRemove', { root: draftRoot, path: oldPath }) } catch { /* 旧草稿清理失败不阻塞移动 */ }
+        })
       }
     }
     setTabs((current) => current.map((tab) => {
@@ -2718,7 +2753,7 @@ G.IdeApp = function IdeApp(props) {
       if (currentPath.startsWith(`${from}/`)) return to + currentPath.slice(from.length)
       return currentPath
     })
-  }, [capturePendingEditorBuffers])
+  }, [capturePendingEditorBuffers, project, cancelDraftTimer, enqueueDraftTask])
 
   const onSearchFilesChanged = useCallback(async (paths) => {
     const root = project?.root ?? null
@@ -3678,7 +3713,7 @@ G.IdeApp = function IdeApp(props) {
       for (const timer of timers.values()) window.clearTimeout(timer)
       timers.clear()
     }
-  }, [tabs])
+  }, [tabs, pipelinePrefs.format, pipelinePrefs.lint])
 
   /* 关窗/刷新前的最后一道保险：把仍脏的缓冲尽力写盘。
      pagehide 只给一次同步机会，异步请求可能被浏览器掐断——真正靠得住的是上面的 700ms 自动保存。 */
@@ -3689,6 +3724,7 @@ G.IdeApp = function IdeApp(props) {
       for (const tab of tabsRef.current ?? []) {
         if (tab === null || tab.dirty !== true) continue
         if (tab.kind === 'diff' && tab.diff?.merge === true) continue
+        if (pipelineBlockedRef.current.has(tab.path)) continue
         const isCompare = tab.kind === 'diff' && tab.diff !== null && tab.diff !== undefined && tab.diff.compare === true
         if (isCompare) void saveCompareRef.current?.(tab.path)
         else void saveFileRef.current?.(tab.path)
@@ -4442,7 +4478,9 @@ G.IdeApp = function IdeApp(props) {
     return { path: activeTab.path, content: activeTab.content ?? '', language: activeTab.language }
   }, [activeTab])
 
-  const selectionForChat = useMemo(() => selection, [selection])
+  const selectionForChat = useMemo(() => (
+    activeFileForChat !== null && selection !== null && selection.path === activeFileForChat.path ? selection : null
+  ), [activeFileForChat, selection])
 
   /* ── IDE 专属快捷键（参考 VS Code；经典模式下不生效） ──────────────── */
   const editorFocusedRef = useRef(false)

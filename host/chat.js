@@ -404,12 +404,17 @@ export function register(router, env) {
       else if (typeof signal.addEventListener === 'function') signal.addEventListener('abort', abortForCancel, { once: true })
     }
     if (res !== undefined && res !== null && typeof res.once === 'function') res.once('close', onResponseClose)
-    if (typeof setTimeout === 'function') {
-      timer = setTimeout(() => {
-        timedOut = true
-        controller.abort()
-      }, timeoutMs)
+    /* 总超时按「最后一次收到流活动」重置，慢模型持续吐字时不应被首字的计时掐断。 */
+    const armTimeout = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      }
     }
+    armTimeout()
 
     try {
       /* SSE 头：必须显式设置 text/event-stream，Host 的 gzip 中间件依据它跳过压缩/缓冲。 */
@@ -466,6 +471,7 @@ export function register(router, env) {
           /* 输掉 race 的那一侧稍后可能 reject：提前挂上处理，避免 unhandledRejection。 */
           nextPromise.catch(() => {})
           const next = await Promise.race([nextPromise, abortedPromise])
+          armTimeout()
           if (next === ABORTED) break
           if (next.done) break
           const chunk = next.value
