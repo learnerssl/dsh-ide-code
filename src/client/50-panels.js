@@ -1282,8 +1282,9 @@ G.SearchPanel = function SearchPanel(props) {
   }
   const dismissFile = (file) => {
     setIgnored((current) => {
+      const source = view?.files.find((item) => item.path === file.path)
       const next = new Set(current)
-      for (const match of file.matches) next.add(matchKey(file.path, match))
+      for (const match of source?.matches ?? []) next.add(matchKey(file.path, match))
       return next
     })
   }
@@ -1780,6 +1781,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const [stashLoading, setStashLoading] = useState(false)
   const [stashBusy, setStashBusy] = useState(false)
   const [stashError, setStashError] = useState('')
+  const conflictDialogRef = useRef(null)
+  const stashDialogRef = useRef(null)
 
   /* 回调放 ref：避免父级每次重渲染都换 refresh 身份，导致刷新 effect 无限重置 → 一直「加载中」 */
   const onStatusRef = useRef(props.onStatus)
@@ -1894,6 +1897,18 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   })
 
   useEffect(() => {
+    if (conflict === null || conflict === undefined) return undefined
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setConflict(null)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [conflict])
+
+  useEffect(() => {
     if (!stashOpen) return undefined
     const onKeyDown = (event) => {
       if (event.key !== 'Escape' || stashBusy) return
@@ -1904,6 +1919,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [stashOpen, stashBusy])
+
+  G.useModalFocus(conflict !== null && conflict !== undefined, conflictDialogRef)
+  G.useModalFocus(stashOpen, stashDialogRef)
 
   /* 推送 / 拉取：点 ↑/↓ 直接执行 */
   const push = () => void act(async () => {
@@ -2290,7 +2308,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
           },
           h(
             'div',
-            { className: 'ide-branch-dialog', style: { width: 'min(560px, 92vw)' }, onMouseDown: (event) => event.stopPropagation() },
+            { ref: conflictDialogRef, className: 'ide-branch-dialog', style: { width: 'min(560px, 92vw)' }, onMouseDown: (event) => event.stopPropagation() },
             h(
               'div',
               { className: 'ide-branch-dialog-head' },
@@ -2422,7 +2440,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
           },
           h(
             'div',
-            { className: 'ide-branch-dialog', style: { width: 'min(520px,94vw)' }, onMouseDown: (event) => event.stopPropagation() },
+            { ref: stashDialogRef, className: 'ide-branch-dialog', style: { width: 'min(520px,94vw)' }, onMouseDown: (event) => event.stopPropagation() },
             h(
               'div',
               { className: 'ide-branch-dialog-head' },
@@ -2830,6 +2848,8 @@ G.ProblemsPanel = function ProblemsPanel(props) {
   const problems = G.useProblems()
   const onOpenFile = props?.onOpenFile
   const [menu, setMenu] = useState(null)
+  const menuRef = useRef(null)
+  const menuTriggerRef = useRef(null)
 
   const groups = useMemo(() => {
     const list = []
@@ -2869,12 +2889,14 @@ G.ProblemsPanel = function ProblemsPanel(props) {
     }
   }
 
+  G.useExplorerMenuFocus(menu, menuRef, menuTriggerRef, () => setMenu(null))
+
   const menuElement = menu === null ? null : G.portal(h(
     'div',
     { style: { position: 'fixed', inset: 0, zIndex: 2147483000 }, onMouseDown: () => setMenu(null) },
     h(
       'div',
-      { className: 'ide-menu', role: 'menu', style: { position: 'fixed', left: menu.x, top: menu.y, width: 200 }, onMouseDown: (event) => event.stopPropagation() },
+      { ref: menuRef, className: 'ide-menu', role: 'menu', style: { position: 'fixed', left: menu.x, top: menu.y, width: 200 }, onMouseDown: (event) => event.stopPropagation() },
       h(G.MenuItem, {
         icon: 'file',
         label: t('problems.sendCurrent'),
@@ -2915,6 +2937,7 @@ G.ProblemsPanel = function ProblemsPanel(props) {
               onClick: (event) => {
                 const rect = event?.currentTarget?.getBoundingClientRect?.()
                 if (rect === undefined) return
+                menuTriggerRef.current = event.currentTarget ?? null
                 const width = window.innerWidth || 0
                 const height = window.innerHeight || 0
                 setMenu({ x: Math.max(8, Math.min(rect.right - 200, width - 208)), y: Math.max(8, Math.min(rect.bottom + 4, height - 100)) })

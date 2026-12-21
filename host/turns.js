@@ -230,7 +230,8 @@ async function snapshotWorkspace(root) {
 
 async function snapshotWorkspaceLocked(root) {
   const { paths, blocked } = await listFiles(root)
-  const entries = {}
+  /* null 原型：根级 __proto__ 文件不能触发原型赋值而丢出快照。 */
+  const entries = Object.create(null)
   for (const item of blocked) entries[item.rel] = unsupportedSnapshotEntry('unreadable-dir', item.error)
   let cursor = 0
   const worker = async () => {
@@ -316,7 +317,15 @@ function manifestPath(root, turnId) {
 }
 
 async function readManifest(root, turnId) {
-  return await readJson(manifestPath(root, turnId))
+  return normalizeManifestSides(await readJson(manifestPath(root, turnId)))
+}
+
+/* 快照侧是「路径 → 条目」的字典：JSON.parse 回来是普通对象，根目录下名为 __proto__/constructor
+   的文件会被当成原型成员读到（diff 误判 M、撤销报快照损坏）。读取时统一换成空原型对象。 */
+function normalizeManifestSides(manifest) {
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) return manifest
+  const normalize = (side) => (side !== null && typeof side === 'object' && !Array.isArray(side) ? Object.assign(Object.create(null), side) : side)
+  return { ...manifest, baseline: normalize(manifest.baseline), final: normalize(manifest.final) }
 }
 
 async function writeManifest(root, manifest) {
@@ -402,7 +411,7 @@ async function listManifests(root) {
     if (!name.endsWith('.json') || name === HISTORY_FILE) continue
     const turnId = name.slice(0, -'.json'.length)
     if (!validTurnId(turnId)) continue
-    const manifest = await readJson(manifestPath(root, turnId))
+    const manifest = normalizeManifestSides(await readJson(manifestPath(root, turnId)))
     if (manifest !== null && typeof manifest === 'object' && Array.isArray(manifest.changed)) manifests.push(manifest)
   }
   return manifests
@@ -541,7 +550,7 @@ async function listManifestsByDir(dir) {
   const out = []
   for (const name of names) {
     if (!name.endsWith('.json') || name === HISTORY_FILE) continue
-    const manifest = await readJson(join(dir, name))
+    const manifest = normalizeManifestSides(await readJson(join(dir, name)))
     if (manifest !== null && typeof manifest === 'object') out.push(manifest)
   }
   return out

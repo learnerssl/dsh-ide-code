@@ -2567,7 +2567,7 @@ html[data-ide] [role="dialog"] {
 .ide-session-workspace{font-size:11px;color:var(--ide-text-dim);max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ide-session-row-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis}
 .ide-session-row-when{flex:0 0 auto;font-size:10.5px;color:var(--ide-solid-text-dim, var(--dsw-alias-label-secondary));font-variant-numeric:tabular-nums}
-.ide-strength-range
+.ide-strength-range{
   -webkit-mask-image:linear-gradient(90deg, transparent 0%, rgba(0,0,0,.12) 6%, rgba(0,0,0,.55) 16%, #000 34%, #000 100%);
   mask-image:linear-gradient(90deg, transparent 0%, rgba(0,0,0,.12) 6%, rgba(0,0,0,.55) 16%, #000 34%, #000 100%)}
 .ide-backdrop-scrim{position:absolute;inset:0;

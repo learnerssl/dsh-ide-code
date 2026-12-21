@@ -774,14 +774,24 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
               const result = command.resolve({ region: 'page', modal: null, target: null })
               const status = result !== null && result !== undefined ? String(result.status) : 'null'
               const runnable = typeof result?.run === 'function'
-              if (runnable) {
-                try {
-                  result.run()
-                } catch {
-                  /* ignore */
-                }
+              /* 自检只验证改派能路由到 action，不能真跑 handler：clearTerminal 会打开终端。 */
+              const saved = window.__ideIdeShortcutDispatch
+              const fired = []
+              window.__ideIdeShortcutDispatch = (action) => {
+                fired.push(action)
               }
-              void G.api('dev.log', { message: `shortcut-remap-selftest ide=${G.mode.get() === true} status=${status} runnable=${runnable}` }).catch(() => {})
+              try {
+                if (runnable && command.__ideWrapped === true && G.ideShortcutsBlocked('clearTerminal') !== true) {
+                  try {
+                    result.run()
+                  } catch {
+                    /* ignore */
+                  }
+                }
+              } finally {
+                window.__ideIdeShortcutDispatch = saved
+              }
+              void G.api('dev.log', { message: `shortcut-remap-selftest ide=${G.mode.get() === true} status=${status} runnable=${runnable} fired=${JSON.stringify(fired)}` }).catch(() => {})
             } catch (error) {
               void G.api('dev.log', { message: `shortcut-remap-selftest-error ${String(error)}` }).catch(() => {})
             }

@@ -231,6 +231,21 @@ function resolveConfigDependency(fromFile, specifier) {
   return base
 }
 
+function legacyExtendsSpecifiers(text) {
+  const specifiers = []
+  const hasExtends = /(?:^|[\s,{])["']?extends["']?\s*:/m.test(text)
+  const pattern = /(?:^|[\s,{])["']?extends["']?\s*:\s*(?:\[([^\]]*)\]|(["'])([^"'\r\n]+)\2)/g
+  for (const match of text.matchAll(pattern)) {
+    if (match[1] !== undefined) {
+      for (const item of match[1].matchAll(/(["'])([^"'\r\n]+)\1/g)) specifiers.push(item[2])
+    } else if (match[3] !== undefined) {
+      specifiers.push(match[3])
+    }
+  }
+  /* 看不懂 extends 写法时不能继续复用实例：宁愿少缓存，也不能把旧规则当成当前规则。 */
+  return hasExtends && specifiers.length === 0 ? null : specifiers
+}
+
 function configSignature(root) {
   const parts = []
   const seen = new Set()
@@ -255,8 +270,13 @@ function configSignature(root) {
       continue
     }
     parts.push(`${file}:${info.mtimeMs}:${content.length}:${createHash('sha1').update(content).digest('hex')}`)
-    if (!/\.(?:js|mjs|cjs)$/i.test(file)) continue
-    for (const specifier of configSpecifiers(content.toString('utf8'))) {
+    const text = content.toString('utf8')
+    const specifiers = []
+    if (/\.(?:js|mjs|cjs)$/i.test(file)) specifiers.push(...configSpecifiers(text))
+    const legacy = legacyExtendsSpecifiers(text)
+    if (legacy === null) return null
+    specifiers.push(...legacy)
+    for (const specifier of specifiers) {
       const dependency = resolveConfigDependency(file, specifier)
       if (dependency !== null) queue.push(dependency)
     }
@@ -328,7 +348,8 @@ function projectFlatEslint(root, flatConfig, extraOptions) {
 
 /** 优先用项目自己的 eslint（支持 eslint.config.js / 自定义规则），否则用插件内置 ESLint。 */
 async function getEslint(root, signature = configSignature(root)) {
-  const cached = eslintCache.get(root)
+  if (signature === null) eslintCache.delete(root)
+  const cached = signature === null ? undefined : eslintCache.get(root)
   if (cached !== undefined && cached.signature === signature) return cached.instance
   const flatConfig = FLAT_CONFIG_FILES.find((name) => existsSync(join(root, name)))
   let instance = projectFlatEslint(root, flatConfig, {})
@@ -348,7 +369,7 @@ async function getEslint(root, signature = configSignature(root)) {
       instance = null
     }
   }
-  eslintCache.set(root, { signature, instance })
+  if (signature !== null) eslintCache.set(root, { signature, instance })
   return instance
 }
 
@@ -378,8 +399,8 @@ async function eslintDiagnostics(root, absolute, content) {
   const signature = configSignature(root)
   const eslint = await getEslint(root, signature)
   if (eslint === null || eslint === undefined) return null
-  const cacheKey = `${signature}\u0000${absolute}\u0000${createHash('sha1').update(content).digest('hex')}`
-  const cached = eslintResultCache.get(cacheKey)
+  const cacheKey = signature === null ? null : `${signature}\u0000${absolute}\u0000${createHash('sha1').update(content).digest('hex')}`
+  const cached = cacheKey === null ? undefined : eslintResultCache.get(cacheKey)
   if (cached !== undefined) return cached
   let results = []
   try {
@@ -414,7 +435,7 @@ async function eslintDiagnostics(root, absolute, content) {
     })
     if (diagnostics.length >= 200) break
   }
-  return rememberEslint(cacheKey, diagnostics)
+  return cacheKey === null ? diagnostics : rememberEslint(cacheKey, diagnostics)
 }
 
 /* ───────────────────────── PHP 语法检查 ───────────────────────── */
@@ -435,6 +456,7 @@ const phpInFlight = new Map()
  * 所以记一个「上次确认不可用的时间」，超过冷却期就重新试一次。
  */
 let dockerUnavailableAt = 0
+let dockerConfirmedAvailable = false
 const DOCKER_RETRY_MS = 30_000
 
 function dockerUnavailable() {
@@ -443,6 +465,7 @@ function dockerUnavailable() {
 
 function markDockerUnavailable() {
   dockerUnavailableAt = Date.now()
+  dockerConfirmedAvailable = false
 }
 
 /**
@@ -454,7 +477,7 @@ let dockerCheckedAt = 0
 
 export function dockerState() {
   return {
-    available: dockerUnavailableAt === 0 || Date.now() - dockerUnavailableAt >= DOCKER_RETRY_MS,
+    available: dockerConfirmedAvailable,
     image: PHP_IMAGE,
     checkedAt: dockerCheckedAt,
     lastFailureAt: dockerUnavailableAt,
@@ -634,6 +657,7 @@ function runPhpLint(content) {
     /* 冷启动约 0.18s（镜像已在本地）；10s 是 Docker 守护进程异常时的兜底，超时按「无诊断」处理，
        不能因为环境问题把用户的文件标红，也不能把这种结果写进缓存。 */
     const timer = setTimeout(() => {
+      dockerConfirmedAvailable = false
       try {
         child.kill('SIGKILL')
       } catch {
@@ -649,11 +673,13 @@ function runPhpLint(content) {
     })
     child.on('error', (error) => {
       if (error.code === 'ENOENT') markDockerUnavailable()
+      else dockerConfirmedAvailable = false
       finish([], false)
     })
     child.on('close', (code) => {
       if (code === 0) {
-        /* 只要跑成功了就说明 docker 现在可用，清掉冷却标记 */
+        /* php -l 真正成功才算确认可用，同时清掉冷却标记 */
+        dockerConfirmedAvailable = true
         dockerUnavailableAt = 0
         finish([], true)
         return
@@ -662,11 +688,13 @@ function runPhpLint(content) {
       const unavailable = code === 125 || code === 126 || code === 127
       const diagnostics = code === null || unavailable ? [] : parsePhpLint(output)
       if (diagnostics.length > 0) {
-        dockerUnavailableAt = 0
+        /* 语法错误只是得到了诊断，不是一次成功的 php -l 探测。 */
+        dockerConfirmedAvailable = false
         finish(diagnostics, true)
         return
       }
       if (unavailable) markDockerUnavailable()
+      else dockerConfirmedAvailable = false
       /* 退出码非零却没有解析出 PHP 语法错，属于未完成的检查：复位容器状态，下一次保存重新拉起。 */
       finish([], false)
     })
@@ -752,7 +780,8 @@ const eslintFixCache = new Map()
 
 async function getEslintFixer(root) {
   const signature = configSignature(root)
-  const cached = eslintFixCache.get(root)
+  if (signature === null) eslintFixCache.delete(root)
+  const cached = signature === null ? undefined : eslintFixCache.get(root)
   if (cached !== undefined && cached.signature === signature) return cached.instance
   const flatConfig = FLAT_CONFIG_FILES.find((name) => existsSync(join(root, name)))
   let instance = projectFlatEslint(root, flatConfig, { fix: true })
@@ -771,7 +800,7 @@ async function getEslintFixer(root) {
       instance = null
     }
   }
-  eslintFixCache.set(root, { signature, instance })
+  if (signature !== null) eslintFixCache.set(root, { signature, instance })
   return instance
 }
 

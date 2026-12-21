@@ -241,6 +241,9 @@ class TerminalSession {
       debugLog('pty-first-input', { id: this.id, len: typeof data === 'string' ? data.length : null, exited: this.exited, closed: this.closed })
     }
     if (this.exited || this.closed) return
+    /* HTTP 与 WS 共用输入上限：超限输入直接丢弃，不能在 open()/write 处挂住整个请求。 */
+    if (typeof data !== 'string' || data === '') return
+    if (Buffer.byteLength(data, 'utf8') > MAX_INPUT_BYTES) return
     try {
       const result = this.handle.write(data)
       if (result !== undefined && typeof result.then === 'function') result.catch((error) => this.fail(error))
@@ -780,8 +783,6 @@ export function register(router, env) {
       const message = parseWsJson(raw)
       if (message === undefined) return
       if (message.type === 'input') {
-        if (typeof message.data !== 'string' || message.data === '') return
-        if (Buffer.byteLength(message.data, 'utf8') > MAX_INPUT_BYTES) return
         session.write(message.data)
       } else if (message.type === 'resize') {
         const cols = clampInteger(message.cols, session.cols, MIN_COLS, MAX_COLS)

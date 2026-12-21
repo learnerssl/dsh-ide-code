@@ -2603,6 +2603,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       const pending = pendingRevealRef.current
       if (pending === null || pending === undefined) return false
       if (editor === null || editor === undefined) return false
+      /* 待处理跳转带项目根：切工作区后同名路径不能落旧行列。 */
+      if (pending.root !== undefined && pending.root !== modelsRootRef.current) {
+        pendingRevealRef.current = null
+        return false
+      }
       if (modelPathRef.current !== pending.path) return false
       pendingRevealRef.current = null
       try {
@@ -3647,7 +3652,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                         return
                       }
                       /* kind === 'none'：Host 没给出可跳转目标。以前直接静默落到原生兜底，
-                         而 PHP 没有原生 provider，于是「什么都没发生」。现在明确告诉用户。 */
+                         而 PHP 没有原生 provider，于是「什么都没发生」。现在明确告诉用户。
+                         定义语言已注册 Monaco provider，落到原生 action 会重复发一次同一请求。 */
                       try {
                         if (typeof G.refToast === 'function') {
                           const behindVirtual = resolved !== null && resolved !== undefined && Number(resolved.unsupported) > 0
@@ -3671,24 +3677,26 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                         /* ignore */
                       }
                     }
-                    /* 其它语言：保留 Monaco 原生 action 兜底 */
-                    try {
-                      instance.focus()
-                      instance.setPosition(position)
-                    } catch {
-                      /* ignore */
-                    }
-                    try {
-                      const action = typeof instance.getAction === 'function' ? instance.getAction('editor.action.revealDefinition') : null
-                      if (action !== null && action !== undefined) {
-                        const supported = typeof action.isSupported === 'function' ? action.isSupported() : true
-                        if (supported !== false) await action.run()
-                      }
-                    } catch {
-                      /* ignore */
-                    }
-                    await new Promise((resolve) => { window.setTimeout(resolve, 200) })
                     clearHoverDecoration()
+                    /* 非 IDE 定义语言（JSON/CSS 等自带 Monaco worker）：保留原生 action 兜底 */
+                    if (!IDE_DEFINITION_LANGUAGES.includes(clickLanguage)) {
+                      try {
+                        instance.focus()
+                        instance.setPosition(position)
+                      } catch {
+                        /* ignore */
+                      }
+                      try {
+                        const action = typeof instance.getAction === 'function' ? instance.getAction('editor.action.revealDefinition') : null
+                        if (action !== null && action !== undefined) {
+                          const supported = typeof action.isSupported === 'function' ? action.isSupported() : true
+                          if (supported !== false) await action.run()
+                        }
+                      } catch {
+                        /* ignore */
+                      }
+                    }
+                    return
                   }
                   document.addEventListener('mousedown', onDefinitionClick, true)
                   document.addEventListener('keydown', onMetaDown, true)
@@ -4176,7 +4184,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           }
           reportCursor()
           const pending = pendingRevealRef.current
-          if (pending !== null && pending !== undefined && pending.path === targetTab.path) {
+          if (pending !== null && pending !== undefined && pending.root !== undefined && pending.root !== modelsRootRef.current) {
+            pendingRevealRef.current = null
+          }
+          if (pending !== null && pending !== undefined && pending.path === targetTab.path && pending.root === modelsRootRef.current) {
             pendingRevealRef.current = null
             try {
               editor.setPosition({ lineNumber: pending.line, column: pending.column })
@@ -4236,11 +4247,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         const focus = detail?.focus !== false
         if (editor === null || editor === undefined) {
           /* 编辑器还没挂载（首次打开文件）：先记下位置，挂载/切模型后的 effect 会补上 */
-          if (path !== null) pendingRevealRef.current = { path, line, column, focus }
+          if (path !== null) pendingRevealRef.current = { path, line, column, focus, root: modelsRootRef.current }
           return
         }
         if (path !== null && modelPathRef.current !== path) {
-          pendingRevealRef.current = { path, line, column, focus }
+          pendingRevealRef.current = { path, line, column, focus, root: modelsRootRef.current }
           return
         }
         try {

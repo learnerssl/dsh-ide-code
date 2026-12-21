@@ -957,6 +957,8 @@ export function register(router, env) {
     const absolute = await resolveProjectPath(root, body.path)
     const current = await stat(absolute).catch(() => undefined)
     if (current === undefined) throw new ApiError('not-found', '文件不存在', 404)
+    /* FIFO/设备节点在 open('r') 会永久阻塞请求，与 fs.read 一致只接受普通文件。 */
+    if (!current.isFile()) throw new ApiError('not-a-file', '不是普通文件', 400)
     const tooLarge = current.size > TEXT_LIMIT
     const handle = await open(absolute, 'r')
     let buffer

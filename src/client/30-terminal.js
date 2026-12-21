@@ -1725,9 +1725,7 @@ G.TerminalPane = function TerminalPane(props) {
       if (!aliveRef.current || bootRef.current !== generation || rootRef.current !== targetRoot) return null
       ideTermDebug('terminal-create', `failed ${G.errorText(createError)}`)
       /* 自动创建失败：为这次创建排队的输入已过期，手动新建会话后不能补发旧命令。 */
-      if (activeRef.current === null) {
-        pendingInputRef.current = pendingInputRef.current.filter((item) => item.root !== targetRoot || item.generation !== generation)
-      }
+      pendingInputRef.current = pendingInputRef.current.filter((item) => item.root !== targetRoot || item.generation !== generation)
       setError(G.errorText(createError))
       return null
     } finally {
@@ -1829,7 +1827,10 @@ G.TerminalPane = function TerminalPane(props) {
         : null
       if (task !== null) {
         setLastTask(task)
-        taskTargetRef.current = { task, channelId: activeRef.current, exited: false, exitCode: null }
+        const activeId = activeRef.current
+        const activeSession = activeId === null ? undefined : sessionsRef.current.find((item) => item.id === activeId)
+        const activeAlive = activeSession !== undefined && activeSession.exited !== true
+        taskTargetRef.current = { task, channelId: activeAlive ? activeId : null, exited: false, exitCode: null }
       }
       pendingInputRef.current.push({ text, root: rootRef.current, generation: bootRef.current })
       drainPending()

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** 第二轮深审回归：状态残留、草稿/预览持久化、路径边界、会话生命周期、错误归因。 */
+/** 第二轮深审静态源码 seam 断言（非行为回归）：状态残留、草稿/预览持久化、路径边界、会话生命周期、错误归因。 */
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,5 +98,5 @@ const format = read('host/format.js');
   check('格式化错误：使用实际候选工具名', part.includes('candidate.label'));
 }
 
-console.log(`audit-round2: ${passed} passed, ${failed} failed`);
+console.log(`audit-round2 static seams: ${passed} passed, ${failed} failed（仅静态源码断言，不代表行为覆盖）`);
 process.exitCode = failed === 0 ? 0 : 1;

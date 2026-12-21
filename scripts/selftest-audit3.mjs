@@ -13,6 +13,11 @@ import { diagnostics as embeddedDiagnostics } from '../host/embedded.js'
 
 let passed = 0
 let failed = 0
+let skipped = 0
+function skip(name, why) {
+  skipped += 1
+  console.log(`  skip ${name} — ${why}`)
+}
 function check(name, condition, detail) {
   if (condition) {
     passed += 1
@@ -109,7 +114,7 @@ try {
       const error = await caught(call('fs.rename', { root, path: 'dangle-source.txt', nextPath: 'dangle.txt' }))
       check('悬空软链目标被拒绝且链接保留', error?.code === 'target-exists' && error?.status === 409 && lstatSync(linked).isSymbolicLink() && !existsSync(join(temp, 'missing-dangle-target')) && readFileSync(join(root, 'dangle-source.txt'), 'utf8') === 'D', JSON.stringify({ code: error?.code, status: error?.status }))
     } else {
-      check('悬空软链目标被拒绝且链接保留', true, 'skip: symlink unavailable')
+      skip('悬空软链目标被拒绝且链接保留', 'symlink unavailable')
     }
   }
 
@@ -139,7 +144,7 @@ try {
       const real = await code.resolvePath({ root, path: 'real.js' }, env)
       check('resolvePath 不返回根外软链', resolved.path === null && Array.isArray(resolved.matches) && resolved.matches.length === 0 && real.path === 'real.js', JSON.stringify({ resolved, real }))
     } else {
-      check('definition/resolvePath 软链围栏', true, 'skip: symlink unavailable')
+      skip('definition/resolvePath 软链围栏', 'symlink unavailable')
     }
   }
 
@@ -186,7 +191,7 @@ try {
       await call('fs.replace', { root, query: 'new', replacement: 'changed', paths: ['secret.txt'] })
       check('fs.replace 原子替换保持 0600 权限', (statSync(modePath).mode & 0o777) === 0o600 && readFileSync(modePath, 'utf8') === 'changed\n')
     } else {
-      check('fs.write/fs.replace 原子替换保持 0600 权限', true, 'skip: POSIX mode')
+      skip('fs.write/fs.replace 原子替换保持 0600 权限', 'POSIX mode')
     }
 
     check('safeUploadName win32 处理保留名与非法字符', hostFs.safeUploadName('CON.txt', 'win32') === '_CON.txt' && hostFs.safeUploadName('CON.txt', 'darwin') === 'CON.txt')
@@ -210,7 +215,7 @@ try {
       await call('fs.draftRemove', { root, path: draftName })
       check('POSIX 草稿保留反斜杠路径', saved.ok === true && list.drafts?.length === 1 && list.drafts[0].path === draftName && draft.draft?.content === 'unsaved\n', JSON.stringify({ saved, list, draft }))
     } else {
-      check('POSIX 反斜杠文件名保留', true, 'skip: win32')
+      skip('POSIX 反斜杠文件名保留', 'win32')
     }
     const externalFile = writeDisk(temp, 'outside-note.txt', 'outside link\n')
     const externalRead = await call('fs.readExternal', { root, path: externalFile })
@@ -310,7 +315,7 @@ try {
       const error = await caught(call('ai.turnRestore', { root, turnId: begun.turn.turnId, path: 'sub/file.txt' }))
       check('父目录外部软链时恢复被拒绝且工作区外文件不变', error?.code === 'turn-restore-failed' && readFileSync(join(outside, 'file.txt'), 'utf8') === 'OUTSIDE\n', JSON.stringify({ code: error?.code, status: error?.status }))
     } else {
-      check('父目录外部软链时恢复被拒绝且工作区外文件不变', true, 'skip: symlink unavailable')
+      skip('父目录外部软链时恢复被拒绝且工作区外文件不变', 'symlink unavailable')
     }
   }
 
@@ -344,7 +349,7 @@ try {
       }
       check('POSIX 超时回收孙进程（进程树）', timeout !== null && grandchildPid > 0 && dead, JSON.stringify({ timeout: timeout?.message, pid: grandchildPid, dead }))
     } else {
-      check('POSIX 超时回收孙进程（进程树）', true, 'skip: non-POSIX')
+      skip('POSIX 超时回收孙进程（进程树）', 'non-POSIX')
     }
   }
 
@@ -365,5 +370,5 @@ try {
   rmSync(temp, { recursive: true, force: true })
 }
 
-console.log(`\n${passed} passed, ${failed} failed`)
+console.log(`\n${passed} passed, ${failed} failed, ${skipped} skipped`)
 process.exit(failed === 0 ? 0 : 1)

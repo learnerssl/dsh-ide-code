@@ -521,6 +521,8 @@ async function ideOpenMention(mention) {
     return
   }
   if (resolved === null || resolved === undefined || typeof resolved.path !== 'string' || resolved.path === '') return
+  const currentRoot = typeof G.projectRoot === 'string' ? G.projectRoot.replace(/[\\/]+$/, '') : ''
+  if (currentRoot !== root) return
   try {
     G.bus.emit('editor:open-at', { path: resolved.path, line: Math.max(1, Number(mention.line) || 1), column: 1 })
   } catch {

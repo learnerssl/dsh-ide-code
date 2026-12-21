@@ -334,6 +334,8 @@ G.PickerOverlay = function PickerOverlay(props) {
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const listRef = useRef(null)
+  const dialogRef = useRef(null)
+  G.useModalFocus(true, dialogRef)
   const items = Array.isArray(props.items) ? props.items : []
   const mode = props.mode === 'fuzzy' ? 'fuzzy' : 'text'
   /* 工作区符号已在 Host 按 query 过滤（LSP 可能有模糊/缩写匹配），客户端不再二次过滤，
@@ -401,6 +403,7 @@ G.PickerOverlay = function PickerOverlay(props) {
     h(
       'div',
       {
+        ref: dialogRef,
         className: 'ide-branch-dialog',
         style: { width: 'min(640px, 92vw)', maxHeight: '64vh', display: 'flex', flexDirection: 'column' },
         onMouseDown: (event) => event.stopPropagation(),

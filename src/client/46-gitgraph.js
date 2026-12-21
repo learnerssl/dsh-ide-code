@@ -336,16 +336,21 @@ G.LineHistoryView = function LineHistoryView(props) {
   const path = typeof props.path === 'string' ? props.path : ''
   const start = Number.isInteger(props.start) && props.start > 0 ? props.start : 1
   const end = Number.isInteger(props.end) && props.end >= start ? props.end : start
-  const [state, setState] = useState({ status: 'loading', commits: [], error: '', repo: null, gitPath: path })
+  const [state, setState] = useState({ status: 'loading', commits: [], error: '', repo: null, gitPath: path, scope: '' })
   const [tick, setTick] = useState(0)
+  /* 数据归属 root + path + start + end；切 scope 后旧 commits 在 render 阶段立即失效 */
+  const scope = JSON.stringify([root, path, start, end])
+  const current = state.scope === scope
+    ? state
+    : { status: 'loading', commits: [], error: '', repo: null, gitPath: path }
 
   useEffect(() => {
     if (root === null || path === '') {
-      setState({ status: 'ready', commits: [], error: '', repo: null, gitPath: path })
+      setState({ status: 'ready', commits: [], error: '', repo: null, gitPath: path, scope })
       return undefined
     }
     let alive = true
-    setState((current) => ({ ...current, status: 'loading', error: '' }))
+    setState((previous) => ({ ...previous, status: 'loading', error: '', scope }))
     G.api('git.lineHistory', { root, path, start, end })
       .then((value) => {
         if (!alive) return
@@ -356,11 +361,12 @@ G.LineHistoryView = function LineHistoryView(props) {
           error: typeof value?.error === 'string' ? value.error : '',
           repo: typeof value?.repo === 'string' ? value.repo : null,
           gitPath: typeof value?.path === 'string' && value.path !== '' ? value.path : path,
+          scope,
         })
       })
       .catch((error) => {
         if (!alive) return
-        setState({ status: 'ready', commits: [], error: G.errorText(error), repo: null, gitPath: path })
+        setState({ status: 'ready', commits: [], error: G.errorText(error), repo: null, gitPath: path, scope })
       })
     return () => { alive = false }
   }, [root, path, start, end, tick])
@@ -378,13 +384,13 @@ G.LineHistoryView = function LineHistoryView(props) {
   if (root === null) {
     return h('div', { className: 'ide-history-view' }, header, h(G.Empty, { icon: 'seal', title: t('history.noProject') }))
   }
-  if (state.status === 'loading') {
+  if (current.status === 'loading') {
     return h('div', { className: 'ide-history-view' }, header, h('div', { className: 'ide-history-loading' }, h(G.Spinner), t('history.loading')))
   }
-  if (state.error !== '') {
-    return h('div', { className: 'ide-history-view' }, header, h('div', { className: 'ide-error-banner', style: { margin: 10 } }, state.error))
+  if (current.error !== '') {
+    return h('div', { className: 'ide-history-view' }, header, h('div', { className: 'ide-error-banner', style: { margin: 10 } }, current.error))
   }
-  if (state.commits.length === 0) {
+  if (current.commits.length === 0) {
     return h('div', { className: 'ide-history-view' }, header, h(G.Empty, { icon: 'branch', title: t('history.noCommits') }))
   }
 
@@ -395,7 +401,7 @@ G.LineHistoryView = function LineHistoryView(props) {
     h(
       'div',
       { className: 'ide-history-body ide-scroll' },
-      ...state.commits.map((commit) =>
+      ...current.commits.map((commit) =>
         h(
           'button',
           {
@@ -404,7 +410,7 @@ G.LineHistoryView = function LineHistoryView(props) {
             className: 'ide-history-item',
             title: t('history.openCommitDiff'),
             /* gitPath 是仓库内相对路径（嵌套仓库已换算），openCommitFile 需要它 + 仓库根 */
-            onClick: () => props.onOpenCommitFile?.(commit, { path: state.gitPath }, state.repo),
+            onClick: () => props.onOpenCommitFile?.(commit, { path: current.gitPath }, current.repo),
           },
           h(
             'div',

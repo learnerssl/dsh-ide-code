@@ -1162,12 +1162,12 @@ G.IdeApp = function IdeApp(props) {
         }
       }
     }
-    const hadDraftPrompt = draftPromptRef.current !== null
     draftPromptRef.current = null
-    if (hadDraftPrompt) {
-      setBanner('')
-      setBannerAction(null)
-    }
+    setModal(null)
+    setModalError('')
+    setModalPending(false)
+    setBanner('')
+    setBannerAction(null)
     const previousRoot = G.projectRoot
     if (sessionSaveTimerRef.current !== null) {
       window.clearTimeout(sessionSaveTimerRef.current)
