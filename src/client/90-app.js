@@ -1236,7 +1236,10 @@ G.IdeApp = function IdeApp(props) {
         const firstOpen = pendingOpenEntries.find((entry) => entry !== null && typeof entry === 'object' && typeof entry.path === 'string' && entry.path !== '')
         if (firstOpen !== undefined) {
           const openPath = String(firstOpen.path)
-          const normalizedOpen = openPath.replace(/\\/g, '/')
+          /* 只有 Windows 需要把反斜杠归一为分隔符；POSIX 文件名中的 '\' 是合法字符，
+             用归一串的索引去切原串会算错目录。归一与切片必须用同一套字符串。 */
+          const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+          const normalizedOpen = win ? openPath.replace(/\\/g, '/') : openPath
           const openDir = firstOpen.kind === 'dir'
             ? openPath
             : (normalizedOpen.lastIndexOf('/') > 0 ? openPath.slice(0, normalizedOpen.lastIndexOf('/')) : openPath)
@@ -2891,7 +2894,9 @@ G.IdeApp = function IdeApp(props) {
   const tabAbsolutePath = useCallback((path) => {
     const root = project !== null && typeof project.root === 'string' ? project.root.replace(/[\\/]+$/, '') : ''
     if (root === '') return path
-    const sep = root.includes('\\') ? '\\' : '/'
+    /* 分隔符按平台定，不靠 root 里是否出现反斜杠猜测：POSIX 文件名可含字面反斜杠。 */
+    const isWin = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform()
+    const sep = isWin ? '\\' : '/'
     return `${root}${sep}${String(path).split('/').join(sep)}`
   }, [project])
 
@@ -3233,6 +3238,11 @@ G.IdeApp = function IdeApp(props) {
         }
         file = null
       }
+      /* 暂存 diff 右侧取索引内容（indexDoc），工作树文件不参与渲染；此时不能用它的编码拒绝打开 */
+      if (change.staged !== true && file?.notUtf8 === true) {
+        setBanner(G.t('diff.notUtf8'))
+        return
+      }
       let left = ''
       try {
         const shown = await G.api('git.show', {
@@ -3240,6 +3250,11 @@ G.IdeApp = function IdeApp(props) {
           path: change.path,
           rev: change.staged === true ? 'head' : 'index',
         })
+        /* 非 UTF-8 文件按 UTF-8 强解会一侧乱码/空白，diff 被误判为整篇改动；拒绝打开并提示 */
+        if (shown.notUtf8 === true) {
+          setBanner(G.t('diff.notUtf8'))
+          return
+        }
         left = typeof shown.text === 'string' ? shown.text : ''
       } catch (error) {
         /* git.show 自己会吞掉「该版本没有这个文件」，走到这里是传输/权限失败 */
@@ -3251,6 +3266,10 @@ G.IdeApp = function IdeApp(props) {
         /* 暂存区 diff = HEAD ↔ 索引；右侧必须用索引内容，而不是工作树（工作树可能还有未暂存改动） */
         try {
           const indexDoc = await G.api('git.show', { ...gitBody, path: change.path, rev: 'index' })
+          if (indexDoc.notUtf8 === true) {
+            setBanner(G.t('diff.notUtf8'))
+            return
+          }
           rightContent = typeof indexDoc.text === 'string' ? indexDoc.text : ''
         } catch (error) {
           setBanner(G.errorText(error))
@@ -3527,20 +3546,31 @@ G.IdeApp = function IdeApp(props) {
     const sameTab = () => G.projectRoot === root && sessionGenerationRef.current === generation
       && (tabsRef.current ?? []).some((item) => item !== null && item !== undefined && item.path === path && item.identity === identity && item.diffKey === diffKey && item.kind === 'diff' && item.diff?.editable === true && item.diff?.compare !== true && item.diff?.merge !== true && item.diff?.gitPath === gitPath)
     try {
+      /* 工作树 diff 右侧可能刚输入、未到 700ms 自动保存：先落盘再暂存，
+         否则暂存的是旧磁盘内容，标签关闭后自动保存定时器被清，用户改动丢失。 */
+      if (diff.editable === true && hasEditorBuffer(path)) {
+        const saved = await saveFileRef.current?.(path)
+        if (saved !== true) return
+        /* saveFile 在写盘往返期间若用户又敲了字会保留新缓冲并标脏；这里不能 drop，
+           否则那段输入随标签关闭一起丢失，暂存后下面按缓冲状态决定是否关标签。 */
+      }
       const body = { root, paths: [gitPath] }
       if (repo !== undefined) body.repo = repo
       await G.api('git.stage', body)
       if (!sameTab()) return
-      /* 暂存后这个文件已经没有「工作树 vs 索引」差异：关掉当前 diff 标签，刷新后也不会再出现在未暂存区 */
-      setTabs((current) => current.filter((tab) => !(tab.path === path && tab.kind === 'diff' && tab.identity === identity && tab.diffKey === diffKey)))
-      setActivePath((active) => (active === path ? null : active))
+      /* 暂存后这个文件通常已无「工作树 vs 索引」差异；但若写盘往返期间又有新输入（缓冲仍脏），
+         保留标签让用户能继续保存，绝不关标签丢字。 */
+      if (!hasEditorBuffer(path)) {
+        setTabs((current) => current.filter((tab) => !(tab.path === path && tab.kind === 'diff' && tab.identity === identity && tab.diffKey === diffKey)))
+        setActivePath((active) => (active === path ? null : active))
+      }
       setGitRefreshToken((token) => token + 1)
       void refreshGit()
     } catch (error) {
       if (!sameTab()) return
       setBanner(G.errorText(error))
     }
-  }, [project, refreshGit])
+  }, [project, refreshGit, hasEditorBuffer])
 
   /* 两文件对比：左右两侧都可编辑，⌘S / 自动保存时写回两个文件 */
   const saveCompareTab = useCallback(async (path) => {
@@ -3610,7 +3640,9 @@ G.IdeApp = function IdeApp(props) {
     const isExternal = isLspExternal || isTerminalExternal
     let pseudoPath = ''
     if (isExternal) {
-      const normalized = absolutePath.replace(/\\/g, '/')
+      /* 仅 Windows 归一反斜杠；POSIX 文件名中的 '\' 合法，归一会让两个不同文件映射到同一 pseudoPath 身份 */
+      const fsWin = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+      const normalized = fsWin ? absolutePath.replace(/\\/g, '/') : absolutePath
       pseudoPath = `~external/${normalized.replace(/^\/+/, '')}`
     } else {
       const relative = libName !== ''
@@ -3947,7 +3979,7 @@ G.IdeApp = function IdeApp(props) {
     setModalError('')
     try {
       if (modal.type === 'openPath') {
-        if (value.trim() === '') throw new Error(t('app.pathPlaceholder'))
+        if (value.trim() === '') throw new Error(t('app.pathRequired'))
         await openProjectPath(value.trim())
       } else if (modal.type === 'newProject') {
         const name = modal.name ?? ''
@@ -4688,8 +4720,10 @@ G.IdeApp = function IdeApp(props) {
       let files = []
       const value = await G.api('fs.files', { root })
       files = Array.isArray(value?.files) ? value.files.filter((path) => typeof path === 'string') : []
+      /* fs.files 已返回 '/' 分隔的相对路径；POSIX 文件名中的 '\' 合法，不能被改写成目录分隔符 */
+      const filesWin = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
       const manifestPaths = files
-        .map((path) => path.replace(/\\/g, '/'))
+        .map((path) => filesWin ? path.replace(/\\/g, '/') : path)
         .filter((path) => /(^|\/)package\.json$/.test(path)
           && path !== 'package.json'
           && !path.split('/').some((part) => part === 'node_modules' || part === '.git' || part === 'vendor'))
@@ -6563,7 +6597,7 @@ G.IdeApp = function IdeApp(props) {
       return h(G.Modal, {
         title: t('app.openProject'),
         description: t('app.manualPath'),
-        placeholder: t('app.pathPlaceholder'),
+        placeholder: t(typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true ? 'app.pathPlaceholderWin' : 'app.pathPlaceholder'),
         submitLabel: t('app.openFolder'),
         onCancel: cancel,
         onSubmit: (value) => void submitModal(value),

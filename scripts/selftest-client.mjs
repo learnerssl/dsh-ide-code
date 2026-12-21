@@ -887,7 +887,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     makefileText: 'build: deps\n\t@echo build\ntest: build\n\t@echo test\n',
     files: ['package.json', 'packages/web/package.json', 'apps/api/pyproject.toml', 'go.mod', 'Cargo.toml', 'src/a.py'],
     manifests: [
-      { path: 'packages\\web\\package.json', text: JSON.stringify({ name: 'web', scripts: { build: 'vite build' } }) },
+      { path: 'packages/web/package.json', text: JSON.stringify({ name: 'web', scripts: { build: 'vite build' } }) },
       { path: 'node_modules/x/package.json', text: JSON.stringify({ scripts: { bad: 'x' } }) },
     ],
   })

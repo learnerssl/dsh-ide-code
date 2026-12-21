@@ -313,6 +313,7 @@ function createDragEnv(options = {}) {
     isWindowsPlatform: () => options.windows === true,
     bus: { emit: (name, payload) => events.push({ name, payload }) },
     refToast() {},
+    t: (key, params) => (params ? String(key).replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key),
     mentionOfPath: (p) => `@${p}`,
     errorText: (e) => String(e?.message ?? e),
   };

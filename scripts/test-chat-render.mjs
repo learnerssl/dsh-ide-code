@@ -330,6 +330,7 @@ const DICT = {
   'chat.ctxSelection': '选中代码',
   'chat.clear': '清空对话',
   'chat.model': '模型',
+  'chat.watchdogTimeout': '响应超时：长时间没有收到 AI 回复，请重试。',
   'common.close': '关闭',
   'common.loading': '加载中…',
 }

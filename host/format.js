@@ -395,8 +395,11 @@ function detectEol(text) {
 }
 
 function applyEol(text, eol) {
-  if (eol !== '\r\n') return text
-  return text.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n')
+  /* 原文无换行时不猜；否则统一归一为 LF 再按目标风格输出。
+     旧实现只在目标为 CRLF 时转换，外部格式化器输出 CRLF 而原文是 LF 时会留下裸 \r，整篇行尾反转。 */
+  if (eol === '') return text
+  const normalized = text.replace(/\r\n?/g, '\n')
+  return eol === '\r\n' ? normalized.replace(/\n/g, '\r\n') : normalized
 }
 
 function mergePlugins(required, configured) {

@@ -904,7 +904,7 @@ G.EDITOR_SHORTCUTS = [
   { labelKey: 'editorKeys.deleteLine', mac: '⌘⇧K', other: 'Ctrl+Shift+K' },
   { labelKey: 'editorKeys.insertLine', mac: '⌘↵ / ⇧⌘↵', other: 'Ctrl+Enter / Shift+Ctrl+Enter' },
   { labelKey: 'editorKeys.indent', mac: '⌘] / ⌘[', other: 'Ctrl+] / Ctrl+[' },
-  { labelKey: 'editorKeys.columnSelect', mac: '⇧⌥ + 鼠标拖拽', other: 'Shift+Alt + drag' },
+  { labelKey: 'editorKeys.columnSelect', mac: '⇧⌥ + drag', other: 'Shift+Alt + drag' },
   { labelKey: 'editorKeys.find', mac: '⌘F / ⌥⌘F', other: 'Ctrl+F / Ctrl+H' },
   { labelKey: 'editorKeys.goToLine', mac: '⌘G', other: 'Ctrl+G' },
   { labelKey: 'editorKeys.format', mac: '⇧⌥F', other: 'Shift+Alt+F' },

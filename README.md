@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-401%20%2F%20530%20%2F%2020%20%2F%2098-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-402%20%2F%20531%20%2F%2023%20%2F%20126-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.18.4
+dsh plugin --profile desktop add dsh-ide-code@1.18.5
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.18.4
+dsh plugin --profile web add dsh-ide-code@1.18.5
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -97,9 +97,9 @@ dsh plugin --profile web add dsh-ide-code@1.18.4
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.18.4
+dsh plugin --profile desktop add dsh-ide-code@1.18.5
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.18.4
+dsh plugin --profile web add dsh-ide-code@1.18.5
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -114,7 +114,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.18.4.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.18.5.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
@@ -250,6 +250,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.18.5**：第十轮全功能深度审计落地：diff 暂存前刷盘且不丢并发输入、`applyEol` 双向归一、软链目录/快照、终端断线重连与工作区串扰、gitEnv 与输出上限、非 UTF-8 搜索与差异预览、冲突 BOM、无提示空回复、隐藏弹窗判定、编辑器预览与滚动、输入法组字等；`.pyi` 映射到 Python；补 r5/r8/r9/r10 回归套件（48 组全绿）。
 - **1.18.4**：修复 Git 超时遗留子进程与 macOS 大小写敏感卷同路径判定、macOS GUI PATH 下 Docker 解析与 PHP 语法错误误报、Windows `.cmd` 命令扩展、搜索替换框输入法组字与引用插入崩溃；客户端残留中文文案收敛到 i18n 并删除重复 CSS 规则。
 - **1.18.3**：修复非 UTF-8 外部文件、重复目录、`.env.js`/`.env.php` 识别、SSH `Include` 与探测误判、Git 超时进程树、多选打开截断、Windows 输入法组字、Monaco `Cmd/Ctrl+K` 冲突与 LSP `applyEdit` 回复。
 - **1.18.0**：新增上手引导与语言服务引导、AI 回合改动 diff 与撤销、隔离工作区合回主工作区、Git 提交区 AI 审查/生成提交信息、终端任务输出发给 AI、终端内查找、Git Stash、分支重命名/删除等体验增强；同时按双轮深度审查修复跨平台路径、LSP 进程退出、终端上限、回合撤销与 Git 字面路径边界。

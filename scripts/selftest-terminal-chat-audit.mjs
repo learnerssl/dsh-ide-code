@@ -655,10 +655,10 @@ test('聊天：项目切换 persist 失败保留失败提示；成功持久化�
     failWrites = true
     root.setProps({ project: { root: '/proj/B', name: 'B' } })
     await tick(root)
-    assert.match(noticeText(root), /保存失败/, 'A→B 切换 persist 失败后应保留失败提示')
+    assert.equal(noticeText(root), G.t('chat.saveFailed'), 'A→B 切换 persist 失败后应保留失败提示')
 
     await sendChat(root, env, 'second')
-    assert.match(noticeText(root), /保存失败/, '发送消息 persist 失败也不应被无条件清空提示')
+    assert.equal(noticeText(root), G.t('chat.saveFailed'), '发送消息 persist 失败也不应被无条件清空提示')
 
     failWrites = false
     root.setProps({ project: { root: '/proj/C', name: 'C' } })
@@ -667,7 +667,7 @@ test('聊天：项目切换 persist 失败保留失败提示；成功持久化�
 
     failWrites = true
     await sendChat(root, env, 'third')
-    assert.match(noticeText(root), /保存失败/, '后续发送 persist 失败应显示失败提示')
+    assert.equal(noticeText(root), G.t('chat.saveFailed'), '后续发送 persist 失败应显示失败提示')
     failWrites = false
     env.streams.at(-1).onEvent({ type: 'done' })
     await tick(root)

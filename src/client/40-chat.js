@@ -30,15 +30,15 @@ const IDE_CHAT_MESSAGE_CHAR_LIMIT = 60_000
 const IDE_CHAT_WATCHDOG_MS = 150_000
 const IDE_CHAT_STORAGE_PREFIX = 'ide-code:chat:v1:'
 
-/** 核心词典里没有的少量文案（插件以中文为主，缺失 key 时用这里的回退）。 */
+/** 聊天面板少量文案：文案键已并入核心词典，走 G.t 以响应 locale 切换，避免英文 locale 残留中文。 */
 const IDE_CHAT_LABELS = {
-  notReady: '未就绪',
-  emptyReply: '（模型没有返回内容）',
-  stopped: '（已停止）',
-  ctrlHint: 'Enter 发送 · Shift+Enter 换行',
-  openFileHint: '打开文件后可附带上下文',
-  newConversation: '新对话',
-  clearHint: '清空当前对话',
+  get notReady() { return G.t('chat.notReady') },
+  get emptyReply() { return G.t('chat.emptyReply') },
+  get stopped() { return G.t('chat.stopped') },
+  get ctrlHint() { return G.t('chat.ctrlHint') },
+  get openFileHint() { return G.t('chat.openFileHint') },
+  get newConversation() { return G.t('chat.newConversation') },
+  get clearHint() { return G.t('chat.clearHint') },
 }
 
 /** 聊天面板专用样式（注入一次，卸载时移除）。 */
@@ -178,9 +178,9 @@ function ideChatRelativeTime(timestamp, now) {
   const current = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
   const delta = Math.max(0, current - value)
   if (value === 0) return ''
-  if (delta < 60_000) return '刚刚'
-  if (delta < 3_600_000) return `${Math.floor(delta / 60_000)} 分钟前`
-  if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)} 小时前`
+  if (delta < 60_000) return G.t('session.relative.justNow')
+  if (delta < 3_600_000) return G.t('session.relative.minutes', { n: Math.floor(delta / 60_000) })
+  if (delta < 86_400_000) return G.t('session.relative.hours', { n: Math.floor(delta / 3_600_000) })
   const date = new Date(value)
   const pad = (part) => String(part).padStart(2, '0')
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
@@ -194,7 +194,7 @@ function ideChatTrimConversation(conversation) {
     const message = item !== null && typeof item === 'object' ? item : {}
     let content = typeof message.content === 'string' ? message.content : ''
     const chars = Array.from(content)
-    if (chars.length > IDE_CHAT_MESSAGE_CHAR_LIMIT) content = `${chars.slice(0, IDE_CHAT_MESSAGE_CHAR_LIMIT).join('')}\n…（内容过长，已截断）`
+    if (chars.length > IDE_CHAT_MESSAGE_CHAR_LIMIT) content = `${chars.slice(0, IDE_CHAT_MESSAGE_CHAR_LIMIT).join('')}\n…${G.t('chat.contentTruncated')}`
     const trimmed = {
       id: typeof message.id === 'string' && message.id !== '' ? message.id : ideChatNewId(),
       role: message.role === 'assistant' ? 'assistant' : 'user',
@@ -371,6 +371,8 @@ function ideChatRequestMessages(messages) {
     if (typeof message.error === 'string' && message.error !== '') continue
     /* stopStream 保留非空 partial，半截回答不能当完整历史发给下一轮 */
     if (message.stopped === true) continue
+    /* 空回复占位是 UI 文案，不是模型输出，不能当真实 assistant 历史发给下一轮 */
+    if (message.empty === true) continue
     const content = typeof message.content === 'string' ? message.content.trim() : ''
     if (content === '') continue
     result.push({ role: message.role, content })
@@ -620,7 +622,7 @@ G.ChatPanel = function ChatPanel(props) {
   /* ── 会话库读写 ───────────────────────────────────────────────────── */
   const persist = useCallback((nextConversations, nextActiveId) => {
     const ok = ideChatSaveStore(rootRef.current, nextConversations, nextActiveId)
-    setNotice(ok ? '' : '本地对话历史保存失败：浏览器存储空间不足。')
+    setNotice(ok ? '' : G.t('chat.saveFailed'))
     return ok
   }, [])
 
@@ -799,7 +801,7 @@ G.ChatPanel = function ChatPanel(props) {
         if (message.id !== assistantId) return message
         const content = typeof message.content === 'string' ? message.content : ''
         if (typeof errorMessage === 'string' && errorMessage !== '') return { ...message, content, error: errorMessage }
-        if (content.trim() === '') return { ...message, content: IDE_CHAT_LABELS.emptyReply }
+        if (content.trim() === '') return { ...message, content: IDE_CHAT_LABELS.emptyReply, empty: true }
         return { ...message, content }
       })
       return { ...conversation, messages, updatedAt: Date.now() }
@@ -813,7 +815,7 @@ G.ChatPanel = function ChatPanel(props) {
       const current = streamRef.current
       if (current === null || current.assistantId !== assistantId) return
       const abort = current.abort
-      finishStream(conversationId, assistantId, '响应超时：长时间没有收到 AI 回复，请重试。')
+      finishStream(conversationId, assistantId, G.t('chat.watchdogTimeout'))
       try {
         if (typeof abort === 'function') abort()
       } catch {

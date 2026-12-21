@@ -203,8 +203,8 @@ G.IdeHeaderEntry = function IdeHeaderEntry() {
     {
       type: 'button',
       className: 'ide-header-entry',
-      title: t('app.enterIdeHint'),
-      'aria-label': t('app.title'),
+      title: G.t('app.enterIdeHint'),
+      'aria-label': G.t('app.title'),
       onClick: (event) => {
         try {
           event.preventDefault()
@@ -305,9 +305,11 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
       const ok = await openEntries(entries)
       if (stopped) return
       if (ok) {
-        lastToken = token
-        await G.api('open.ack', { token }).catch(() => {})
-        log(`open-with ack token=${token}`)
+        const ack = await G.api('open.ack', { token }).catch(() => ({ ok: false }))
+        /* ack 失败时 Host 保留 pending 并在重连时重发同 token；此时若先写 lastToken，
+           296 行的 token===lastToken 会把重发丢弃，文件永远打不开。仅 ack 成功才记账。 */
+        if (ack?.ok === true) lastToken = token
+        log(`open-with ack token=${token} ok=${ack?.ok === true}`)
         return
       }
       log(`open-with retry token=${token}`)

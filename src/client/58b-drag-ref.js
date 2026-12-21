@@ -47,7 +47,7 @@ function activeSessionId() {
 			if (!Number.isFinite(startLine) || !Number.isFinite(endLine)) return "";
 			const a = Math.min(startLine, endLine);
 			const b = Math.max(startLine, endLine);
-			return a === b ? `${a} 行` : `${a}-${b} 行`;
+			return a === b ? G.t("ref.lineSingle", { a }) : G.t("ref.lineRange", { a, b });
 		}
 
 		function detectEnd(snapshot) {
@@ -117,19 +117,19 @@ function activeSessionId() {
 				const sessions = ctx.get("sessions");
 				const conversation = ctx.get("conversation");
 				const sessionId = activeSessionId();
-				if (sessionId === void 0) reason = "找不到当前会话 id";
-				else if (sessions === void 0) reason = "sessions 服务不可用";
-				else if (conversation === void 0) reason = "conversation 服务不可用";
+				if (sessionId === void 0) reason = G.t("ref.reason.noSession");
+				else if (sessions === void 0) reason = G.t("ref.reason.noSessions");
+				else if (conversation === void 0) reason = G.t("ref.reason.noConversation");
 				else {
 					const actx = typeof sessions.scope === "function" ? sessions.scope(sessionId) : void 0;
-					if (actx === void 0) reason = "sessions.scope(" + sessionId.slice(0, 12) + "…) 为空";
+					if (actx === void 0) reason = G.t("ref.reason.scopeMissing", { id: sessionId.slice(0, 12) + "…" });
 					else {
 						input = conversation.input.for(actx);
-						if (input === void 0) reason = "conversation.input.for(...) 为空";
+						if (input === void 0) reason = G.t("ref.reason.inputMissing");
 					}
 				}
 			} catch (error) {
-				reason = "门面解析异常：" + String(error && error.message || error);
+				reason = G.t("ref.reason.parseFailed", { detail: String(error && error.message || error) });
 			}
 			if (input != null && typeof input.state?.getSnapshot === "function") {
 				try {
@@ -138,14 +138,14 @@ function activeSessionId() {
 					const span = { start: offset, end: offset, draftRev: snapshot && snapshot.draftRev };
 					if (typeof input.insertReference === "function" && input.insertReference(reference, span) === true) return { ok: true, via: "insertReference" };
 					if (typeof input.insertText === "function" && input.insertText(mention + " ", span) === true) return { ok: true, via: "insertText" };
-					reason = reason || "insertReference/insertText 都返回 false";
+					reason = reason || G.t("ref.reason.insertReturnedFalse");
 				} catch (error) {
-					reason = "插入异常：" + String(error && error.message || error);
+					reason = G.t("ref.reason.insertException", { detail: String(error && error.message || error) });
 				}
 			}
 			if (info.text && typeIntoComposer(info.text)) return { ok: true, via: "composer-text" };
 			if (typeIntoComposer(mention + " ")) return { ok: true, via: "composer" };
-			return { ok: false, reason: reason || "输入框不可用" };
+			return { ok: false, reason: reason || G.t("ref.reason.noInput") };
 		}
 
 		function isOurs(transfer) {
@@ -305,7 +305,7 @@ function install(ctx) {
 					const row = event.target instanceof Element ? event.target.closest(ROW) : null;
 					if (row !== null) return;
 					if (event.target instanceof Element && event.target.closest(TREE_PANEL) !== null) return;
-					toast("松手位置不在输入框内，未插入", "err");
+					toast(G.t('ref.dropOutsideInput'), "err");
 					return;
 				}
 				event.preventDefault();
@@ -317,7 +317,7 @@ function install(ctx) {
 				const result = insertRef(ctx, { path: payload.path, isDir: payload.isDir === true });
 				if (result.ok) rememberRef(payload.path, void 0, void 0);
 			if (result.ok) toast("已插入引用：" + labelOf(payload.path), "ok");
-				else toast("插入失败：" + result.reason, "err");
+				else toast(G.t('ref.insertFailedReason', { reason: result.reason }), "err");
 			};
 
 			/** Copying a selection inside Monaco records the path + line range. */
@@ -357,7 +357,7 @@ const onPaste = (event) => {
 				if (info === null) return;
 				/* 剪贴板可能跨项目/跨窗口：来源根缺失或不匹配时绝不按相对路径猜目标，交回默认文本粘贴 */
 				if (typeof info.root !== "string" || canonicalRoot(info.root) === "" || canonicalRoot(info.root) !== canonicalRoot(currentRefRoot())) {
-					toast("代码引用来自其他工作区，已按普通文本粘贴", "err");
+					toast(G.t('ref.crossWorkspacePasted'), "err");
 					return;
 				}
 				event.preventDefault();
@@ -365,7 +365,7 @@ const onPaste = (event) => {
 				const result = insertRef(ctx, { path: info.path, startLine: info.startLine, endLine: info.endLine, text: info.text });
 				if (result.ok) rememberRef(info.path, info.startLine, info.endLine);
 			if (result.ok) toast("已插入代码引用：" + labelOf(info.path) + " " + rangeText(info.startLine, info.endLine), "ok");
-				else toast("插入失败：" + result.reason, "err");
+				else toast(G.t('ref.insertFailedReason', { reason: result.reason }), "err");
 			};
 
 			/**
@@ -425,7 +425,7 @@ const onPaste = (event) => {
 				/* 与粘贴同一策略：引用根缺失或不等于当前工作区时，不按同名相对路径猜目标，避免打开错文件/选错模型。 */
 				const infoRoot = typeof info.root === "string" && info.root !== "" ? info.root : currentRefRoot();
 				if (canonicalRoot(infoRoot) === "" || canonicalRoot(infoRoot) !== canonicalRoot(currentRefRoot())) {
-					toast("代码引用来自其他工作区，无法在当前工作区打开", "err");
+					toast(G.t('ref.crossWorkspaceCannotOpen'), "err");
 					return;
 				}
 				event.preventDefault();

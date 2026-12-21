@@ -834,7 +834,8 @@ function ideRegisterDefinitionInfrastructure(monaco) {
             } catch {
               return false
             }
-            absolute = String(absolute).replace(/\\/g, '/')
+            /* Windows 下编辑器 URI 的反斜杠是分隔符才归一；POSIX 下反斜杠是合法文件名字面量。 */
+            absolute = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() ? String(absolute).replace(/\\/g, '/') : String(absolute)
             const selection = selectionOrPosition !== null && selectionOrPosition !== undefined && selectionOrPosition.selection !== undefined
               ? selectionOrPosition.selection
               : selectionOrPosition
@@ -1498,9 +1499,29 @@ async function idePreloadTsDependencies(options) {
     const base = parts.join('/')
     return [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`, `${base}.mjs`, `${base}.cjs`, `${base}.d.ts`, `${base}/index.ts`, `${base}/index.js`, `${base}/index.tsx`]
   }
-  for (const spec of [...new Set(specs)].slice(0, 30)) {
-    for (const rel of candidates(spec)) {
+  const importSpecs = [...new Set(specs)].slice(0, 30)
+  const candidateGroups = importSpecs.map((spec) => candidates(spec))
+  const allCandidates = [...new Set(candidateGroups.flat())]
+  const existing = new Set()
+  let probeOkay = false
+  try {
+    /* 先用一次批量 stat 筛掉不存在的候选：30 spec × 11 候选最多 330 次 fs.read 往返，
+       fs.mtimes 每次最多 100 路径，大项目首次切标签收益显著；失败则退回逐个读，行为不变。 */
+    for (let offset = 0; offset < allCandidates.length; offset += 100) {
       if (!stillCurrent()) return
+      const universe = allCandidates.slice(offset, offset + 100)
+      const result = await G.api('fs.mtimes', { root, paths: universe })
+      if (!stillCurrent()) return
+      for (const path of universe) if (result?.files?.[path]?.missing !== true) existing.add(path)
+    }
+    probeOkay = true
+  } catch {
+    /* 批量探测失败：退回逐个 fs.read，保持原有行为 */
+  }
+  for (let specIndex = 0; specIndex < importSpecs.length; specIndex += 1) {
+    for (const rel of candidateGroups[specIndex]) {
+      if (!stillCurrent()) return
+      if (probeOkay && !existing.has(rel)) continue
       try {
         const doc = await G.api('fs.read', { root, path: rel })
         if (!stillCurrent()) return
@@ -2361,11 +2382,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
    */
   function ideRenameIssue(word, nextName) {
     const raw = String(nextName ?? '').trim()
-    if (raw === '') return '名字不能为空'
+    if (raw === '') return G.t('problems.renameEmpty')
     const bare = raw.replace(/^\$/, '')
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(bare)) return '只能包含字母、数字、下划线，且不能以数字开头'
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(bare)) return G.t('problems.renameInvalidChars')
     if (IDE_RENAME_RESERVED.has(bare) || IDE_RENAME_RESERVED.has(raw)) {
-      return `${bare} 是伪变量或语言关键字，不能作为新名字`
+      return G.t('problems.renameReservedName', { word: bare })
     }
     void word
     return ''
@@ -2567,7 +2588,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     const activeDiffKey = activeIsDiff ? String(activeTab.diffKey ?? '') : ''
     /* 二进制资源：按扩展名决定是图片、PDF 还是「无法编辑」空状态。
        fs.read 对这类文件只回 binary 标记，正文交给 /ide-code/asset/project 流式读取。 */
-    const previewKind = activeTab === null || activeIsDiff ? null : G.previewKindOf(activeTab.path)
+    /* 图片/PDF 预览只给真正的二进制文件；文本 SVG 是可编辑源码（fs.read 只按 NUL 判 binary），
+       不能因扩展名被图片预览层盖住 */
+    const previewKind = activeTab === null || activeIsDiff || activeTab.binary !== true ? null : G.previewKindOf(activeTab.path)
     const previewUrl = previewKind === null ? null : G.projectAssetUrl(root, activeTab.path, activeTab.revision)
     const markdownActive = activeTab !== null && !activeIsDiff && activeTab.binary !== true && G.markdown.isMarkdownPath(activeTab.path)
     const editableActiveTab =
@@ -3391,6 +3414,20 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                     const pressed = browser !== null && browser !== undefined
                       ? (mac ? browser.metaKey === true : browser.ctrlKey === true)
                       : false
+                    const target = editorEvent.target !== null && editorEvent.target !== undefined ? editorEvent.target : null
+                    const position = target !== null ? target.position : null
+                    let wordInfo = null
+                    if (position !== null && position !== undefined) {
+                      try {
+                        const model = instance.getModel()
+                        wordInfo = model !== null && model !== undefined ? model.getWordAtPosition(position) : null
+                      } catch {
+                        wordInfo = null
+                      }
+                    }
+                    /* 未按修饰键时也记录悬停位置：光标停在单词上不动再按 Cmd/Ctrl 时，onMetaDown 才能立即高亮 */
+                    hover.lastPosition = position
+                    hover.lastWordInfo = wordInfo
                     if (!pressed) {
                       if (hover.meta) {
                         hover.meta = false
@@ -3404,18 +3441,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                       return
                     }
                     hover.meta = true
-                    const target = editorEvent.target !== null && editorEvent.target !== undefined ? editorEvent.target : null
-                    const position = target !== null ? target.position : null
                     if (position === null || position === undefined) {
                       clearHoverDecoration()
                       return
-                    }
-                    let wordInfo = null
-                    try {
-                      const model = instance.getModel()
-                      wordInfo = model !== null && model !== undefined ? model.getWordAtPosition(position) : null
-                    } catch {
-                      wordInfo = null
                     }
                     evaluateHoverPosition(position, wordInfo)
                   }
@@ -4308,7 +4336,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       const tab = activeTab
       if (monaco === null || host === null || tab === null || tab.diff === null || tab.diff === undefined) return undefined
       monacoRef.current = monaco
-      const signature = `${tab.path}|${tab.diff.staged === true ? 'staged' : 'work'}|${activeDiffKey}|${String(tab.diff.left ?? '').length}|${paletteKey}`
+      /* 配色变化由下方 setTheme effect 即时生效，不进签名：否则拖背景浓度会重建 DiffEditor、滚动跳回第一处 */
+      const signature = `${tab.path}|${tab.diff.staged === true ? 'staged' : 'work'}|${activeDiffKey}|${String(tab.diff.left ?? '').length}`
       if (diffSignatureRef.current === signature && diffEditorRef.current !== null) return undefined
       disposeDiff()
       let skin = null
@@ -4513,7 +4542,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           G.__ideEditorController = null
         }
       }
-    }, [status, activeIsDiff, activePath, activeDiffKey, paletteKey, theme])
+    }, [status, activeIsDiff, activePath, activeDiffKey, theme])
 
     /* ── 主题跟随 App / 滑动变祖配色（即时切换，不需要重建 editor） ──── */
     useEffect(() => {
@@ -4797,7 +4826,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                 ? G.t('problems.renameDescription', { word: extraDialog.word })
                 : G.t('problems.wrapDescription'),
               initialValue: extraDialog.type === 'rename' ? extraDialog.word : '',
-              placeholder: extraDialog.type === 'rename' ? '新名字' : 'div / ul>li / section.card',
+              placeholder: extraDialog.type === 'rename' ? G.t('problems.renamePlaceholder') : 'div / ul>li / section.card',
               submitLabel: G.t('common.confirm'),
               pending: extraPending,
               error: extraError,

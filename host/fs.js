@@ -48,7 +48,7 @@ export async function mapBounded(items, limit, worker) {
  * 严格 UTF-8 校验。客户端保存一律按 UTF-8 回写，GBK/UTF-16 文本在这里解码会抛错；
  * 这类文件必须按只读处理，否则「打开→保存」一次就会把整个文件写成 U+FFFD。
  */
-function isUtf8(bytes) {
+export function isUtf8(bytes) {
   try {
     UTF8_DECODER.decode(bytes)
     return true
@@ -852,7 +852,13 @@ export function register(router, env) {
     const values = (await readdir(absolute, { withFileTypes: true })).filter((item) => item.name !== '.git')
     const rows = await mapBounded(values.slice(0, LIST_LIMIT), 16, async (item) => {
       const full = join(absolute, item.name)
-      const entry = { name: item.name, path: relativePath(root, full), kind: item.isDirectory() ? 'dir' : 'file' }
+      /* Dirent 对软链 isDirectory() 恒为 false；指向目录的软链要按目标判定，否则单击当文件打开报 not-file */
+      let kind = item.isDirectory() ? 'dir' : 'file'
+      if (item.isSymbolicLink?.() === true) {
+        const target = await stat(full).catch(() => undefined)
+        if (target?.isDirectory() === true) kind = 'dir'
+      }
+      const entry = { name: item.name, path: relativePath(root, full), kind }
       try {
         const info = await lstat(full)
         entry.size = info.size
@@ -1282,7 +1288,8 @@ export function register(router, env) {
       } catch {
         return { matches: [], skippedLarge: 0, skippedBinary: 0 }
       }
-      if (buffer.includes(0)) {
+      /* GBK/UTF-16 等非 UTF-8 文本按 UTF-8 解码会既搜不到中文、又把 ASCII 预览成乱码；与 fs.read 口径一致跳过 */
+      if (buffer.includes(0) || isUtf8(buffer) !== true) {
         return { matches: [], skippedLarge: 0, skippedBinary: 1 }
       }
       const lines = buffer.toString('utf8').split(/\r?\n/)

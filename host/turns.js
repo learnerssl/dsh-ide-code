@@ -136,11 +136,15 @@ function withLock(root, fn) {
 }
 
 async function gitOut(root, args) {
+  /* 与 git.js 的 gitEnv 同口径：宿主从带 GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE 的 git 上下文启动时，
+     若不剔除，快照会指向另一个仓库或外部 index，撤销时写错目标。 */
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' }
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key]
   const { stdout } = await run('git', ['-C', root, ...args], {
     maxBuffer: MAX_BUFFER,
     timeout: 30_000,
     encoding: 'utf8',
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' },
+    env,
   })
   return stdout
 }
@@ -845,6 +849,8 @@ export function register(router, env) {
     const readSide = async (side) => {
       if (side === undefined || side === null) return ''
       if (isUnsupportedSnapshotEntry(side)) throw new ApiError('turn-diff-unavailable', `该文件在快照时不可读或不是常规文件，无法预览：${side.unsupported}`, 422)
+      /* 软链快照只存 {link, linkType}，没有 hash；不能落到「快照已损坏」的误导文案 */
+      if (side.link !== undefined) throw new ApiError('turn-diff-unavailable', '该文件是软链接，无法预览内容差异', 422)
       if (typeof side.hash !== 'string' || !/^[a-f0-9]{64}$/.test(side.hash)) throw new ApiError('turn-diff-unavailable', 'AI 改动快照已损坏，无法预览', 422)
       let buffer
       try {

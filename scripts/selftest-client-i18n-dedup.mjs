@@ -87,5 +87,37 @@ const duplicated = [...counts.entries()].filter(([, count]) => count > 1)
 check(`注入 CSS 共 ${rules.length} 条规则，无整条重复`, duplicated.length === 0,
   duplicated.map(([rule, count]) => `${count}× ${rule}`).join(' | '))
 
+/* ── r6 深度审计：残留硬编码中文收敛（en locale 下会显示中文） ────────── */
+const readClient = (name) => readFileSync(join(root, 'src', 'client', name), 'utf8')
+const dragSrc = readClient('58b-drag-ref.js')
+const workbenchSrc = readClient('62-workbench.js')
+const chatSrc = readClient('40-chat.js')
+const editorSrc = readClient('20-editor.js')
+/* 每项 = [文件源码, 不应再出现的中文短语, 应出现的 G.t key] */
+const staleHardcoded = [
+  [dragSrc, '松手位置不在输入框内', 'ref.dropOutsideInput'],
+  [dragSrc, '插入失败：', 'ref.insertFailedReason'],
+  [dragSrc, '代码引用来自其他工作区，已按普通文本粘贴', 'ref.crossWorkspacePasted'],
+  [dragSrc, '代码引用来自其他工作区，无法在当前工作区打开', 'ref.crossWorkspaceCannotOpen'],
+  [workbenchSrc, '运行 Python 测试', 'tasks.pythonTest'],
+  [workbenchSrc, '运行全部 Go 包测试', 'tasks.goTest'],
+  [workbenchSrc, '运行 Rust 测试', 'tasks.rustTest'],
+  [chatSrc, '本地对话历史保存失败', 'chat.saveFailed'],
+  [chatSrc, '刚刚', 'session.relative.justNow'],
+  [chatSrc, '分钟前', 'session.relative.minutes'],
+  [chatSrc, '小时前', 'session.relative.hours'],
+  [chatSrc, '响应超时：长时间没有收到 AI 回复，请重试。', 'chat.watchdogTimeout'],
+  [editorSrc, "'新名字'", 'problems.renamePlaceholder'],
+]
+for (const [src, phrase, key] of staleHardcoded) {
+  check(`硬编码中文已收敛：${phrase} → ${key}`,
+    !src.includes(phrase) && src.includes(`G.t('${key}'`),
+    `phrase=${src.includes(phrase)} key=${src.includes(`G.t('${key}'`)}`)
+}
+/* 新增 key 必须进 DICT 且 EN 纯英文 */
+const r6Keys = [...new Set(staleHardcoded.map(([, , key]) => key))]
+const r6Dirty = r6Keys.filter((key) => !zhSet.has(key) || !enSet.has(key) || chinese.test(enValues.get(key) ?? ''))
+check(`r6 新增 ${r6Keys.length} 个 key 均入 DICT 且 EN 纯英文`, r6Dirty.length === 0, r6Dirty.join(','))
+
 console.log(`\n${failed === 0 ? 'PASS' : 'FAIL'}  ${passed} passed, ${failed} failed`)
 if (failed > 0) process.exitCode = 1

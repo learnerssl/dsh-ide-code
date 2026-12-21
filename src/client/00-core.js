@@ -12,10 +12,10 @@ G.BUILD = 'dev'
 G.PANEL_ID = 'ide-code'
 /** 快捷提问文案：内置 ChatPanel 与停靠会话共用同一来源，保证同一按钮生成同一 prompt。 */
 G.IDE_CHAT_QUICK_PROMPTS = [
-  { key: 'explain', labelKey: 'chat.quickExplain', prompt: '请解释我提供的这段代码：它做了什么、关键逻辑是什么、有哪些需要注意的边界情况。' },
-  { key: 'bug', labelKey: 'chat.quickBug', prompt: '请检查我提供的这段代码可能存在的问题（bug、边界条件、性能、可读性），并给出修改建议。' },
-  { key: 'comment', labelKey: 'chat.quickComment', prompt: '请为我提供的这段代码补充简洁清晰的中文注释，直接给出注释后的完整代码。' },
-  { key: 'refactor', labelKey: 'chat.quickRefactor', prompt: '请给出我提供的这段代码的重构建议，并给出重构后的完整代码。' },
+  { key: 'explain', labelKey: 'chat.quickExplain', get prompt() { return G.t('chat.quickExplainPrompt') } },
+  { key: 'bug', labelKey: 'chat.quickBug', get prompt() { return G.t('chat.quickBugPrompt') } },
+  { key: 'comment', labelKey: 'chat.quickComment', get prompt() { return G.t('chat.quickCommentPrompt') } },
+  { key: 'refactor', labelKey: 'chat.quickRefactor', get prompt() { return G.t('chat.quickRefactorPrompt') } },
 ]
 /** 从哪个工作区点进来的（工作区菜单/节点按钮写入，App 启动时消费）。 */
 G.pendingEntryWorkspace = null
@@ -367,6 +367,8 @@ const DICT_ZH = {
   'app.chooseFolder': '选择文件夹',
   'app.manualPath': '或直接输入路径',
   'app.pathPlaceholder': '例如 /Users/me/workspace',
+  'app.pathPlaceholderWin': '例如 C:\\Users\\me\\workspace',
+  'app.pathRequired': '请输入工作区路径',
   'app.switchProjectUnsaved': '切换已取消：有未保存文件保存失败，当前项目保持不变',
   'activity.explorer': '资源管理器',
   'activity.search': '搜索',
@@ -710,6 +712,7 @@ const DICT_ZH = {
   'session.uiNoNewSession': '当前界面不支持新建会话',
   'session.uiNoSwitchSession': '当前界面不支持切换会话',
   'diff.unsavedFirst': '该文件有未保存修改，请先保存后再查看 diff',
+  'diff.notUtf8': '文件不是 UTF-8 编码，无法显示差异，请用外部工具查看',
   'diff.tabTitle.staged': '{name}（暂存区）',
   'diff.tabTitle.worktree': '{name}（工作树）',
   'diff.tabTitle.ai': '{name}（AI 改动）',
@@ -737,6 +740,43 @@ const DICT_ZH = {
   'emmet.unsupported': 'Emmet 包裹不支持 {language}',
   'emmet.unknownLanguage': '该语言',
   'emmet.selectFirst': '先选中要包裹的内容',
+  'chat.quickExplainPrompt': '请解释我提供的这段代码：它做了什么、关键逻辑是什么、有哪些需要注意的边界情况。',
+  'chat.quickBugPrompt': '请检查我提供的这段代码可能存在的问题（bug、边界条件、性能、可读性），并给出修改建议。',
+  'chat.quickCommentPrompt': '请为我提供的这段代码补充简洁清晰的中文注释，直接给出注释后的完整代码。',
+  'chat.quickRefactorPrompt': '请给出我提供的这段代码的重构建议，并给出重构后的完整代码。',
+  'chat.notReady': '未就绪',
+  'chat.emptyReply': '（模型没有返回内容）',
+  'chat.stopped': '（已停止）',
+  'chat.ctrlHint': 'Enter 发送 · Shift+Enter 换行',
+  'chat.openFileHint': '打开文件后可附带上下文',
+  'chat.newConversation': '新对话',
+  'chat.clearHint': '清空当前对话',
+  'problems.renameEmpty': '名字不能为空',
+  'problems.renameInvalidChars': '只能包含字母、数字、下划线，且不能以数字开头',
+  'problems.renameReservedName': '{word} 是伪变量或语言关键字，不能作为新名字',
+  'ref.dropOutsideInput': '松手位置不在输入框内，未插入',
+  'ref.insertFailedReason': '插入失败：{reason}',
+  'ref.lineSingle': '{a} 行',
+  'ref.lineRange': '{a}-{b} 行',
+  'ref.reason.noSession': '找不到当前会话 id',
+  'ref.reason.noSessions': 'sessions 服务不可用',
+  'ref.reason.noConversation': 'conversation 服务不可用',
+  'ref.reason.scopeMissing': 'sessions.scope({id}) 为空',
+  'ref.reason.inputMissing': 'conversation.input.for(...) 为空',
+  'ref.reason.parseFailed': '门面解析异常：{detail}',
+  'ref.reason.insertReturnedFalse': 'insertReference/insertText 都返回 false',
+  'ref.reason.insertException': '插入异常：{detail}',
+  'ref.reason.noInput': '输入框不可用',
+  'ref.crossWorkspacePasted': '代码引用来自其他工作区，已按普通文本粘贴',
+  'ref.crossWorkspaceCannotOpen': '代码引用来自其他工作区，无法在当前工作区打开',
+  'tasks.pythonTest': '运行 Python 测试',
+  'tasks.goTest': '运行全部 Go 包测试',
+  'tasks.rustTest': '运行 Rust 测试',
+  'chat.saveFailed': '本地对话历史保存失败：浏览器存储空间不足。',
+  'chat.contentTruncated': '（内容过长，已截断）',
+  'api.requestFailed': '请求失败（HTTP {status}）',
+  'chat.watchdogTimeout': '响应超时：长时间没有收到 AI 回复，请重试。',
+  'problems.renamePlaceholder': '新名字',
 }
 
 const DICT_EN = {
@@ -993,6 +1033,8 @@ const DICT_EN = {
   'app.chooseFolder': 'Choose folder',
   'app.manualPath': 'Or type a path',
   'app.pathPlaceholder': 'e.g. /Users/me/workspace',
+  'app.pathPlaceholderWin': 'e.g. C:\\Users\\me\\workspace',
+  'app.pathRequired': 'Enter a workspace path',
   'app.switchProjectUnsaved': 'Project switch cancelled: an unsaved file could not be saved; keeping the current project',
   'activity.explorer': 'Explorer',
   'activity.search': 'Search',
@@ -1336,6 +1378,7 @@ const DICT_EN = {
   'session.uiNoNewSession': 'This UI does not support starting a new session',
   'session.uiNoSwitchSession': 'This UI does not support switching sessions',
   'diff.unsavedFirst': 'This file has unsaved changes. Save it before viewing the diff.',
+  'diff.notUtf8': 'File is not UTF-8 encoded; diff cannot be shown. Open it with an external tool.',
   'diff.tabTitle.staged': '{name} (staged)',
   'diff.tabTitle.worktree': '{name} (worktree)',
   'diff.tabTitle.ai': '{name} (AI changes)',
@@ -1363,6 +1406,43 @@ const DICT_EN = {
   'emmet.unsupported': 'Emmet wrap is not supported for {language}',
   'emmet.unknownLanguage': 'this language',
   'emmet.selectFirst': 'Select the content to wrap first',
+  'chat.quickExplainPrompt': 'Explain the code I provided: what it does, its key logic, and any edge cases to watch for.',
+  'chat.quickBugPrompt': 'Review the code I provided for potential issues (bugs, edge cases, performance, readability) and suggest fixes.',
+  'chat.quickCommentPrompt': 'Add concise, clear comments to the code I provided and return the full commented code.',
+  'chat.quickRefactorPrompt': 'Suggest a refactor for the code I provided and return the full refactored code.',
+  'chat.notReady': 'Not ready',
+  'chat.emptyReply': '(The model returned no content)',
+  'chat.stopped': '(Stopped)',
+  'chat.ctrlHint': 'Enter to send · Shift+Enter for a new line',
+  'chat.openFileHint': 'Open a file to attach context',
+  'chat.newConversation': 'New conversation',
+  'chat.clearHint': 'Clear the current conversation',
+  'problems.renameEmpty': 'Name cannot be empty',
+  'problems.renameInvalidChars': 'Only letters, digits and underscores are allowed, and it cannot start with a digit',
+  'problems.renameReservedName': '{word} is a pseudo-variable or language keyword and cannot be used as a name',
+  'ref.dropOutsideInput': 'Released outside the input box; nothing inserted',
+  'ref.insertFailedReason': 'Insert failed: {reason}',
+  'ref.lineSingle': 'line {a}',
+  'ref.lineRange': 'lines {a}-{b}',
+  'ref.reason.noSession': 'current session id not found',
+  'ref.reason.noSessions': 'sessions service unavailable',
+  'ref.reason.noConversation': 'conversation service unavailable',
+  'ref.reason.scopeMissing': 'sessions.scope({id}) is empty',
+  'ref.reason.inputMissing': 'conversation.input.for(...) is empty',
+  'ref.reason.parseFailed': 'facade resolution error: {detail}',
+  'ref.reason.insertReturnedFalse': 'insertReference/insertText both returned false',
+  'ref.reason.insertException': 'insert error: {detail}',
+  'ref.reason.noInput': 'input box unavailable',
+  'ref.crossWorkspacePasted': 'Code reference is from another workspace; pasted as plain text',
+  'ref.crossWorkspaceCannotOpen': 'Code reference is from another workspace; cannot open in the current workspace',
+  'tasks.pythonTest': 'Run Python tests',
+  'tasks.goTest': 'Run all Go packages',
+  'tasks.rustTest': 'Run Rust tests',
+  'chat.saveFailed': 'Failed to save local chat history: browser storage is full.',
+  'chat.contentTruncated': '(content truncated)',
+  'api.requestFailed': 'Request failed (HTTP {status})',
+  'chat.watchdogTimeout': 'Response timed out: no AI reply for a long time. Please retry.',
+  'problems.renamePlaceholder': 'New name',
 }
 
 G.translate = function translate(key, params) {
@@ -1464,10 +1544,10 @@ G.api = async function api(method, body, signal) {
   try {
     payload = await response.json()
   } catch {
-    throw new Error(`请求失败（HTTP ${response.status}）`)
+    throw new Error(G.t('api.requestFailed', { status: response.status }))
   }
   if (!response.ok || payload.ok !== true) {
-    const error = new Error(payload?.error?.message ?? `请求失败（HTTP ${response.status}）`)
+    const error = new Error(payload?.error?.message ?? G.t('api.requestFailed', { status: response.status }))
     error.code = payload?.error?.code
     throw error
   }
@@ -1498,7 +1578,7 @@ G.stream = function stream(method, body, onEvent, onEnd) {
         signal: controller.signal,
       })
       if (!response.ok || response.body === null) {
-        let message = `请求失败（HTTP ${response.status}）`
+        let message = G.t('api.requestFailed', { status: response.status })
         try {
           const payload = await response.json()
           message = payload?.error?.message ?? message

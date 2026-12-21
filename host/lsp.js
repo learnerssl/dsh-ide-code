@@ -30,6 +30,8 @@ const requireFromHere = createRequire(import.meta.url)
 
 /** `${server}\u0000${root}` → session */
 const sessions = new Map()
+/* 单条 LSP 消息体上限：超过即视为非法/损坏流，避免 Content-Length 伪造导致 buffer 无限膨胀 OOM */
+const MAX_LSP_MESSAGE = 64 * 1024 * 1024
 const installPromises = new Map()
 
 /** 用户自备语言服务命令/参数；默认 ~/.dsh/ide-code/language-servers.json。 */
@@ -249,6 +251,7 @@ class JsonRpcClient {
   }
 
   onData(chunk) {
+    if (this.closed) return
     this.buffer = Buffer.concat([this.buffer, chunk])
     for (;;) {
       const headerEnd = this.buffer.indexOf('\r\n\r\n')
@@ -260,6 +263,14 @@ class JsonRpcClient {
         continue
       }
       const length = Number(lengthMatch[1])
+      /* Content-Length 无上限会让损坏/伪造的头部把 buffer 撑到 OOM；stderr 早有 16000 上限，这里对齐 */
+      if (!Number.isSafeInteger(length) || length < 0 || length > MAX_LSP_MESSAGE) {
+        /* fail() 只拒绝 pending、不清 buffer 也不杀进程；不清空且不留守卫，坏头会随每个 chunk 反复触发并撑爆 buffer。 */
+        this.buffer = Buffer.alloc(0)
+        killProcessTree(this.child)
+        this.fail(new ApiError('lsp-error', `语言服务消息长度非法：${lengthMatch[1]}`, 500))
+        return
+      }
       const total = headerEnd + 4 + length
       if (this.buffer.length < total) return
       const body = this.buffer.subarray(headerEnd + 4, total).toString('utf8')

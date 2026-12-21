@@ -1253,15 +1253,21 @@ test('TS 依赖预加载跨项目切换后不创建/写入旧 root model，缓�
     isCurrent: () => !stale && sourceAlive,
   })
   await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(pendingReads.length, 1, '应发出延迟的 fs.read')
-  assert.equal(pendingReads[0].method, 'fs.read')
+  assert.equal(pendingReads.length, 1, '应发出延迟的 fs.mtimes 批量探测')
+  assert.equal(pendingReads[0].method, 'fs.mtimes')
   assert.equal(pendingReads[0].body.root, '/old-root')
+  /* 批量探测命中后才会逐个 fs.read；这里让所有候选都存在。 */
+  pendingReads[0].resolve({ files: Object.fromEntries(pendingReads[0].body.paths.map((p) => [p, { missing: false }])) })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(pendingReads.length, 2, '应发出延迟的 fs.read')
+  assert.equal(pendingReads[1].method, 'fs.read')
+  assert.equal(pendingReads[1].body.root, '/old-root')
   /* 模拟项目切换：旧 root 代次失效，模型被回收，旧 set 清空。 */
   stale = true
   sourceAlive = false
   preloadModels.clear()
   seen.clear()
-  pendingReads[0].resolve({ content: 'export const x = 1\n', language: 'typescript' })
+  pendingReads[1].resolve({ content: 'export const x = 1\n', language: 'typescript' })
   await running
   assert.equal(models.size, 0, '旧 root 的 model 回收后不得重新创建孤儿 model')
   assert.equal(created.length, 0, '不得为旧 root 调用 createModel')

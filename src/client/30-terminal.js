@@ -819,11 +819,9 @@ function IdeTerminalView(props) {
         retryTimer = null
       }
       attempts += 1
-      if (attempts > 8) {
-        writeNoticeLine(t('common.error'))
-        return
-      }
-      const delay = Math.min(5000, 400 * attempts)
+      /* 不再硬停摆：Host/SSE 短暂故障恢复后原实现永久不再重试、输入一直失败。
+         延迟封顶 5s 持续重试；ready 时 attempts 会清零。 */
+      const delay = Math.min(5000, 400 * Math.min(attempts, 13))
       retryTimer = window.setTimeout(() => {
         retryTimer = null
         if (disposed || settled || fatal || streamEnded) return

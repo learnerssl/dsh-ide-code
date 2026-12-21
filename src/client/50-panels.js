@@ -2023,8 +2023,11 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     void act(async () => {
       /* git 给出的路径相对仓库根；工作区根下有多个仓库时要先拼回工作区相对路径，
          否则多仓场景会读错文件（或直接读不到） */
-      const repoPath = typeof target.repo === 'string' ? target.repo.replace(/\\/g, '/').replace(/\/+$/u, '') : ''
-      const basePath = typeof root === 'string' ? root.replace(/\\/g, '/').replace(/\/+$/u, '') : ''
+      /* 反斜杠只在 Windows 是分隔符；POSIX 下是合法文件名字面量，不能归一。 */
+      const isWin = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform()
+      const norm = (s) => isWin ? s.replace(/\\/g, '/') : s
+      const repoPath = typeof target.repo === 'string' ? norm(target.repo).replace(/\/+$/u, '') : ''
+      const basePath = typeof root === 'string' ? norm(root).replace(/\/+$/u, '') : ''
       const filePath = repoPath !== '' && basePath !== '' && repoPath !== basePath && repoPath.startsWith(`${basePath}/`)
         ? `${repoPath.slice(basePath.length + 1)}/${target.path}`
         : target.path
@@ -2036,7 +2039,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       if (merged === null) {
         /* 写盘成功但 stage 失败后的重试：文件已无冲突标记，直接暂存当前确认的冲突路径；
            标记残缺（被截断）仍拒绝暂存 */
-        if (/^<{7}( |$)/mu.test(String(read.content ?? ''))) throw new Error(t('git.conflictNone'))
+        /* BOM 与 resolveConflictText 同口径去掉后再检测，否则 BOM 挡住行首、残缺标记会被误放行暂存 */
+        if (/^<{7}( |$)/mu.test(String(read.content ?? '').replace(/^\uFEFF/, ''))) throw new Error(t('git.conflictNone'))
       } else {
         await G.api('fs.write', { root, path: filePath, content: merged, expectedRevision: read.revision })
       }

@@ -15,6 +15,11 @@ G.installDialogLayerWatch = function installDialogLayerWatch(ctx) {
     if (el.getAttribute('role') !== 'dialog' || el.getAttribute('aria-modal') !== 'true') return false
     if (el.closest('.ide-root') !== null) return false
     if (el.closest('#ide-portal-root') !== null) return false
+    /* 官方弹窗关闭时可能只切 display:none 而保留节点；不可见的弹窗不算打开，
+       否则停靠层一直被压低、html[data-ide-external-modal] 一直挂着。 */
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false
+    const style = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null
+    if (style !== null && (style.display === 'none' || style.visibility === 'hidden')) return false
     return true
   }
 

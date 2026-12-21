@@ -1,5 +1,26 @@
 # 更新日志
 
+## 1.18.5（2026-12-21）
+
+### 修复
+
+- **数据完整性**：工作树 diff 输入后立即「暂存当前文件」先落盘再暂存，避免暂存旧内容丢改动；暂存期间若用户继续输入，保留新缓冲与标签，不再随标签关闭丢字。`ai.turnBegin` 的 `gitOut` 剔除 `GIT_DIR` 等重定向变量，避免快照指向错误仓库/index。
+- **双端兼容**：`format.applyEol` 双向归一（裸 CR/CRLF/LF 互转且幂等），避免 Windows 项目 LF 原文被反转；`fs.list` 指向目录的软链按目标判为目录；`git.lineHistory` 不再 trim 首尾空格文件名；冲突合并接受 UTF-8 BOM 文件；POSIX 下反斜杠是合法文件名字面量，路径归一按平台守卫；`.pyi` 类型存根映射到 `python`。
+- **稳定性**：终端断线重连不再 8 次后永久停摆；终端命令携带发起工作区 root，切工作区后丢弃异 root 命令；`open-with` 的 `open.ack` 失败时不再提前记账导致文件永远打不开；空回复占位不再作为真实历史发给下一轮；隐藏的外部弹窗不再被判为打开；Git 状态缓存在途旧响应不再回写。
+- **Git 与外部进程**：`git()` 与 `gitSpawn()` 输出超过上限立即杀进程树并报错；`gitSpawn` 继承环境剔除六个 `GIT_*` 定位变量；语言服务非法/超大 `Content-Length` 立即终止会话，避免 buffer 膨胀。
+- **非 UTF-8 文件**：`fs.search` 跳过 GBK/UTF-16 文件并计入 `skippedBinary`，不再搜不到中文或把预览显示成乱码；`git.show` 返回 `notUtf8`，差异视图遇非 UTF-8 文件拒绝打开并提示，不再整篇误判为改动。
+- **编辑器**：文本 SVG 不再被图片预览层盖住；调色板变化不再重建 DiffEditor、丢失滚动位置；AI 回合软链快照给出准确提示而非「快照已损坏」；诊断跳转同行按列；diff 标签不再被误清理；`IdeHeaderEntry` 裸 `t` 引用改为 `G.t`；`parseBracket` 两循环加长度上界防 O(n²)。
+- **英文文案与无障碍**：快速提示/聊天标签/重命名错误等残留文案走 `G.t`，`DICT_ZH` / `DICT_EN` 键集合对称、英文值为纯英文；路径必填提示、Windows 路径占位符、HTTP 请求失败、引用行号、消息截断提示统一走 `G.t`；列选择快捷键键位改为英文 `drag`；快速打开/命令面板/任务选择器补 dialog/listbox/option 语义与 `aria-activedescendant`；图标按钮 aria 随状态更新。
+- **易用性**：快速打开/命令面板方向键与 Esc 在输入法组字期不再误触发。
+
+### 性能
+
+- TS/JS 依赖预加载先用 `fs.mtimes` 批量筛存在项，最多 330 次 `fs.read` 往返降为 ≤4 次批量 stat + 命中数；批量失败自动退回逐个读取。`gitSpawn` stdout/stderr 有 `MAX_BUFFER` 上限；`parseBracket` 有长度上界。
+
+### 测试
+
+- 新增 `selftest-deep-audit-r5`、`selftest-deep-audit-r8`、`selftest-deep-audit-r9`（含 GBK 文件在 `fs.search` / `git.show` 下的真实行为断言）、`selftest-deep-audit-r10` 四个回归套件，`npm test` 由 43 组增至 48 组，全绿。
+
 ## 1.18.4（2026-12-21）
 
 ### 修复

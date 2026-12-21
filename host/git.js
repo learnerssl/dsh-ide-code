@@ -9,10 +9,29 @@ import { mkdir, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
-import { moveToTrash } from './fs.js'
+import { isUtf8, moveToTrash } from './fs.js'
 import { killProcessTree } from './process-utils.js'
 
 const MAX_BUFFER = 32 * 1024 * 1024
+
+/**
+ * 构造 git 子进程环境：剔除会重定向仓库/index/对象的继承变量。
+ * 宿主从 GUI 启动，process.env 可能带入 GIT_DIR / GIT_WORK_TREE 等（例如从别的 git 上下文启动），
+ * 若不剔除，UI 里的 commit/add 会静默写到另一个仓库或外部 index，造成数据错乱。
+ * 所有 git 调用统一走这里，保证 -C root 真正决定目标仓库。
+ */
+const GIT_REDIRECT_KEYS = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+]
+function gitEnv() {
+  const env = { ...process.env }
+  for (const key of GIT_REDIRECT_KEYS) delete env[key]
+  env.GIT_TERMINAL_PROMPT = '0'
+  env.GIT_OPTIONAL_LOCKS = '1'
+  env.LC_ALL = 'C'
+  return env
+}
 
 /** 路径是否位于 root 内（Windows 盘符/斜杠/大小写可能不一致，统一 resolve 后比较）。 */
 function within(root, target) {
@@ -96,9 +115,11 @@ async function parseWorktreeList(text) {
   }))
 }
 
-/** 仓库相对路径：拒绝绝对路径、驱动器名、反斜杠、空段与 `..` 段；文件名里的 `..` 合法。 */
+/** 仓库相对路径：拒绝绝对路径、驱动器名、Windows 分隔符、空段与 `..` 段；文件名里的 `..` 与 POSIX 字面反斜杠合法。 */
 function isGitPath(path) {
-  if (typeof path !== 'string' || path === '' || path.includes('\0') || path.includes('\\')) return false
+  if (typeof path !== 'string' || path === '' || path.includes('\0')) return false
+  /* 反斜杠仅在 Windows 是分隔符；POSIX 下是合法文件名字面量，git pathspec 由 literal() 保护。 */
+  if (process.platform === 'win32' && path.includes('\\')) return false
   if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return false
   return !path.split('/').some((part) => part === '..')
 }
@@ -145,7 +166,7 @@ function scopePathspec(ctx) {
 async function git(root, args, timeout = 30_000) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn('git', ['-C', root, ...args], {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' },
+      env: gitEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     })
@@ -204,13 +225,14 @@ async function git(root, args, timeout = 30_000) {
 function gitSpawn(root, args, input, timeout = 30_000) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn('git', ['-C', root, ...args], {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' },
+      env: gitEnv(),
       stdio: ['pipe', 'pipe', 'pipe'],
       // detached 让 POSIX 上超时 killProcessTree 能对进程组发信号，连带 git 派生的 ssh/凭据 helper
       detached: process.platform !== 'win32',
     })
     const out = []
     const err = []
+    let bytes = 0
     let settled = false
     const finish = (error, value) => {
       if (settled) return
@@ -223,8 +245,21 @@ function gitSpawn(root, args, input, timeout = 30_000) {
       killProcessTree(child)
       finish(new ApiError('git-failed', 'git 操作超时，请重试', 400))
     }, timeout)
-    child.stdout.on('data', (chunk) => out.push(chunk))
-    child.stderr.on('data', (chunk) => err.push(chunk))
+    const tooLarge = () => {
+      clearTimeout(timer)
+      killProcessTree(child)
+      finish(new ApiError('git-failed', `git 输出超过 ${MAX_BUFFER} 字节`, 400))
+    }
+    child.stdout.on('data', (chunk) => {
+      bytes += chunk.length
+      if (bytes > MAX_BUFFER) { tooLarge(); return }
+      out.push(chunk)
+    })
+    child.stderr.on('data', (chunk) => {
+      bytes += chunk.length
+      if (bytes > MAX_BUFFER) { tooLarge(); return }
+      err.push(chunk)
+    })
     child.stdin.on('error', () => { /* git 提前退出时忽略 EPIPE，错误以 close 的 stderr 为准 */ })
     child.on('error', (error) => {
       clearTimeout(timer)
@@ -653,19 +688,24 @@ export function register(router, env) {
     const gitPath = toGitPath(ctx, path)
     if (gitPath === undefined) throw badRequest('path is invalid')
     const rev = body.rev === 'head' ? 'HEAD:' : ':'
-    let text = ''
+    let bytes = null
     let missing = false
     try {
-      text = await git(ctx.root, ['show', `${rev}${gitPath}`], 30_000)
+      /* 取原始字节再判 UTF-8：git() 直接 toString('utf8') 会把 GBK 文件解成乱码，diff 一侧整篇误判为改动 */
+      bytes = await gitSpawn(ctx.root, ['show', `${rev}${gitPath}`], Buffer.alloc(0), 30_000)
     } catch {
       missing = true
-      text = ''
     }
-    if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) {
-      return { text: '', missing: false, binary: true, tooLarge: true }
+    if (bytes === null) {
+      return { text: '', missing: true, binary: false, tooLarge: false, notUtf8: false }
     }
-    const binary = text.includes('\u0000')
-    return { text: binary ? '' : text, missing, binary, tooLarge: false }
+    if (bytes.length > 2 * 1024 * 1024) {
+      return { text: '', missing: false, binary: true, tooLarge: true, notUtf8: false }
+    }
+    const binary = bytes.includes(0)
+    const notUtf8 = !binary && isUtf8(bytes) !== true
+    const text = binary || notUtf8 ? '' : bytes.toString('utf8')
+    return { text, missing, binary, tooLarge: false, notUtf8 }
   })
 
   /** 撤销指定文件的未暂存改动；未跟踪的新文件没有 HEAD 版本，直接删除文件。 */
@@ -932,8 +972,9 @@ export function register(router, env) {
   router.method('git.lineHistory', async (body) => {
     const project = await projectOf(env, body)
     /* 前端传工作区相对路径；仓库根由文件所在目录自己推导，嵌套仓库不需要前端再传 repo */
-    const wsPath = typeof body.path === 'string' ? body.path.trim() : ''
-    if (wsPath === '') throw badRequest('path is required')
+    /* 首尾空格在 POSIX 是合法文件名字符，trim 会把路径改成另一个文件；仅按是否全空白判空 */
+    const wsPath = typeof body.path === 'string' ? body.path : ''
+    if (wsPath.trim() === '') throw badRequest('path is required')
     const abs = resolve(join(project.root, wsPath))
     if (abs === project.root || !within(project.root, abs)) throw badRequest('path 不在当前工作区内')
     const toplevelText = (await git(dirname(abs), ['rev-parse', '--show-toplevel']).catch(() => '')).trim()

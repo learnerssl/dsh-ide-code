@@ -544,7 +544,18 @@ const clientFactory = new Function(
     ChatPanel: G.ChatPanel,
   }\n`,
 )
-const stubG = { ChatPanel: null }
+const stubG = {
+  ChatPanel: null,
+  t: (key, params) => {
+    const dict = {
+      'session.relative.justNow': '刚刚',
+      'session.relative.minutes': '{n} 分钟前',
+      'session.relative.hours': '{n} 小时前',
+      'chat.contentTruncated': '（内容过长，已截断）',
+    }
+    return params === undefined ? dict[key] ?? key : String(dict[key] ?? key).replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m))
+  },
+}
 const client = clientFactory(
   stubG,
   () => null,

@@ -29,7 +29,9 @@
     function parseBracket(text, i) {
       let depth = 0
       let j = i
-      for (; j < text.length; j++) {
+      /* 未闭合的 '[' 必须有上界，否则 O(n²) 全段扫描；句子级链接不可能跨越 4096 字符 */
+      const labelEnd = Math.min(text.length, i + 4096)
+      for (; j < labelEnd; j++) {
         const ch = text[j]
         if (ch === '\\') { j++; continue }
         if (ch === '[') depth++
@@ -38,12 +40,14 @@
           if (depth === 0) break
         }
       }
-      if (j >= text.length || text[j + 1] !== '(') return null
+      if (j >= labelEnd || text[j + 1] !== '(') return null
       const label = text.slice(i + 1, j)
       let k = j + 2
       let parens = 0
       let end = -1
-      for (; k < text.length; k++) {
+      /* 同理，目标地址扫描也要有上界 */
+      const destEnd = Math.min(text.length, k + 4096)
+      for (; k < destEnd; k++) {
         const ch = text[k]
         if (ch === '\\') { k++; continue }
         if (ch === '(') parens++

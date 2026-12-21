@@ -86,7 +86,10 @@ G.pickerFilter = function pickerFilter(items, query, mode) {
  * 标记不完整（例如文件被截断）也返回 null，绝不写回半截内容。
  */
 G.resolveConflictText = function resolveConflictText(text, choice) {
-  const source = String(text ?? '')
+  const raw = String(text ?? '')
+  /* Windows 带 BOM 的冲突文件：^\uFEFF 会挡住 ^<{7}，导致整块被判为无冲突、原样 stage 未合并内容 */
+  const bom = raw.charCodeAt(0) === 0xFEFF ? '\uFEFF' : ''
+  const source = bom === '' ? raw : raw.slice(1)
   if (!/^<{7}( |$)/mu.test(source)) return null
   const out = []
   let ours = []
@@ -128,7 +131,7 @@ G.resolveConflictText = function resolveConflictText(text, choice) {
     else if (mode !== 'base') out.push(line)
   }
   if (mode !== 'text') return null
-  return out.join('\n')
+  return bom + out.join('\n')
 }
 
 /**
@@ -205,9 +208,10 @@ G.taskItemsFromProject = function taskItemsFromProject(input) {
     add({ id: `make ${target}`, label: `make · ${target}`, detail: makefileName })
   }
 
+  const fsWin = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
   const manifests = Array.isArray(options.manifests) ? options.manifests : []
   for (const manifest of manifests) {
-    const relPath = typeof manifest?.path === 'string' ? manifest.path.replace(/\\/g, '/') : ''
+    const relPath = typeof manifest?.path === 'string' ? (fsWin ? manifest.path.replace(/\\/g, '/') : manifest.path) : ''
     if (relPath === '' || relPath === 'package.json' || !/(^|\/)package\.json$/.test(relPath)) continue
     if (relPath.split('/').includes('node_modules')) continue
     let pkg = null
@@ -234,17 +238,17 @@ G.taskItemsFromProject = function taskItemsFromProject(input) {
   }
 
   const files = Array.isArray(options.files)
-    ? options.files.filter((path) => typeof path === 'string' && path !== '').map((path) => path.replace(/\\/g, '/'))
+    ? options.files.filter((path) => typeof path === 'string' && path !== '').map((path) => fsWin ? path.replace(/\\/g, '/') : path)
     : []
   const hasRoot = (name) => files.includes(name)
   const hasPython = files.some((path) => path.endsWith('.py'))
     || ['pyproject.toml', 'pytest.ini', 'tox.ini', 'setup.cfg', 'setup.py'].some(hasRoot)
   if (hasPython) {
     const python = typeof G.isMacPlatform === 'function' && G.isMacPlatform() ? 'python3' : 'python'
-    add({ id: `${python} -m pytest`, label: 'pytest', detail: '运行 Python 测试' })
+    add({ id: `${python} -m pytest`, label: 'pytest', detail: G.t('tasks.pythonTest') })
   }
-  if (hasRoot('go.mod')) add({ id: 'go test ./...', label: 'go test', detail: '运行全部 Go 包测试' })
-  if (hasRoot('Cargo.toml')) add({ id: 'cargo test', label: 'cargo test', detail: '运行 Rust 测试' })
+  if (hasRoot('go.mod')) add({ id: 'go test ./...', label: 'go test', detail: G.t('tasks.goTest') })
+  if (hasRoot('Cargo.toml')) add({ id: 'cargo test', label: 'cargo test', detail: G.t('tasks.rustTest') })
   return items
 }
 
@@ -368,6 +372,8 @@ G.PickerOverlay = function PickerOverlay(props) {
   }
 
   const onKeyDown = (event) => {
+    /* 输入法候选窗里的方向键/Esc 属于候选操作，不能改选中项或关弹层 */
+    if (G.isImeEnter(event)) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setIndex(filtered.length === 0 ? 0 : (active + 1) % filtered.length)
@@ -405,6 +411,9 @@ G.PickerOverlay = function PickerOverlay(props) {
       {
         ref: dialogRef,
         className: 'ide-branch-dialog',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': props.title ?? '',
         style: { width: 'min(640px, 92vw)', maxHeight: '64vh', display: 'flex', flexDirection: 'column' },
         onMouseDown: (event) => event.stopPropagation(),
       },
@@ -424,6 +433,10 @@ G.PickerOverlay = function PickerOverlay(props) {
         autoFocus: true,
         spellCheck: false,
         placeholder: props.placeholder ?? '',
+        role: 'combobox',
+        'aria-expanded': 'true',
+        'aria-controls': 'ide-picker-list',
+        'aria-activedescendant': active >= 0 ? `ide-picker-opt-${active}` : undefined,
         value: query,
         onInput: (event) => {
           const next = event.target.value
@@ -444,7 +457,7 @@ G.PickerOverlay = function PickerOverlay(props) {
         : null,
       h(
         'div',
-        { ref: listRef, style: { overflowY: 'auto', padding: '0 6px 8px' } },
+        { id: 'ide-picker-list', ref: listRef, role: 'listbox', style: { overflowY: 'auto', padding: '0 6px 8px' } },
         ...filtered.flatMap((item, itemIndex) => {
           const rows = []
           const group = typeof item.group === 'string' ? item.group : ''
@@ -456,6 +469,9 @@ G.PickerOverlay = function PickerOverlay(props) {
             'div',
             {
               key: item.key ?? item.id ?? `${itemIndex}`,
+              id: `ide-picker-opt-${itemIndex}`,
+              role: 'option',
+              'aria-selected': itemIndex === active ? 'true' : 'false',
               'data-index': itemIndex,
               'data-active': itemIndex === active ? 'true' : undefined,
               onClick: () => pick(item),
