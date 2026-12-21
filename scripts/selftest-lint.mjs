@@ -192,6 +192,33 @@ try {
   check('修改 shared-config.mjs 后 fix 使用新规则', observed !== null && observed.fixAfterShared?.fixed === false && observed.fixAfterShared?.content === 'console.log(1)\n', JSON.stringify(observed?.fixAfterShared))
   check('修改根配置仍使缓存失效', observed !== null && JSON.stringify(observed.afterRoot) === JSON.stringify(['no-alert']), JSON.stringify(observed?.afterRoot))
 
+  const legacyProject = join(tmp, 'eslint-legacy')
+  mkdirSync(legacyProject)
+  writeFileSync(join(legacyProject, '.eslintrc.json'), JSON.stringify({ root: true, parserOptions: { ecmaVersion: 2022 }, rules: { 'no-debugger': 'error' } }))
+  writeFileSync(join(legacyProject, 'a.js'), 'debugger\n')
+  const legacyRunner = join(tmp, 'legacy-eslint-runner.mjs')
+  writeFileSync(legacyRunner, [
+    'import { writeFileSync } from "node:fs"',
+    'const { diagnose } = await import(process.env.LINT_MODULE_URL)',
+    'const project = process.argv[2]',
+    'const env = { projects: { ensure: (root) => ({ root }) } }',
+    "const source = 'debugger\\n'",
+    'const codes = (r) => r.diagnostics.map((d) => d.code)',
+    'const before = codes(await diagnose({ root: project, path: "a.js", content: source }, env))',
+    "writeFileSync(project + '/.eslintignore', 'a.js\\n')",
+    'const after = codes(await diagnose({ root: project, path: "a.js", content: source }, env))',
+    'process.stdout.write(JSON.stringify({ before, after }))',
+    '',
+  ].join('\n'))
+  const legacyRun = spawnSync(process.execPath, [legacyRunner, legacyProject], { env, encoding: 'utf8', timeout: 30_000 })
+  let legacy = null
+  try { legacy = JSON.parse(legacyRun.stdout) } catch {}
+  check('编辑 .eslintignore 后诊断反映新忽略规则', legacyRun.status === 0 && JSON.stringify(legacy?.before) === JSON.stringify(['no-debugger']) && Array.isArray(legacy?.after) && legacy.after.length === 0, JSON.stringify({ status: legacyRun.status, stdout: legacyRun.stdout, stderr: legacyRun.stderr }))
+
+  const lintSrc = readFileSync(join(dirname(self), '..', 'host', 'lint.js'), 'utf8')
+  const syncDockerCalls = lintSrc.match(/spawnSyncExternal\(dockerBin\(\)/g) ?? []
+  check('lint 的 Docker 同步调用经 Windows .cmd 安全封装', syncDockerCalls.length === 7 && /spawnExternal\(dockerBin\(\)/.test(lintSrc), `sync=${syncDockerCalls.length}`)
+
   console.log(`\n${passed} passed, ${failed} failed`)
   if (failed > 0) process.exitCode = 1
 } finally {

@@ -8,7 +8,7 @@
  */
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -17,7 +17,7 @@ import { ESLint } from 'eslint'
 import ts from 'typescript'
 
 import { ApiError, badRequest } from './context.js'
-import { resolveExecutable } from './process-utils.js'
+import { resolveExecutable, spawnExternal, spawnSyncExternal } from './process-utils.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 
 const IGNORED_CODES = new Set([
@@ -251,7 +251,8 @@ function configSignature(root) {
   const parts = []
   const seen = new Set()
   const queue = []
-  for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, 'package.json']) {
+  /* .eslintignore 也参与 ESLint 实例构造：改它必须重建实例和结果缓存，否则诊断停留在旧规则 */
+  for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, '.eslintignore', 'package.json']) {
     const file = resolve(root, name)
     if (existsSync(file)) queue.push(file)
   }
@@ -539,11 +540,11 @@ let sweptOrphans = false
  */
 function sweepOrphanContainers() {
   try {
-    const listed = spawnSync(dockerBin(), ['ps', '-aq', '--filter', `label=${PHP_CONTAINER_LABEL}`], { encoding: 'utf8', timeout: 5000 })
+    const listed = spawnSyncExternal(dockerBin(), ['ps', '-aq', '--filter', `label=${PHP_CONTAINER_LABEL}`], { encoding: 'utf8', timeout: 5000 })
     if (listed.status !== 0) return
     const ids = String(listed.stdout ?? '').trim().split(/\s+/).filter((id) => id !== '')
     for (const id of ids) {
-      const owner = spawnSync(dockerBin(), ['inspect', '-f', '{{.Config.Labels.ide_host_pid}}', id], { encoding: 'utf8', timeout: 3000 })
+      const owner = spawnSyncExternal(dockerBin(), ['inspect', '-f', '{{.Config.Labels.ide_host_pid}}', id], { encoding: 'utf8', timeout: 3000 })
       if (owner.status !== 0) continue
       const pid = Number(String(owner.stdout ?? '').trim())
       if (!Number.isInteger(pid) || pid <= 0) continue
@@ -554,7 +555,7 @@ function sweepOrphanContainers() {
         alive = error?.code === 'EPERM'
       }
       if (alive) continue
-      spawnSync(dockerBin(), ['rm', '-f', id], { timeout: 10_000 })
+      spawnSyncExternal(dockerBin(), ['rm', '-f', id], { timeout: 10_000 })
     }
   } catch {
     /* Docker 不可用或权限不足：不阻塞本次 lint */
@@ -563,7 +564,7 @@ function sweepOrphanContainers() {
 
 function containerRunning() {
   try {
-    const result = spawnSync(dockerBin(), ['inspect', '-f', '{{.State.Running}}', PHP_CONTAINER], { encoding: 'utf8', timeout: 3000 })
+    const result = spawnSyncExternal(dockerBin(), ['inspect', '-f', '{{.State.Running}}', PHP_CONTAINER], { encoding: 'utf8', timeout: 3000 })
     return result.status === 0 && String(result.stdout).trim() === 'true'
   } catch {
     return false
@@ -584,7 +585,7 @@ function ensurePhpContainer() {
   }
   phpContainerState = 'starting'
   phpContainerStartedAt = Date.now()
-  const start = () => spawnSync(dockerBin(), [
+  const start = () => spawnSyncExternal(dockerBin(), [
     'run', '-d', '--rm', '--name', PHP_CONTAINER, '--label', PHP_CONTAINER_LABEL, '--label', `ide_host_pid=${process.pid}`,
     '--network', 'none', '--memory', '256m',
     '--entrypoint', 'sh', PHP_IMAGE, '-c', 'while true; do sleep 3600; done',
@@ -593,7 +594,7 @@ function ensurePhpContainer() {
     let started = start()
     if (started.status !== 0) {
       /* 同名残留只可能是本实例上一次异常启动留下的：只清自己的名字，再重建一次。 */
-      spawnSync(dockerBin(), ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
+      spawnSyncExternal(dockerBin(), ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
       started = start()
     }
     if (started.status !== 0) {
@@ -616,7 +617,7 @@ export function stopPhpContainer() {
   if (phpContainerState !== 'ready' && phpContainerState !== 'starting' && phpContainerStartedAt === 0) return
   phpContainerState = 'unknown'
   try {
-    spawnSync(dockerBin(), ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
+    spawnSyncExternal(dockerBin(), ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
   } catch {
     /* ignore */
   }
@@ -642,7 +643,7 @@ function runPhpLint(content) {
       : ['run', '--rm', '-i', '--network', 'none', '--memory', '256m', PHP_IMAGE, 'php', '-l']
     try {
       dockerCheckedAt = Date.now()
-      child = spawn(dockerBin(), args, {
+      child = spawnExternal(dockerBin(), args, {
         stdio: ['pipe', 'pipe', 'pipe'],
       })
     } catch {

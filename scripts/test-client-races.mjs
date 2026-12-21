@@ -283,6 +283,7 @@ function check(name, condition, detail) {
   const logs = { setTabs: [], setActivePath: [], setProject: [] };
   const ctx = vm.createContext({
     project: { root: '/projA' },
+    projectRef: { current: { root: '/projA' } },
     IDE_LS: { project: 'ide-code:project' },
     tabsRef: { current: [{ path: 'src/a.js', dirty: true, content: 'UNSAVED EDIT', savedContent: 'BASE', revision: 'r1', identity: 1 }] },
     editorBuffersRef: { current: buffers },

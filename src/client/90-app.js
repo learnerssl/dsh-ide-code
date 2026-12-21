@@ -1153,7 +1153,8 @@ G.IdeApp = function IdeApp(props) {
   const applyProject = useCallback(async (value) => {
     flushDraftBackupsRef.current?.()
     /* 换项目会清空缓冲与标签：先把仍脏的文件写盘；有任何一个写盘失败就中止切换，保住未保存内容 */
-    if (project !== null && project !== undefined) {
+    /* project 是 useCallback 首屏捕获的闭包值，切项目时已过期；projectRef 才是当前项目 */
+    if (projectRef.current !== null && projectRef.current !== undefined) {
       for (const tab of tabsRef.current ?? []) {
         if (tab === null || tab === undefined || tab.dirty !== true) continue
         /* 合并标签不自动写盘：草稿已备份，等用户回来确认合并结果 */

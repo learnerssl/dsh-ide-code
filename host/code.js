@@ -75,9 +75,11 @@ function extractWord(lineText, column) {
     let left = position
     while (left >= 0 && !isWord(text[left])) left -= 1
     if (left < 0) return ''
-    let right = position
-    while (right < text.length && isWord(text[right])) right += 1
-    return text.slice(left, right)
+    let start = left
+    while (start > 0 && isWord(text[start - 1])) start -= 1
+    let end = left
+    while (end < text.length && isWord(text[end])) end += 1
+    return text.slice(start, end)
   }
   let start = position
   while (start > 0 && isWord(text[start - 1])) start -= 1

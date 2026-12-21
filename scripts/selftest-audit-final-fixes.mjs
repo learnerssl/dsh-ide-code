@@ -107,5 +107,47 @@ function extractBody(src, startMarker) {
   check('切换工作区的脏对比标签也走 saveCompareRef', /saveCompareRef\.current\?\.\(tab\.path\)/.test(applyProject) && /tab\.kind === 'diff' && tab\.diff\?\.compare === true/.test(applyProject));
 }
 
+// 切项目发生在首屏渲染之后：useCallback 捕获的 project 仍是 null，projectRef 才是当前值
+{
+  const appSrc = read('src/client/90-app.js');
+  const body = extractBody(appSrc, 'const applyProject = useCallback(');
+  const saved = [];
+  const noop = () => {};
+  const ctx = {
+    flushDraftBackupsRef: { current: noop },
+    project: null,
+    projectRef: { current: { root: '/p' } },
+    tabsRef: { current: [{ path: 'a.php', dirty: true }] },
+    activePathRef: { current: 'a.php' },
+    saveFileRef: { current: async (path) => { saved.push(path); return true } },
+    saveCompareRef: { current: async () => true },
+    draftPromptRef: { current: null },
+    setModal: noop, setModalError: noop, setModalPending: noop, setBanner: noop, setBannerAction: noop,
+    G: { projectRoot: '/p', cursorStore: { set: noop } },
+    window: { clearTimeout: noop },
+    sessionSaveTimerRef: { current: null },
+    ideWorkspaceSessionKey: () => 'k',
+    buildWorkspaceSession: () => ({}),
+    sessionGenerationRef: { current: 0 },
+    restoringRootRef: { current: null },
+    restoreTaskRef: { current: null },
+    navPendingRef: { current: null },
+    syncNavAvailability: noop,
+    setProject: noop,
+    writeJson: noop,
+    IDE_LS: {},
+    setTabs: noop, setActivePath: noop, setSelection: noop,
+    selectionTimerRef: { current: null },
+    pendingSelectionRef: { current: null },
+    clearEditorBuffers: noop,
+    flushTimerRef: { current: null },
+    setGitStatus: noop, cancelSymbolSearch: noop, setPicker: noop,
+    setRefreshToken: noop, setGitRefreshToken: noop, setSshRefreshToken: noop,
+  };
+  const fn = vm.runInNewContext(`(async (value) => ${body})`, ctx);
+  const ok = await fn({ root: '/q' });
+  check('切换工作区的脏文件写盘不读陈旧 project 闭包', ok === true && saved.length === 1 && saved[0] === 'a.php', JSON.stringify(saved));
+}
+
 console.log(`\nRESULT ${passed} passed, ${failed} failed`);
 process.exitCode = failed === 0 ? 0 : 1;

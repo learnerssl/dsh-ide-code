@@ -467,6 +467,15 @@ try {
     rangeEnd: selStart + '$sel  =  2;'.length,
   })
   check('format.range touches only selected line', formatRange.content === '<?php\n$a     =     1;\n$sel = 2;\n$b     =     3;\n', JSON.stringify(formatRange.content))
+  const trailingBlankSource = '<?php\n$a     =     1;\n\n'
+  const trailingBlank = await call(router, 'format.range', {
+    root,
+    path: 'src/format-sample.php',
+    content: trailingBlankSource,
+    rangeStart: trailingBlankSource.indexOf('$a'),
+    rangeEnd: trailingBlankSource.indexOf('$a') + '$a     =     1;'.length,
+  })
+  check('format.range 保留选区外的末尾空行', trailingBlank.content === '<?php\n$a = 1;\n\n', JSON.stringify(trailingBlank.content))
   /* 全选必须与整篇结果一致，否则「有选区/无选区」会给人两套结果 */
   const formatAll = await call(router, 'format.range', { root, path: 'src/format-sample.php', content: phpSource, rangeStart: 0, rangeEnd: phpSource.length })
   check('format.range whole selection equals format.document', formatAll.content === formatDoc.content, JSON.stringify(formatAll.content))
@@ -1317,6 +1326,8 @@ try {
   check('definition finds method', methodResult.matches.some((item) => item.path === 'nav/defs.js' && item.kind === 'method'), JSON.stringify(methodResult.matches.slice(0, 2)))
   const derivedResult = await call(router, 'code.definition', { root, path: 'nav/use.js', line: 1, column: 16, content: useContent })
   check('definition derives word from line/column', derivedResult.word === 'helperFn' && derivedResult.matches.length > 0, JSON.stringify(derivedResult.word))
+  const edgeResult = await call(router, 'code.definition', { root, path: 'nav/use.js', line: 1, column: 23, content: useContent })
+  check('definition derives full word when column lands after it', edgeResult.word === 'helperFn' && edgeResult.matches.length > 0, JSON.stringify({ word: edgeResult.word, n: edgeResult.matches.length }))
   const emptyResult = await call(router, 'code.definition', { root, path: 'nav/use.js', line: 1, column: 7, content: useContent, word: 'x' })
   check('definition ignores too-short word', emptyResult.word === 'x' && emptyResult.matches.length === 0)
   await call(router, 'fs.delete', { root, path: 'nav' }).catch(() => {})

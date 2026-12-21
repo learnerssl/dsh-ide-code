@@ -126,6 +126,17 @@ export function spawnExternal(exe, args, options = {}) {
   return spawn(exe, args, { ...options, shell: false, detached: process.platform !== 'win32' })
 }
 
+export function spawnSyncExternal(exe, args, options = {}) {
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(exe)) {
+    const line = [exe, ...args].map(quoteCmdToken).join(' ')
+    return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/e:on', '/v:off', '/s', '/c', `"${line}"`], { ...options, shell: false, windowsVerbatimArguments: true })
+  }
+  if (process.platform === 'win32' && /\.ps1$/i.test(exe)) {
+    return spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', exe, ...args], { ...options, shell: false })
+  }
+  return spawnSync(exe, args, { ...options, shell: false })
+}
+
 /** Windows 超时兜底：构造 taskkill 的参数数组，不经过 shell，避免命令注入。 */
 export function taskkillArgs(pid) {
   return ['/PID', String(pid), '/T', '/F']

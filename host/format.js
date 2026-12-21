@@ -518,13 +518,24 @@ function keepOnlySelectedHunks(original, formatted, selStartLine, selEndLine) {
   const hitOf = (oldStartLine, oldEndLine) => oldStartLine <= selEndLine && selStartLine <= oldEndLine
   const originalLines = splitLines(original)
   const formattedLines = splitLines(formatted)
+  /* 末尾空行不参与 diff：trim+join 会把末尾空行代表的换行吃掉，diff 旧侧少一行，
+     输出循环就永远写不到那一行（选区外内容被静默删除）。格式化器也常直接丢掉它们。
+     先摘出来，末尾原样补回，保证选区外空行不变。 */
+  const trailingBlanks = (lines) => {
+    let count = 0
+    for (let i = lines.length - 1; i >= 0 && lines[i].trim() === ''; i -= 1) count += 1
+    return count
+  }
+  const originalTail = originalLines.slice(originalLines.length - trailingBlanks(originalLines))
+  const bodyOriginal = originalLines.slice(0, originalLines.length - originalTail.length)
+  const bodyFormatted = formattedLines.slice(0, formattedLines.length - trailingBlanks(formattedLines))
 
   /* 关键：拿「去掉行首缩进后」的行做 diff。
      原样 diff 时，同一段代码只是整体缩进变了也会算成一个大块，块粗到一整片，
      取舍时要么整片换掉（破坏未选中区域）要么整片保留（等于没格式化）。
      去掉缩进后 diff 只标出「真的重排过」的行，块自然细，取舍才准确。 */
-  const normalizedOriginal = originalLines.map((line) => line.trim()).join('\n')
-  const normalizedFormatted = formattedLines.map((line) => line.trim()).join('\n')
+  const normalizedOriginal = bodyOriginal.map((line) => line.trim()).join('\n')
+  const normalizedFormatted = bodyFormatted.map((line) => line.trim()).join('\n')
   const parts = diffLines(normalizedOriginal, normalizedFormatted)
 
   /* 把 diff 结果整理成段列表。每段只记行数，正文在取舍时按行号从原文/结果里取，
@@ -608,7 +619,7 @@ function keepOnlySelectedHunks(original, formatted, selStartLine, selEndLine) {
     }
     out.push(lines.join(''))
   }
-  return out.join('')
+  return out.concat(originalTail).join('')
 }
 
 /**
