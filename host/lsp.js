@@ -14,7 +14,7 @@
  * lsp.diagnostics 先登记等待者再发 didOpen/didChange，收到推送或超时后返回。
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -1891,7 +1891,15 @@ async function status(body) {
      - 格式化配置每次现读，不走 Prettier 的模块级缓存（改 .prettierrc 立即生效） */
   let docker = { available: false, image: '', checkedAt: 0 }
   try {
-    const lintModule = await import(new URL('./lint.js', import.meta.url).href)
+    /* lint.js 用 mtime query 热重载；必须和 fs.js 的 lint.javascript 用同一个模块 URL，
+       否则 dockerState() 会是另一份实例，status 永远读到初始值。 */
+    let stamp = '0'
+    try {
+      stamp = String(statSync(new URL('./lint.js', import.meta.url)).mtimeMs)
+    } catch {
+      stamp = '0'
+    }
+    const lintModule = await import(new URL(`./lint.js?ide-lint=${stamp}`, import.meta.url).href)
     if (typeof lintModule.dockerState === 'function') docker = lintModule.dockerState()
   } catch {
     /* lint 模块还没加载/加载失败时不影响 status */
@@ -1938,7 +1946,7 @@ async function status(body) {
 }
 
 export function registerLsp(router, env) {
-  router.method('lsp.status', (body) => status(body, env))
+  router.method('lsp.status', (body) => status(body))
   router.method('lsp.warm', (body) => warm(body, env))
   router.method('lsp.definition', (body) => definition(body, env))
   router.method('lsp.hover', (body) => hover(body, env))

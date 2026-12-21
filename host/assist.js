@@ -514,7 +514,9 @@ async function addMissingUseActions(body, content) {
   const phpRanges = phpRangesOf(content)
   const inPhp = (offset) => phpRanges.some(([from, to]) => from <= offset && (offset < to || (offset === content.length && offset === to)))
   const candidates = []
-  if (uses.length > 0) candidates.push(uses[uses.length - 1].line - 1)
+  /* 分组 use（`use Vendor\{A, B};`）的每行别名都记在同一行，最后一个 use 的
+     endOffset 才是整条语句结束处；按 line 插会插进分组内部，语法直接坏掉。 */
+  if (uses.length > 0) candidates.push(Math.max(0, lineOfOffset(starts, uses[uses.length - 1].endOffset - 1)))
   if (namespaceMatch !== null) candidates.push(lineOfOffset(starts, namespaceMatch.index + namespaceMatch[0].length - 1))
   if (phpRanges.length > 0) candidates.push(lineOfOffset(starts, phpRanges[0][0]))
   const lineIndex = candidates.find((value) => inPhp(lineEnd(value)))

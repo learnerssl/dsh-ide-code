@@ -195,6 +195,29 @@ try {
     assert.ok(closeAt !== -1 && useAt < closeAt, 'use 应在 PHP 段内（?> 之前）')
   })
 
+  await test('多行分组 use 后补 use 插在整条语句之后，不插进分组内部', async () => {
+    const content = [
+      '<?php',
+      'namespace App;',
+      '',
+      'use Vendor\\{',
+      '    Alpha,',
+      '    Beta',
+      '};',
+      '',
+      '$x = new Target();',
+      '',
+    ].join('\n')
+    const add = await addMissingAt(content, 'Target', 8)
+    assert.ok(add, '应当给出补 use 操作')
+    assert.equal(add.edits.length, 1)
+    assert.equal(add.edits[0].line, 7, '插入点应为分组 use 结束行之后')
+    const lines = content.split('\n')
+    lines[add.edits[0].line - 1] += add.edits[0].text
+    const updated = lines.join('\n')
+    assert.match(updated, /\};\nuse Vendor\\Pkg\\Target;/)
+  })
+
   console.log('assist: unused use 判定')
   await test('同一行既有 import 又有使用时不误删', async () => {
     const content = '<?php use App\\User; $u = new User();\n'

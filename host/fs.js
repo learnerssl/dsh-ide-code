@@ -1576,6 +1576,8 @@ export function register(router, env) {
     const failed = []
     let replacedCount = 0
     let truncated = false
+    /* 搜索结果每文件只给 50 个匹配；超过这个数替换掉用户看不见的匹配，确认数就没意义了。 */
+    const maxPerFile = 50
     for (const rel of candidates) {
       if (replacedCount >= maxReplacements) {
         truncated = true
@@ -1600,6 +1602,8 @@ export function register(router, env) {
         const lines = linesWithEol(text)
         const parts = []
         let replacedInFile = 0
+        let matchesSeen = 0
+        let cappedInFile = false
         try {
           /* 按行替换并原样拼回分隔符：^/$ 与搜索一致；零宽候选由 nextSearchMatch 跳过 */
           for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
@@ -1608,6 +1612,10 @@ export function register(router, env) {
             let lineLast = 0
             let match
             while ((match = nextSearchMatch(regex, lineInfo.content)) !== null) {
+              /* 与 fs.search 同口径：按原始匹配数封顶；被忽略的匹配跳过但不占配额，
+                 否则会改到搜索结果第 50 个之后、用户没看见的匹配。 */
+              if (matchesSeen >= maxPerFile) { cappedInFile = true; break }
+              matchesSeen += 1
               const index = match.index
               if (dismissed.has(`${rel}:${lineIndex + 1}:${index + 1}`)) continue
               parts.push(lineInfo.content.slice(lineLast, index), expandReplacement(match[0], match.slice(1)))
@@ -1625,7 +1633,7 @@ export function register(router, env) {
         if (updated === text) return { kind: 'skip' }
         try {
           await writeTextAtomic(root, absolute, updated)
-          return { kind: 'replaced', count: replacedInFile }
+          return { kind: 'replaced', count: replacedInFile, capped: cappedInFile }
         } catch {
           return { kind: 'failed' }
         }
@@ -1636,6 +1644,7 @@ export function register(router, env) {
       }
       if (outcome.kind === 'failed') failed.push(rel)
       if (outcome.kind === 'replaced') {
+        if (outcome.capped === true) truncated = true
         replacedFiles.push(rel)
         replacedCount += outcome.count
       }

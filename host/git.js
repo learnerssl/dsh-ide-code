@@ -923,19 +923,25 @@ export function register(router, env) {
     if (gitPath === undefined) throw badRequest('path is invalid')
     if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw badRequest('hash is invalid')
     const ref = `${hash}${body.parent === true ? '^' : ''}:${gitPath}`
-    let text = ''
     let missing = false
+    let bytes = null
     try {
-      text = await git(ctx.root, ['show', ref], 60_000)
+      bytes = await gitSpawn(ctx.root, ['show', ref], Buffer.alloc(0), 60_000)
     } catch {
       missing = true
-      text = ''
     }
-    if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) {
+    if (bytes !== null && bytes.length > 2 * 1024 * 1024) {
       return { text: '', missing: false, binary: true, tooLarge: true }
     }
-    const binary = text.includes('\u0000')
-    return { text: binary ? '' : text, missing, binary, tooLarge: false }
+    const binary = bytes !== null && bytes.includes(0)
+    const notUtf8 = bytes !== null && !binary && isUtf8(bytes) !== true
+    return {
+      text: bytes === null || binary || notUtf8 ? '' : bytes.toString('utf8'),
+      missing,
+      binary,
+      tooLarge: false,
+      notUtf8,
+    }
   })
 
   /** 提交图数据：hash / 父提交 / 作者 / 相对时间 / 引用装饰 / 标题。 */

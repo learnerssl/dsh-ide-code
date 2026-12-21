@@ -183,6 +183,18 @@ try {
   check('checkout rejects @{-1} shorthand and stays on current branch', shorthand !== null && ['branch-invalid', 'branch-missing'].includes(shorthand.code) && headAfter === 'side', JSON.stringify({ code: shorthand?.code, message: shorthand?.message, headAfter }))
   const normal = await tryCall(call(router, 'git.checkout', { root: coRoot, branch: coBranch }))
   check('checkout normal branch still works', normal.error === null && normal.value?.ok === true && normal.value?.branch === coBranch && runGit(coRoot, ['rev-parse', '--abbrev-ref', 'HEAD']) === coBranch, normal.error?.message ?? JSON.stringify(normal.value))
+
+  /* ── 5. git.fileVersion 非 UTF-8 版本不返回乱码 ── */
+  console.log('git.fileVersion non-UTF8')
+  const fvRoot = join(temp, 'file-version-repo')
+  initRepo(fvRoot)
+  await projects.open(fvRoot)
+  writeFileSync(join(fvRoot, 'gbk.txt'), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]))
+  runGit(fvRoot, ['add', 'gbk.txt'])
+  runGit(fvRoot, ['commit', '-q', '-m', 'gbk'])
+  const fvHash = runGit(fvRoot, ['rev-parse', 'HEAD'])
+  const fv = await call(router, 'git.fileVersion', { root: fvRoot, hash: fvHash, path: 'gbk.txt' })
+  check('git.fileVersion 非 UTF-8 内容返回 notUtf8 且不给乱码', fv.notUtf8 === true && fv.text === '' && fv.binary !== true, JSON.stringify(fv))
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

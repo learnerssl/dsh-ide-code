@@ -90,6 +90,11 @@ async function call(router, name, body = {}) {
   check('segments PHP 字符串里的标签不算块', segments.markupBlocks('<?php $h = "<style>.x{}</style>"; ?><style>.y{}</style>', 'php').length === 1)
   check('segments 开标签带 PHP 属性的块区间自洽', blockOk('<script src="<?php echo $x; ?>/a.js"></script>', 'php') === '', blockOk('<script src="<?php echo $x; ?>/a.js"></script>', 'php'))
   check('segments 带 PHP 属性的内联 script 不被截断成空内层', blockOk('<script src="<?php echo $x; ?>">var a = 1</script>', 'php') === '', blockOk('<script src="<?php echo $x; ?>">var a = 1</script>', 'php'))
+  check('segments 属性引号里的 > 不截断开标签', (() => {
+    const html = '<script data-x="a>b">var a = 1</script>'
+    const blocks = segments.markupBlocks(html, 'php')
+    return blocks.length === 1 && html.slice(blocks[0].innerStart, blocks[0].innerEnd) === 'var a = 1'
+  })(), JSON.stringify(segments.markupBlocks('<script data-x="a>b">var a = 1</script>', 'php')))
   check('segments HTML 注释里的标签不算块', segments.markupBlocks('<!-- <script>var a</script> --><p>x</p>', 'php').length === 0)
   check('segments 段列表有序且不重叠', (() => {
     const list = segments.segmentsOf('<div>x</div><script>let a=1</script><style>.b{}</style>', 'php')
@@ -1199,6 +1204,15 @@ try {
   const skipIgnored = await call(router, 'fs.replace', { root, query: 'foo', replacement: 'x', paths: ['replace.txt'], dismissed: ['replace.txt:1:1'] })
   const skipIgnoredDoc = await call(router, 'fs.read', { root, path: 'replace.txt' })
   check('replace skips dismissed match', skipIgnored.replacedCount === 1 && skipIgnoredDoc.content === 'foo x\n', JSON.stringify(skipIgnoredDoc.content))
+  writeFileSync(join(root, 'many.txt'), `${Array.from({ length: 60 }, (_, index) => `x${index}`).join(' ')}\n`)
+  const capped = await call(router, 'fs.replace', { root, query: 'x', replacement: 'y', paths: ['many.txt'] })
+  const cappedDoc = await call(router, 'fs.read', { root, path: 'many.txt' })
+  check('fs.replace 批量替换不超过搜索面板每文件 50 个匹配的上限', capped.replacedCount === 50 && (cappedDoc.content.match(/y\d+/g) ?? []).length === 50 && cappedDoc.content.includes('x59'), JSON.stringify({ replacedCount: capped.replacedCount, tail: cappedDoc.content.slice(-12) }))
+  const dismissedMany = [1, 4, 7, 10, 13].map((column) => `many2.txt:1:${column}`)
+  writeFileSync(join(root, 'many2.txt'), `${Array.from({ length: 60 }, (_, index) => `x${index}`).join(' ')}\n`)
+  const cappedDismissed = await call(router, 'fs.replace', { root, query: 'x', replacement: 'y', paths: ['many2.txt'], dismissed: dismissedMany })
+  const cappedDismissedDoc = await call(router, 'fs.read', { root, path: 'many2.txt' })
+  check('fs.replace 忽略项不占每文件 50 配额，不替换用户未看见的第 51 个之后', cappedDismissed.replacedCount === 45 && (cappedDismissedDoc.content.match(/y\d+/g) ?? []).length === 45 && cappedDismissedDoc.content.includes('x55') && cappedDismissedDoc.content.includes('x0'), JSON.stringify({ replacedCount: cappedDismissed.replacedCount, tail: cappedDismissedDoc.content.slice(-12) }))
   const skipIgnoredSingle = await call(router, 'fs.replace', { root, query: 'foo', replacement: 'y', target: { path: 'replace.txt', line: 1, column: 1 }, dismissed: ['replace.txt:1:1'] })
   const skipIgnoredSingleDoc = await call(router, 'fs.read', { root, path: 'replace.txt' })
   check('single replace skips dismissed target', skipIgnoredSingle.replacedCount === 0 && skipIgnoredSingle.stale === true && skipIgnoredSingleDoc.content === 'foo x\n', JSON.stringify(skipIgnoredSingle))

@@ -253,8 +253,18 @@ function findCloseTag(content, innerStart, tagName, lang, limit) {
  */
 function scanOpenTagEnd(content, lt, limit) {
   let cursor = lt + 1
+  let quote = ''
   while (cursor < limit) {
     const ch = content[cursor]
+    if (quote !== '') {
+      /* 属性值里的 `>` 不是开标签结尾（`<script data-x="a>b">`）；
+         引号内整段跳过，包括其中可能夹的 PHP 片段。 */
+      if (ch === '\\') { cursor += 2; continue }
+      if (ch === quote) quote = ''
+      cursor += 1
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; cursor += 1; continue }
     if (ch === '<' && content[cursor + 1] === '?') {
       /* `<?xml` 是声明不是 PHP 代码，照常当作标签正文跳过 */
       if (/^<\?xml/i.test(content.slice(cursor, cursor + 6))) {

@@ -295,6 +295,13 @@ async function main() {
     assert.equal(lsp.dropSessions(rootSymbols), 1)
     await delay(80)
   })
+
+  await test('lsp.status 与 fs.js 共用同一 lint 模块 URL，读到同一份 Docker 状态', async () => {
+    const source = await readFile(join(repoRoot, 'host/lsp.js'), 'utf8')
+    assert.match(source, /new URL\('\.\/lint\.js', import\.meta\.url\)/)
+    assert.match(source, /\?ide-lint=\$\{stamp\}/)
+    assert.match(source, /async function status\(body\)/)
+  })
 }
 
 let cleanupFailed = false
