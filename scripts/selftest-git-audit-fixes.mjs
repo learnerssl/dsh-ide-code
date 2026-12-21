@@ -5,7 +5,8 @@
  * 用法：node scripts/selftest-git-audit-fixes.mjs
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -195,6 +196,88 @@ try {
   const fvHash = runGit(fvRoot, ['rev-parse', 'HEAD'])
   const fv = await call(router, 'git.fileVersion', { root: fvRoot, hash: fvHash, path: 'gbk.txt' })
   check('git.fileVersion 非 UTF-8 内容返回 notUtf8 且不给乱码', fv.notUtf8 === true && fv.text === '' && fv.binary !== true, JSON.stringify(fv))
+
+  /* ── 6. abort signal 触发时杀掉 git 子进程树（git() / gitSpawn()） ── */
+  console.log('git abort signal kills process tree')
+  const gitSource = readFileSync(new URL('../host/git.js', import.meta.url), 'utf8')
+  function extractSource(marker) {
+    const start = gitSource.indexOf(marker)
+    if (start < 0) throw new Error(`missing source: ${marker}`)
+    let depth = 0
+    for (let i = start; i < gitSource.length; i += 1) {
+      const ch = gitSource[i]
+      if (ch === '{') depth += 1
+      else if (ch === '}' && --depth === 0) return gitSource.slice(start, i + 1)
+    }
+    throw new Error(`unterminated source: ${marker}`)
+  }
+  function extractHandler(marker) {
+    const start = gitSource.indexOf(marker)
+    if (start < 0) return ''
+    /* 从 `=>` 后的函数体大括号开始数，跳过 `(body, context = {})` 里的默认参数 {}。 */
+    const brace = gitSource.indexOf('{', gitSource.indexOf('=>', start))
+    let depth = 0
+    for (let i = brace; i < gitSource.length; i += 1) {
+      const ch = gitSource[i]
+      if (ch === '{') depth += 1
+      else if (ch === '}' && --depth === 0) return gitSource.slice(start, i + 1)
+    }
+    return ''
+  }
+  function makeHelpers(killSpy) {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.stdin = new EventEmitter()
+    child.stdin.end = () => {}
+    child.pid = 424242
+    child.kill = () => {}
+    class FakeApiError extends Error {
+      constructor(code, message, status) { super(message); this.code = code; this.status = status }
+    }
+    /* 用真实 host/git.js 的函数源码 + 注入的假 spawn/killProcessTree 驱动，不依赖文本匹配。 */
+    const factory = new Function(
+      'spawn', 'gitEnv', 'MAX_BUFFER', 'ApiError', 'killProcessTree', 'process',
+      `return { git: ${extractSource('async function git(')}, gitSpawn: ${extractSource('function gitSpawn(')} }`,
+    )
+    const helpers = factory(
+      () => child,
+      () => ({}),
+      32 * 1024 * 1024,
+      FakeApiError,
+      (target) => { killSpy.push(target) },
+      { platform: 'linux' },
+    )
+    return { child, ...helpers }
+  }
+  const killA = []
+  const { child: childA, git: gitA } = makeHelpers(killA)
+  const ctrlA = new AbortController()
+  const pendingA = gitA('/repo', ['fetch'], 60_000, ctrlA.signal)
+  const caughtA = caught(pendingA)
+  check('git() 未 abort 时不动进程树', killA.length === 0, `kills=${killA.length}`)
+  ctrlA.abort()
+  await new Promise((r) => setTimeout(r, 10))
+  check('git() abort 时杀掉整棵进程树', killA.length === 1 && killA[0] === childA, `kills=${killA.length}`)
+  childA.emit('close', 0)
+  await caughtA
+
+  const killB = []
+  const { child: childB, gitSpawn: gitSpawnB } = makeHelpers(killB)
+  const ctrlB = new AbortController()
+  const pendingB = gitSpawnB('/repo', ['apply'], Buffer.alloc(0), 30_000, ctrlB.signal)
+  const caughtB = caught(pendingB)
+  check('gitSpawn() 未 abort 时不动进程树', killB.length === 0, `kills=${killB.length}`)
+  ctrlB.abort()
+  await new Promise((r) => setTimeout(r, 10))
+  check('gitSpawn() abort 时杀掉整棵进程树', killB.length === 1 && killB[0] === childB, `kills=${killB.length}`)
+  childB.emit('close', 0)
+  await caughtB
+
+  for (const name of ['git.fetch', 'git.push', 'git.pull']) {
+    const handler = extractHandler(`router.method('${name}'`)
+    check(`${name} 把 context.signal 传给 git()`, handler.includes('context.signal'), 'handler 未引用 context.signal')
+  }
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

@@ -293,7 +293,7 @@ function selectSessionCwd(state) {
 }
 
 /** 可拖拽尺寸 hook：返回 [size, onMouseDown, setSize]。
- *  拖拽过程只改根节点 CSS 变量（rAF 合帧），不触发 IdeApp 整棵树重渲染；
+ *  拖拽过程只改目标元素自身尺寸（rAF 合帧）并发 layout:resize 事件，不触发 IdeApp 整棵树重渲染；
  *  松手时才 setSize 一次，避免拖边框卡顿。 */
 G.useSplitter = function useSplitter(options) {
   const { initial, min, max, axis = 'x', invert = false, storageKey, cssVar, targetSelector } = options
@@ -328,16 +328,9 @@ G.useSplitter = function useSplitter(options) {
      （根节点自定义属性变化会让整棵文档（含 Monaco/DSH）样式重算，拖拽时非常伤） */
   React.useLayoutEffect(() => {
     const target = findTarget()
-    if (!applyToTarget(target, size)) {
-      if (typeof cssVar !== 'string' || cssVar === '') return
-      try {
-        document.documentElement.style.setProperty(cssVar, `${size}px`)
-      } catch {
-        /* ignore */
-      }
-    }
+    applyToTarget(target, size)
     return undefined
-  }, [cssVar, size])
+  }, [size, targetSelector])
   /* 拖拽中卸载时没有 mouseup：必须主动收掉全局监听，否则旧闭包会继续 setSize */
   useEffect(() => () => {
     dragCleanupRef.current?.()
@@ -360,13 +353,7 @@ G.useSplitter = function useSplitter(options) {
       latest = Math.min(max, Math.max(min, startSize + delta))
       pendingPosition = null
       /* 只改目标元素自身的 width/height：不发散到整个 root 的 CSS 变量 */
-      if (!applyToTarget(target, latest)) {
-        try {
-          if (typeof cssVar === 'string' && cssVar !== '') document.documentElement.style.setProperty(cssVar, `${latest}px`)
-        } catch {
-          /* ignore */
-        }
-      }
+      applyToTarget(target, latest)
       /* 聊天栏是 DSH 原生浮层，需要跟着宿主矩形重新定位；终端/Monaco 各自有 ResizeObserver */
       try {
         G.bus.emit('layout:resize', { varName: cssVar ?? '', size: latest })
@@ -2804,6 +2791,17 @@ G.IdeApp = function IdeApp(props) {
   }, [project, patchTab, refreshGit, hasEditorBuffer, dropEditorBuffer])
 
   /** 顶栏提示：只显示错误/需要用户处理的提示；成功类操作直接看界面结果，不再弹 toast。 */
+  const bannerClearTimerRef = useRef(null)
+  const clearBannerAfter = useCallback((text) => {
+    if (bannerClearTimerRef.current !== null) window.clearTimeout(bannerClearTimerRef.current)
+    bannerClearTimerRef.current = window.setTimeout(() => {
+      bannerClearTimerRef.current = null
+      setBanner((current) => (current === text ? '' : current))
+    }, 2400)
+  }, [])
+  useEffect(() => () => {
+    if (bannerClearTimerRef.current !== null) window.clearTimeout(bannerClearTimerRef.current)
+  }, [])
   const showBanner = useCallback((text, tone) => {
     if (tone === 'success') return
     setBanner(text)
@@ -3086,9 +3084,14 @@ G.IdeApp = function IdeApp(props) {
   /* 点其它地方 / Esc 关闭分支弹层 */
   useEffect(() => {
     if (branchMenu === null) return undefined
-    const onPointerDown = () => closeBranchMenu()
+    const onPointerDown = () => {
+      setBranchRename(null)
+      closeBranchMenu()
+    }
     const onKeyDown = (event) => {
       if (event.key !== 'Escape') return
+      /* 重命名输入框自己的 onKeyDown 负责取消；外层先吞掉会让它永远收不到 Escape */
+      if (branchRename !== null) return
       event.preventDefault()
       event.stopPropagation()
       closeBranchMenu()
@@ -3099,7 +3102,7 @@ G.IdeApp = function IdeApp(props) {
       window.removeEventListener('mousedown', onPointerDown)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [branchMenu, closeBranchMenu])
+  }, [branchMenu, branchRename, closeBranchMenu])
 
   const checkoutBranch = useCallback(async (name, remote) => {
     const target = currentBranchTarget()
@@ -4093,10 +4096,13 @@ G.IdeApp = function IdeApp(props) {
     }
   }
 
+  const workspaceDialogSeqRef = useRef(0)
   const openWorkspaceDialog = useCallback(async () => {
+    const seq = ++workspaceDialogSeqRef.current
     setWorkspaceDialog({ loading: true, available: true, workspaces: [], error: '' })
     try {
       const value = await G.api('workspaces.list', {})
+      if (seq !== workspaceDialogSeqRef.current) return
       setWorkspaceDialog({
         loading: false,
         available: value?.available !== false,
@@ -4104,11 +4110,15 @@ G.IdeApp = function IdeApp(props) {
         error: '',
       })
     } catch (error) {
+      if (seq !== workspaceDialogSeqRef.current) return
       setWorkspaceDialog({ loading: false, available: false, workspaces: [], error: G.errorText(error) })
     }
   }, [])
 
-  const closeWorkspaceDialog = useCallback(() => setWorkspaceDialog(null), [])
+  const closeWorkspaceDialog = useCallback(() => {
+    workspaceDialogSeqRef.current += 1
+    setWorkspaceDialog(null)
+  }, [])
 
   const refreshWorktrees = useCallback(async () => {
     const root = project?.root
@@ -4304,6 +4314,7 @@ G.IdeApp = function IdeApp(props) {
         return
       }
       if (branchMenu !== null) {
+        if (branchRename !== null) return
         close()
         closeBranchMenu()
         return
@@ -4316,7 +4327,7 @@ G.IdeApp = function IdeApp(props) {
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [modal, workspaceDialog, branchMenu, sessionsOpen, shortcutsOpen, aiTurnsOpen, lspGuide, closeWorkspaceDialog, closeBranchMenu])
+  }, [modal, workspaceDialog, branchMenu, branchRename, sessionsOpen, shortcutsOpen, aiTurnsOpen, lspGuide, closeWorkspaceDialog, closeBranchMenu])
 
   /* 经典界面里切换工作区时：当前主视图会话的 cwd 变化 → 跟随打开对应项目 */
   const lastSessionCwdRef = useRef(null)
@@ -4982,10 +4993,9 @@ G.IdeApp = function IdeApp(props) {
             return
           }
           navigator.clipboard.writeText(payload).then(
-            () => setBanner(t('ref.copied')),
-            () => setBanner(t('ref.copyFailed')),
+            () => { setBanner(t('ref.copied')); clearBannerAfter(t('ref.copied')) },
+            () => { setBanner(t('ref.copyFailed')); clearBannerAfter(t('ref.copyFailed')) },
           )
-          window.setTimeout(() => { setBanner('') }, 2400)
           return
         } catch {
           setBanner(t('ref.copyFailed'))
@@ -4993,10 +5003,10 @@ G.IdeApp = function IdeApp(props) {
         }
       }
       setBanner(t('ref.inserted'))
+      clearBannerAfter(t('ref.inserted'))
       if (typeof G.focusComposer === 'function') G.focusComposer()
-      window.setTimeout(() => { setBanner('') }, 2400)
     },
-  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, reopenClosedTab, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, openLspGuide, project, t, activateTab, navigateHistory, sessionWorkspaceMismatch])
+  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, reopenClosedTab, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, openLspGuide, project, t, activateTab, navigateHistory, sessionWorkspaceMismatch, clearBannerAfter])
 
   /** 选择器选中后的分派：文件 → 打开；命令 → 跑对应 handler；任务 → 丢进终端。 */
   const onPickerPick = useCallback((item) => {
@@ -5372,7 +5382,7 @@ G.IdeApp = function IdeApp(props) {
     }
     if (typeof G.focusComposer === 'function') G.focusComposer()
     setBanner(t('ref.inserted'))
-    window.setTimeout(() => { setBanner('') }, 2400)
+    clearBannerAfter(t('ref.inserted'))
   }
 
   const scheduleSessionSave = useCallback(() => {

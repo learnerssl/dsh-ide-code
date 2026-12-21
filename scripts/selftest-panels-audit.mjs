@@ -431,6 +431,106 @@ const searchTree = (tree, query) => ({ files: query === 'foo'
   check('GitRepoDetail 操作结束后仍显示自身刷新状态', textOf(tree).includes('main') && !textOf(tree).includes('stale-branch'), textOf(tree).slice(0, 200));
 }
 
+// 8. SearchPanel: 文件头/结果行内嵌按钮键盘可达，Enter/Space 不冒泡触发父级
+{
+  const mountSearch = async () => {
+    const env = mountComponent(sliceComponent(panelsSrc, 'SearchPanel', 'GitRepoDetail'), 'SearchPanel');
+    const replaced = [];
+    const opened = [];
+    env.G.api = async (method, params) => {
+      if (method === 'fs.search') return {
+        files: [
+          { path: 'src/a.js', matches: [{ line: 1, column: 1, start: 0, end: 3, text: 'foo' }] },
+          { path: 'src/b.js', matches: [{ line: 2, column: 1, start: 0, end: 3, text: 'foo' }] },
+        ],
+        total: 2, truncated: false,
+      };
+      if (method === 'fs.replace') { replaced.push(params); return { stale: false, replacedFiles: [] }; }
+      throw new Error(`unexpected api ${method}`);
+    };
+    const props = { root: '/projA', active: false, onBeforeReplace: async () => true, onFilesChanged: async () => {}, onOpenFile: (...args) => opened.push(args) };
+    let tree = env.mount(props);
+    find(tree, (n) => n.type === 'input' && n.props.className === 'ide-search-input').props.onChange({ target: { value: 'foo' } });
+    env.h.flush();
+    env.timers.filter((t) => t.ms === 320 && !t.cancelled).at(-1).fn();
+    await tick(); await tick(); env.h.flush(); tree = env.h.update(props);
+    find(tree, (n) => n.props?.title === 'search.replaceToggle').props.onClick();
+    env.h.flush(); tree = env.h.update(props);
+    const sync = () => { env.h.flush(); tree = env.h.update(props); return tree; };
+    const fireKey = (node, parent, key) => {
+      const event = { key, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+      if (typeof node?.props?.onKeyDown === 'function') node.props.onKeyDown(event);
+      if (!event.stopped && typeof parent?.props?.onKeyDown === 'function') parent.props.onKeyDown(event);
+      return event;
+    };
+    return { env, props, replaced, opened, get tree() { return tree; }, sync, fireKey };
+  };
+  const keys = ['fileReplace', 'fileDismiss', 'rowReplace', 'rowDismiss'];
+  const actions = (tree) => ({
+    fileReplace: find(tree, (n) => n.props?.className === 'ide-search-file-replace'),
+    fileDismiss: find(tree, (n) => n.props?.className === 'ide-search-file-dismiss'),
+    rowReplace: find(tree, (n) => n.props?.className === 'ide-search-row-action' && n.props?.title === 'search.replaceOne'),
+    rowDismiss: find(tree, (n) => n.props?.className === 'ide-search-row-action' && n.props?.title === 'search.dismiss'),
+    fileHead: find(tree, (n) => n.props?.className === 'ide-search-file-head'),
+    match: find(tree, (n) => n.props?.className === 'ide-search-match'),
+  });
+
+  const a11yEnv = await mountSearch();
+  const found = actions(a11yEnv.tree);
+  check('SearchPanel 四个内嵌操作均有 role=button 与 tabIndex=0',
+    keys.every((k) => found[k]?.props?.role === 'button' && found[k]?.props?.tabIndex === 0),
+    JSON.stringify(keys.map((k) => [k, found[k]?.props?.role, found[k]?.props?.tabIndex])));
+  check('SearchPanel 父行不是 role=button，内嵌按钮可被读屏暴露',
+    found.fileHead?.props?.role === 'group' && typeof found.fileHead?.props?.['aria-label'] === 'string'
+    && found.match?.props?.role === 'group' && typeof found.match?.props?.['aria-label'] === 'string',
+    JSON.stringify({ fileHead: found.fileHead?.props?.role, match: found.match?.props?.role }));
+  for (const key of ['Enter', ' ']) {
+    const label = key === ' ' ? 'Space' : 'Enter';
+    const r1 = await mountSearch();
+    const n1 = actions(r1.tree);
+    const e1 = r1.fireKey(n1.fileReplace, n1.fileHead, key);
+    await tick(); await tick(); r1.sync();
+    check(`SearchPanel ${label} 触发文件替换且不冒泡折叠`,
+      e1.stopped && e1.prevented && r1.replaced.length === 1 && r1.replaced[0].paths?.[0] === 'src/a.js' && r1.opened.length === 0
+        && find(r1.tree, (x) => x.props?.title === 'src/a.js') !== undefined && find(r1.tree, (x) => x.props?.title === 'src/b.js') !== undefined,
+      JSON.stringify({ stopped: e1.stopped, prevented: e1.prevented, replaced: r1.replaced, opened: r1.opened }));
+
+    const r2 = await mountSearch();
+    const n2 = actions(r2.tree);
+    const e2 = r2.fireKey(n2.rowReplace, n2.match, key);
+    await tick(); await tick(); r2.sync();
+    check(`SearchPanel ${label} 触发单条替换且不冒泡打开文件`,
+      e2.stopped && e2.prevented && r2.replaced.length === 1 && r2.replaced[0].target?.path === 'src/a.js' && r2.opened.length === 0,
+      JSON.stringify({ stopped: e2.stopped, prevented: e2.prevented, replaced: r2.replaced.length, opened: r2.opened }));
+
+    const r3 = await mountSearch();
+    const n3 = actions(r3.tree);
+    const e3 = r3.fireKey(n3.fileDismiss, n3.fileHead, key);
+    r3.sync();
+    check(`SearchPanel ${label} 触发忽略整个文件且不冒泡折叠`,
+      e3.stopped && e3.prevented && find(r3.tree, (x) => x.props?.title === 'src/a.js') === undefined && find(r3.tree, (x) => x.props?.title === 'src/b.js') !== undefined,
+      JSON.stringify({ stopped: e3.stopped, prevented: e3.prevented }));
+
+    const r4 = await mountSearch();
+    const n4 = actions(r4.tree);
+    const matchB = findAll(r4.tree, (x) => x.props?.className === 'ide-search-match')[1];
+    const dismissB = findAll(r4.tree, (x) => x.props?.className === 'ide-search-row-action' && x.props?.title === 'search.dismiss')[1];
+    const e4 = r4.fireKey(dismissB, matchB, key);
+    r4.sync();
+    check(`SearchPanel ${label} 触发忽略单条匹配且不冒泡打开文件`,
+      e4.stopped && e4.prevented && r4.opened.length === 0
+        && find(r4.tree, (x) => x.props?.title === 'src/a.js') !== undefined && find(r4.tree, (x) => x.props?.title === 'src/b.js') === undefined,
+      JSON.stringify({ stopped: e4.stopped, prevented: e4.prevented, opened: r4.opened }));
+  }
+  const otherEnv = await mountSearch();
+  const other = actions(otherEnv.tree);
+  const ignoredKey = otherEnv.fireKey(other.rowReplace, other.match, 'a');
+  await tick(); await tick(); otherEnv.sync();
+  check('SearchPanel 内嵌操作忽略非 Enter/Space 键，不改变鼠标/父级行为',
+    !ignoredKey.stopped && !ignoredKey.prevented && otherEnv.replaced.length === 0 && otherEnv.opened.length === 0
+      && find(otherEnv.tree, (x) => x.props?.title === 'src/a.js') !== undefined);
+}
+
 const failed = results.filter((r) => !r.pass);
 console.log(`SUMMARY ${results.length - failed.length}/${results.length} assertions passed`);
 if (failed.length > 0) process.exitCode = 1;

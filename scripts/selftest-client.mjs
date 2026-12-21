@@ -1311,7 +1311,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('图标悬停提示全局接线且保留 title/aria-label', coreSource.includes('G.installHoverTips') && coreSource.includes("closest('[title], [data-ide-tip]')") && coreSource.includes("'aria-label': props.title") && mainSource.includes('G.installHoverTips'))
   check('终端选区发送入口已接线', terminalSource.includes('getSelection()') && terminalSource.includes('onSelectionChange') && terminalSource.includes('G.terminalContextText') && terminalSource.includes('disabled: hasSelection !== true'))
   check('终端最近任务输出发送入口已接线', terminalSource.includes('getOutput(maxLines = 200)') && terminalSource.includes('G.terminalTaskOutputContext') && terminalSource.includes('sendTaskOutputToChat') && terminalSource.includes('tasks.outputSend'))
-  check('任务运行事件携带任务信息与状态字段', appSource.includes('G.bus.emit(\'terminal:send\', { text: `${task.id}\\r`, task, root })') && terminalSource.includes('taskTargetRef.current = { task, channelId: activeAlive ? activeId : null, exited: false, exitCode: null }') && terminalSource.includes('started: targetId !== null'))
+  check('任务运行事件携带任务信息与状态字段', appSource.includes('G.bus.emit(\'terminal:send\', { text: `${task.id}\\r`, task, root })') && terminalSource.includes('taskTargetRef.current = { task, channelId: activeAlive ? activeId : null, exited: false, exitCode: null }') && terminalSource.includes('targetState.task?.id === lastTask.id') && terminalSource.includes('started: true'))
   check('工作区弹窗接线隔离工作区创建与清理', appSource.includes('git.worktreeCreate') && appSource.includes('git.worktrees') && appSource.includes('git.worktreeRemove'))
 }
 

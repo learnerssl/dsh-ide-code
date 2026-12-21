@@ -68,6 +68,7 @@ const IDE_CHAT_CSS = `
 .ide-chat-history-del{width:24px;height:24px;margin-right:4px;flex:0 0 auto;display:none;align-items:center;justify-content:center;
   border:0;border-radius:5px;background:transparent;color:var(--ide-text-dim);cursor:pointer}
 .ide-chat-history-item:hover .ide-chat-history-del{display:inline-flex}
+.ide-chat-history-item:focus-within .ide-chat-history-del{display:inline-flex}
 .ide-chat-history-del:hover{background:var(--ide-hover);color:var(--dsw-alias-state-error-primary)}
 .ide-chat-history-foot{display:flex;gap:6px;padding:6px;border-top:1px solid var(--ide-border)}
 .ide-chat-msgs{flex:1 1 auto;min-height:0;overflow:auto;padding:12px 10px 4px;overscroll-behavior:contain}

@@ -323,7 +323,9 @@
             let task = ''
             const todo = /^\[([ xX])\]\s+(.*)$/.exec(item[0])
             if (todo !== null) {
-              task = `<input type="checkbox" disabled${todo[1] !== ' ' ? ' checked' : ''}> `
+              /* 禁用复选框不参与焦点，需显式可访问名称；任务文本去内联标记并转义后作名称 */
+              const label = todo[2].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[`*~]/g, '').trim() || '任务'
+              task = `<input type="checkbox" disabled aria-label="${esc(label)}"${todo[1] !== ' ' ? ' checked' : ''}> `
               item[0] = todo[2]
             }
             out += `<li>${task}${blocks(item, ctx).trim()}</li>\n`

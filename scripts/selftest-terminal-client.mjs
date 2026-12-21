@@ -573,5 +573,111 @@ console.log('客户端 SSE 重连竞态（vm 真实 effect 驱动）')
   }
 }
 
+/* ── 4. 项目重载后 lastTask 无绑定目标时不得拿活动终端冒充任务输出 ────────── */
+console.log('任务输出发送目标校验')
+{
+  const G2 = sandbox.__IDE_TEST__?.G
+  if (typeof G2?.TerminalPane !== 'function') {
+    check('任务输出回归环境可用', false, '缺少 G.TerminalPane')
+  } else {
+    const originals = {
+      api: G2.api,
+      readLastTask: G2.readLastTask,
+      refToast: G2.refToast,
+      terminalTaskOutputContext: G2.terminalTaskOutputContext,
+    }
+    const toasts = []
+    const sent = []
+    const contexts = []
+    const task = { id: 'npm run build', label: 'build' }
+    G2.readLastTask = () => task
+    G2.api = async () => ({ ok: true, value: { terminals: [] } })
+    G2.refToast = (message, kind) => toasts.push({ message, kind })
+    G2.terminalTaskOutputContext = (value, output, status) => {
+      contexts.push({ value, output, status })
+      return `CONTEXT:${value.id}:${output}:${status.started}`
+    }
+    const props = {
+      root: '/tmp/ide-task',
+      visible: true,
+      height: 220,
+      theme: 'dark',
+      onToggleHeight() {},
+      onContext: (text) => sent.push(text),
+    }
+    const renderWithHooks = (hooks) => {
+      hooks.index = 0
+      currentHooks = hooks
+      try {
+        return G2.TerminalPane(props)
+      } finally {
+        currentHooks = null
+      }
+    }
+    const findTaskOutputButton = (vnode) => {
+      if (vnode === null || vnode === undefined || typeof vnode !== 'object') return null
+      if (Array.isArray(vnode)) {
+        for (const item of vnode) {
+          const found = findTaskOutputButton(item)
+          if (found !== null) return found
+        }
+        return null
+      }
+      if (vnode.props?.title === G2.t('tasks.outputSend') && typeof vnode.props.onClick === 'function') return vnode.props.onClick
+      return findTaskOutputButton(vnode.props?.children)
+    }
+    try {
+      const rendered = renderComponent(G2.TerminalPane, props)
+      const hooks = rendered.hooks
+      /* 找到 root 变化 effect（调用 G.readLastTask 恢复 lastTask）并执行，复现重载恢复态 */
+      const rootEffect = hooks.effects.find((effect) => effect.toString().includes('readLastTask'))
+      check('重载恢复 effect 存在', typeof rootEffect === 'function')
+      if (typeof rootEffect === 'function') rootEffect()
+      const lastTaskIndex = hooks.states.findIndex((value) => value !== null && typeof value === 'object' && value.id === task.id && value.label === task.label)
+      check('lastTask 从 localStorage 恢复', lastTaskIndex >= 0, `states=${JSON.stringify(hooks.states)}`)
+      const isMap = (value) => value !== null && typeof value === 'object' && typeof value.get === 'function' && typeof value.set === 'function'
+      const taskTargetRef = hooks.refs[11]
+      const rootRef = hooks.refs[13]
+      const channelsRef = hooks.refs[16]
+      const activeRef = hooks.refs[19]
+      const bootRef = hooks.refs[22]
+      check('任务输出回归所需 ref 可定位', taskTargetRef?.current === null && rootRef?.current === props.root
+        && isMap(channelsRef?.current) && activeRef?.current === null && bootRef?.current === 1,
+      `refs=${JSON.stringify(hooks.refs.map((ref, i) => [i, isMap(ref.current) ? 'Map' : ref.current]))}`)
+      if (taskTargetRef?.current === null && rootRef?.current === props.root && isMap(channelsRef?.current) && activeRef?.current === null && bootRef?.current === 1 && lastTaskIndex >= 0) {
+        channelsRef.current.set('term-active', {
+          root: props.root,
+          generation: bootRef.current,
+          channel: { getOutput: () => 'ACTIVE TERMINAL OUTPUT' },
+        })
+        activeRef.current = 'term-active'
+        const onClick = findTaskOutputButton(renderWithHooks(hooks))
+        check('任务输出按钮可定位', typeof onClick === 'function')
+        if (typeof onClick === 'function') onClick()
+        check('无绑定目标时不生成错误任务上下文', contexts.length === 0 && sent.length === 0, `contexts=${JSON.stringify(contexts)} sent=${JSON.stringify(sent)}`)
+        check('无绑定目标时只提示无可用输出', toasts.length === 1 && toasts[0].message === G2.t('tasks.outputEmpty'), JSON.stringify(toasts))
+
+        /* 正常任务路径：taskTargetRef 指向存活 channel 时行为不变 */
+        {
+          channelsRef.current.set('term-active', {
+            root: props.root,
+            generation: bootRef.current,
+            channel: { getOutput: () => 'TASK OUTPUT' },
+          })
+          taskTargetRef.current = { task, channelId: 'term-active', exited: false, exitCode: null }
+          const normalClick = findTaskOutputButton(renderWithHooks(hooks))
+          if (typeof normalClick === 'function') normalClick()
+          check('正常任务路径仍发送绑定终端输出', sent.length === 1 && sent[0] === `CONTEXT:${task.id}:TASK OUTPUT:true` && contexts.length === 1 && contexts[0].status.started === true, `sent=${JSON.stringify(sent)} contexts=${JSON.stringify(contexts)}`)
+        }
+      }
+    } finally {
+      G2.api = originals.api
+      G2.readLastTask = originals.readLastTask
+      G2.refToast = originals.refToast
+      G2.terminalTaskOutputContext = originals.terminalTaskOutputContext
+    }
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

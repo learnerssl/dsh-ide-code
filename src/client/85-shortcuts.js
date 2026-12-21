@@ -818,6 +818,8 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
           window.sessionStorage.setItem('ide-shortcut-selftest-v3', '1')
           window.setTimeout(() => {
             try {
+              /* 定时器触发时可能已退出 IDE：别把 ⌘/ 派发给经典模式原生 resolve。 */
+              if (G.mode.get() !== true) return
               const mac = G.isMacPlatform()
               const gesture = { code: 'Slash', meta: mac, control: mac === false, shift: false, alt: false, repeat: false }
               const saved = window.__ideIdeShortcutDispatch

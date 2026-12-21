@@ -3480,8 +3480,10 @@ G.LspGuideDialog = function LspGuideDialog(props) {
   const copyPath = () => {
     try {
       if (configPath !== '' && navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === 'function') {
-        void navigator.clipboard.writeText(configPath)
-        if (typeof G.refToast === 'function') G.refToast(t('lspGuide.copied'), 'ok')
+        navigator.clipboard.writeText(configPath).then(
+          () => { if (typeof G.refToast === 'function') G.refToast(t('lspGuide.copied'), 'ok') },
+          () => { if (typeof G.refToast === 'function') G.refToast(t('ref.copyFailed'), 'err') },
+        )
         return
       }
     } catch {

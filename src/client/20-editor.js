@@ -1687,18 +1687,21 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           async provideOnTypeFormattingEdits(model, position) {
             const info = pathOfModel(model)
             if (info === null) return []
+            const content = model.getValue()
+            const versionId = typeof model.getVersionId === 'function' ? model.getVersionId() : null
             let result = null
             try {
               result = await G.api('embedded.tagComplete', {
                 root: info.root,
                 path: info.path,
                 language,
-                content: model.getValue(),
+                content,
                 offset: model.getOffsetAt(position),
               })
             } catch {
               return []
             }
+            if (!ideModelStillActive(model, null, versionId) || model.getValue() !== content) return []
             const text = result !== null && result !== undefined && typeof result.text === 'string' ? result.text : null
             if (text === null || text === '') return []
             return [{ range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column), text }]

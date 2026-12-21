@@ -461,5 +461,73 @@ const { G } = loadClient(runtime.react)
   }
 }
 
+/* ── 6. embedded.tagComplete 异步返回后必须复核 model 未过期 ──────────────── */
+{
+  const editorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
+  const slice = (from, to) => {
+    const start = editorSource.indexOf(from)
+    const end = editorSource.indexOf(to, start)
+    if (start < 0 || end < 0) throw new Error(`源码切片失败: ${from}`)
+    return editorSource.slice(start, end)
+  }
+  const projectPathCode = slice('function ideProjectRoot() {', '/** 这些声明类型算「定义级」')
+  const stillActiveCode = slice('function ideModelStillActive(model, editor, version) {', '/**\n * TS 依赖预加载刷新已有 model')
+  const tagInfraCode = slice('function ideRegisterHtmlTagInfrastructure(monaco) {', '/* ── model / URI ──')
+  const providers = new Map()
+  const monaco = {
+    languages: {
+      registerLinkedEditingRangeProvider(language, provider) { providers.set(`linked:${language}`, provider); return { dispose() {} } },
+      registerOnTypeFormattingEditProvider(language, provider) { providers.set(`type:${language}`, provider); return { dispose() {} } },
+    },
+    Range: class Range { constructor(startLineNumber, startColumn, endLineNumber, endColumn) { Object.assign(this, { startLineNumber, startColumn, endLineNumber, endColumn }) } },
+  }
+  const Gstub = {
+    projectRoot: '/tmp/ide-proj',
+    isWindowsPlatform: () => false,
+    __ideEditorController: null,
+    api: async () => null,
+  }
+  new Function('G', 'IDE_EMBEDDED_LANGUAGES', 'IDE_EMBEDDED_LANGUAGE_SET', 'ideResetProviders', 'monaco',
+    `${projectPathCode}\n${stillActiveCode}\n${tagInfraCode}\nideRegisterHtmlTagInfrastructure(monaco)`)(
+    Gstub, ['html'], ['html'], () => ({ add() {} }), monaco,
+  )
+  const provider = providers.get('type:html')
+  check('embedded.tagComplete on-type provider 已注册', typeof provider?.provideOnTypeFormattingEdits === 'function')
+  if (typeof provider?.provideOnTypeFormattingEdits === 'function') {
+    const makeModel = (text = '<div>', version = 7) => ({
+      state: { text, version, disposed: false },
+      uri: { fsPath: '/tmp/ide-proj/index.html' },
+      getValue() { return this.state.text },
+      getVersionId() { return this.state.version },
+      getOffsetAt() { return 5 },
+      isDisposed() { return this.state.disposed },
+    })
+    const position = { lineNumber: 1, column: 5 }
+    let resolveApi = null
+    Gstub.api = () => new Promise((resolve) => { resolveApi = () => resolve({ text: '</div>' }) })
+    const runScenario = async (name, mutate) => {
+      const model = makeModel()
+      const pending = provider.provideOnTypeFormattingEdits(model, position)
+      if (typeof mutate === 'function') mutate(model)
+      resolveApi()
+      const edits = await pending
+      check(name, Array.isArray(edits) && edits.length === 0, JSON.stringify(edits))
+    }
+
+    const normalModel = makeModel()
+    const normalPending = provider.provideOnTypeFormattingEdits(normalModel, position)
+    resolveApi()
+    const normalEdits = await normalPending
+    check('正常 embedded.tagComplete 仍返回补全编辑', normalEdits.length === 1 && normalEdits[0].text === '</div>' && normalEdits[0].range.startColumn === 5, JSON.stringify(normalEdits))
+    await runScenario('embedded.tagComplete version 变化后丢弃过期编辑', (model) => { model.state.version += 1 })
+    await runScenario('embedded.tagComplete 内容变化后丢弃过期编辑', (model) => { model.state.text = '<div>typed' })
+    await runScenario('embedded.tagComplete model 释放后丢弃过期编辑', (model) => { model.state.disposed = true })
+    await runScenario('embedded.tagComplete 切换到其它 model 后丢弃过期编辑', () => {
+      Gstub.__ideEditorController = { scope: 'file', getModel: () => makeModel('other') }
+    })
+    Gstub.__ideEditorController = null
+  }
+}
+
 console.log(`\nclient-editor-audit: ${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

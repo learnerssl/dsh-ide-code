@@ -1149,6 +1149,13 @@ G.SearchPanel = function SearchPanel(props) {
   /* 只有 ready 且结果确实对应当前条件时才允许替换 */
   const resultCurrent = status === 'ready' && result !== null && resultKey === searchKey
   const canReplace = !replacing && resultCurrent && view !== null && view.total > 0
+  /* 结果行/文件头内嵌按钮嵌在父级 role=button 内，键盘事件必须停在自身，避免触发父级折叠或打开文件 */
+  const innerActionKeyDown = (run) => (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    event.stopPropagation()
+    event.preventDefault()
+    run()
+  }
 
   const summary = (() => {
     if (status === 'loading') return t('search.searching')
@@ -1324,9 +1331,10 @@ G.SearchPanel = function SearchPanel(props) {
             'div',
             {
               className: 'ide-search-file-head',
-              role: 'button',
+              role: 'group',
               tabIndex: 0,
               title: file.path,
+              'aria-label': file.path,
               onClick: () => setCollapsed((current) => ({ ...current, [file.path]: !isCollapsed })),
               onKeyDown: (event) => {
                 if (event.key !== 'Enter' && event.key !== ' ') return
@@ -1345,12 +1353,14 @@ G.SearchPanel = function SearchPanel(props) {
                     className: 'ide-search-file-replace',
                     title: t('search.replaceThisFile'),
                     role: 'button',
+                    tabIndex: 0,
                     'aria-disabled': canReplace ? undefined : true,
                     onClick: (event) => {
                       event.stopPropagation()
                       event.preventDefault()
                       replaceFile(file)
                     },
+                    onKeyDown: innerActionKeyDown(() => replaceFile(file)),
                   },
                   h(G.Icon, { name: 'replace', size: 12 }),
                 )
@@ -1361,11 +1371,13 @@ G.SearchPanel = function SearchPanel(props) {
                 className: 'ide-search-file-dismiss',
                 title: t('search.dismissFile'),
                 role: 'button',
+                tabIndex: 0,
                 onClick: (event) => {
                   event.stopPropagation()
                   event.preventDefault()
                   dismissFile(file)
                 },
+                onKeyDown: innerActionKeyDown(() => dismissFile(file)),
               },
               h(G.Icon, { name: 'close', size: 11 }),
             ),
@@ -1378,9 +1390,10 @@ G.SearchPanel = function SearchPanel(props) {
                   {
                     key: `${file.path}:${match.line}:${match.column}:${index}`,
                     className: 'ide-search-match',
-                    role: 'button',
+                    role: 'group',
                     tabIndex: 0,
                     title: `${file.path}:${match.line}:${match.column}`,
+                    'aria-label': `${file.path}:${match.line}:${match.column}`,
                     onClick: () => props.onOpenFile?.(file.path, match.line, match.column),
                     onKeyDown: (event) => {
                       if (event.key !== 'Enter') return
@@ -1400,12 +1413,14 @@ G.SearchPanel = function SearchPanel(props) {
                             className: 'ide-search-row-action',
                             title: t('search.replaceOne'),
                             role: 'button',
+                            tabIndex: 0,
                             'aria-disabled': canReplace ? undefined : true,
                             onClick: (event) => {
                               event.stopPropagation()
                               event.preventDefault()
                               replaceOne(file.path, match)
                             },
+                            onKeyDown: innerActionKeyDown(() => replaceOne(file.path, match)),
                           },
                           h(G.Icon, { name: 'replace', size: 12 }),
                         )
@@ -1416,11 +1431,13 @@ G.SearchPanel = function SearchPanel(props) {
                         className: 'ide-search-row-action',
                         title: t('search.dismiss'),
                         role: 'button',
+                        tabIndex: 0,
                         onClick: (event) => {
                           event.stopPropagation()
                           event.preventDefault()
                           dismiss(file.path, match)
                         },
+                        onKeyDown: innerActionKeyDown(() => dismiss(file.path, match)),
                       },
                       h(G.Icon, { name: 'close', size: 11 }),
                     ),

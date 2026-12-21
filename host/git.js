@@ -163,7 +163,7 @@ function scopePathspec(ctx) {
  * 超时只杀直接子进程、留下 git 派生的 ssh/凭据 helper 孤儿），超时调 killProcessTree 杀整棵树。
  * 返回 UTF-8 stdout 字符串，错误语义与原 execFile 版保持一致。
  */
-async function git(root, args, timeout = 30_000) {
+async function git(root, args, timeout = 30_000, signal) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn('git', ['-C', root, ...args], {
       env: gitEnv(),
@@ -174,10 +174,15 @@ async function git(root, args, timeout = 30_000) {
     const err = []
     let bytes = 0
     let settled = false
+    const onAbort = () => {
+      killProcessTree(child)
+      fail('git 操作已取消')
+    }
     const finish = (error, value) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener?.('abort', onAbort)
       if (error) rejectPromise(error)
       else resolvePromise(value)
     }
@@ -193,6 +198,10 @@ async function git(root, args, timeout = 30_000) {
       killProcessTree(child)
       fail(`Command failed: git -C ${root} ${args.join(' ')}`)
     }, timeout)
+    if (signal !== undefined && signal !== null) {
+      if (signal.aborted === true) onAbort()
+      else signal.addEventListener?.('abort', onAbort, { once: true })
+    }
     child.on('error', (error) => {
       fail(String(error?.message ?? error))
     })
@@ -222,7 +231,7 @@ async function git(root, args, timeout = 30_000) {
 }
 
 /** 带 stdin 的 git 调用：保持 Buffer 字节不变（GBK/CRLF 文本的补丁不能被 UTF-8 解码破坏），跨平台不经 shell。 */
-function gitSpawn(root, args, input, timeout = 30_000) {
+function gitSpawn(root, args, input, timeout = 30_000, signal) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn('git', ['-C', root, ...args], {
       env: gitEnv(),
@@ -234,9 +243,15 @@ function gitSpawn(root, args, input, timeout = 30_000) {
     const err = []
     let bytes = 0
     let settled = false
+    const onAbort = () => {
+      clearTimeout(timer)
+      killProcessTree(child)
+      finish(new ApiError('git-failed', 'git 操作已取消', 400))
+    }
     const finish = (error, value) => {
       if (settled) return
       settled = true
+      signal?.removeEventListener?.('abort', onAbort)
       if (error) rejectPromise(error)
       else resolvePromise(value)
     }
@@ -249,6 +264,10 @@ function gitSpawn(root, args, input, timeout = 30_000) {
       clearTimeout(timer)
       killProcessTree(child)
       finish(new ApiError('git-failed', `git 输出超过 ${MAX_BUFFER} 字节`, 400))
+    }
+    if (signal !== undefined && signal !== null) {
+      if (signal.aborted === true) onAbort()
+      else signal.addEventListener?.('abort', onAbort, { once: true })
     }
     child.stdout.on('data', (chunk) => {
       bytes += chunk.length
@@ -573,17 +592,17 @@ export function register(router, env) {
 
   /* 主动 fetch：git.status 的 behind 只反映本地已知的 remote-tracking ref，
      远端有新提交但没 fetch 时箭头永远是 0。进 Git 面板/点刷新时先 fetch。 */
-  router.method('git.fetch', async (body) => {
+  router.method('git.fetch', async (body, context = {}) => {
     const ctx = await repoContext(env, body)
     if (!ctx.isGit) return { ok: false, reason: 'not-git' }
     try {
       const remotes = (await git(ctx.root, ['remote']).catch(() => '')).trim()
         .split('\n').map((line) => line.trim()).filter(Boolean)
       if (remotes.length === 0) {
-        await git(ctx.root, ['fetch', '--prune', '--quiet'], 60_000)
+        await git(ctx.root, ['fetch', '--prune', '--quiet'], 60_000, context.signal)
       } else {
         /* 每个 remote 串行拉取，任一失败立即以 {ok:false, reason} 返回；remote 字段保留首项兼容旧前端。 */
-        for (const remote of remotes) await git(ctx.root, ['fetch', '--prune', '--quiet', remote], 60_000)
+        for (const remote of remotes) await git(ctx.root, ['fetch', '--prune', '--quiet', remote], 60_000, context.signal)
       }
       return { ok: true, remote: remotes[0] ?? '', remotes }
     } catch (error) {
@@ -661,7 +680,7 @@ export function register(router, env) {
     return 'origin'
   }
 
-  router.method('git.push', async (body) => {
+  router.method('git.push', async (body, context = {}) => {
     const { root } = await repoContext(env, body)
     const { upstream } = await upstreamOf(root)
     let args = ['push']
@@ -669,15 +688,15 @@ export function register(router, env) {
       const branch = await currentBranch(root)
       args = ['push', '-u', await pushRemoteOf(root, branch), branch]
     }
-    const stdout = await git(root, args, 120_000)
+    const stdout = await git(root, args, 120_000, context.signal)
     return { ok: true, output: stdout.trim().slice(0, 4000) }
   })
 
-  router.method('git.pull', async (body) => {
+  router.method('git.pull', async (body, context = {}) => {
     const { root } = await repoContext(env, body)
     const { upstream } = await upstreamOf(root)
     if (upstream === '') throw new ApiError('no-upstream', '当前分支没有上游分支，请先推送一次建立上游', 400)
-    const stdout = await git(root, ['pull', '--ff-only'], 120_000)
+    const stdout = await git(root, ['pull', '--ff-only'], 120_000, context.signal)
     return { ok: true, output: stdout.trim().slice(0, 4000) }
   })
 

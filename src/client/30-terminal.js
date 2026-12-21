@@ -1955,18 +1955,21 @@ G.TerminalPane = function TerminalPane(props) {
       if (typeof G.refToast === 'function') G.refToast(t('tasks.outputEmpty'), 'err')
       return
     }
-    const targetId = taskTargetRef.current === null ? null : taskTargetRef.current.channelId
+    const targetState = taskTargetRef.current
+    const targetId = targetState === null ? null : targetState.channelId
     const currentRoot = rootRef.current
     const generation = bootRef.current
     const liveEntry = (candidate) => candidate !== undefined && candidate !== null && candidate.root === currentRoot && candidate.generation === generation ? candidate : undefined
-    /* 任务已绑定终端时只认那个 channel；取不到就报空，绝不回退到活动终端冒充任务输出 */
-    const entry = targetId === null
-      ? liveEntry(activeRef.current === null ? undefined : channelsRef.current.get(activeRef.current))
-      : liveEntry(typeof targetId === 'string' ? channelsRef.current.get(targetId) : undefined)
-    const channel = entry === undefined ? null : entry.channel
+    /* 只认任务绑定的存活 channel；项目重载后 taskTargetRef 为空时绝不回退活动终端冒充任务输出 */
+    const entry = typeof targetId === 'string' && targetId !== '' && targetState.task?.id === lastTask.id
+      ? liveEntry(channelsRef.current.get(targetId)) : undefined
+    if (entry === undefined) {
+      if (typeof G.refToast === 'function') G.refToast(t('tasks.outputEmpty'), 'err')
+      return
+    }
+    const channel = entry.channel
     const output = channel !== null && channel !== undefined && typeof channel.getOutput === 'function' ? channel.getOutput() : ''
-    const targetState = taskTargetRef.current
-    const status = { started: targetId !== null, exited: targetState?.exited === true, exitCode: targetState?.exitCode }
+    const status = { started: true, exited: targetState.exited === true, exitCode: targetState.exitCode }
     const context = typeof G.terminalTaskOutputContext === 'function' ? G.terminalTaskOutputContext(lastTask, output, status) : ''
     if (context === '') {
       if (typeof G.refToast === 'function') G.refToast(t('tasks.outputEmpty'), 'err')

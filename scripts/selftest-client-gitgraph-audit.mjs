@@ -363,6 +363,40 @@ const multiLine = (start = 2, end = 4) => ({
   env.dispose();
 }
 
+/* ── 6. Git 图谱提交行：键盘可达，Enter/Space 选中提交 ────────────────── */
+{
+  const vm = await import('node:vm');
+  const src = fs.readFileSync(join(ROOT, 'src/client/46-gitgraph.js'), 'utf8');
+  const end = src.indexOf('\nG.GitGraphView =');
+  if (end < 0) throw new Error('missing ideGraphRow source');
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
+  const G = { useT: () => (key) => key, gitGraphParentLane: () => 0 };
+  const ctx = vm.createContext({ G, h });
+  vm.runInContext(`${src.slice(0, end)}\n;globalThis.__ideGraphRow = ideGraphRow;`, ctx);
+  const ideGraphRow = ctx.__ideGraphRow;
+  const commit = { hash: 'abc123', parents: ['def456'], subject: 'fix a11y', author: 'dev', when: 'now', refs: [] };
+  const row = { commit, lane: 0, lanesBefore: ['abc123'], lanesAfter: ['def456'] };
+  const selected = [];
+  const vnode = ideGraphRow({ row, laneCount: 1, rows: [row], hashRow: new Map([['abc123', 0], ['def456', 1]]), selected: false, onSelect: (c) => selected.push(c) });
+  check('git graph row is keyboard reachable with role=button and tabIndex=0',
+    vnode.type === 'div' && vnode.props.role === 'button' && vnode.props.tabIndex === 0 && typeof vnode.props.onKeyDown === 'function',
+    JSON.stringify({ role: vnode.props.role, tabIndex: vnode.props.tabIndex, onKeyDown: typeof vnode.props.onKeyDown }));
+  for (const key of ['Enter', ' ']) {
+    let prevented = false;
+    if (typeof vnode.props.onKeyDown === 'function') vnode.props.onKeyDown({ key, preventDefault() { prevented = true; } });
+    check(`git graph row ${key === ' ' ? 'Space' : 'Enter'} selects commit`,
+      prevented && selected.length === 1 && selected[0] === commit,
+      JSON.stringify({ prevented, selected: selected.length }));
+    selected.length = 0;
+  }
+  const otherSelected = [];
+  const other = ideGraphRow({ row, laneCount: 1, rows: [row], hashRow: new Map([['abc123', 0], ['def456', 1]]), selected: false, onSelect: (c) => otherSelected.push(c) });
+  if (typeof other.props.onKeyDown === 'function') other.props.onKeyDown({ key: 'a', preventDefault() { throw new Error('unexpected preventDefault'); } });
+  check('git graph row ignores other keys', otherSelected.length === 0);
+  other.props.onClick();
+  check('git graph row mouse click still selects commit', otherSelected.length === 1 && otherSelected[0] === commit);
+}
+
 const failed = results.filter((item) => !item.pass);
 console.log(`SUMMARY ${results.length - failed.length}/${results.length} assertions passed`);
 if (failed.length > 0) process.exitCode = 1;

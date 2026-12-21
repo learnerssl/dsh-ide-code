@@ -81,8 +81,8 @@
 ## 0.16 分割条拖拽不能每帧 setState（1.3.119）
 
 - 现象：拖动左栏/聊天栏/终端高度拖沓。原因：`useSplitter` 的 mousemove 每帧 `setSize`，导致 `IdeApp` 整棵树（含 Monaco 容器、DSH ChatDock）反复 re-render，且聊天栏里的 DSH 原生浮层还要等下一次轮询才重定位。
-- 方案：拖拽中只写根节点 CSS 变量（`--ide-w-explorer / --ide-w-chat / --ide-h-terminal`），用 rAF 合帧、不触发 React；松手时才 `setSize` 一次并写 localStorage。终端/Monaco 靠自己的 ResizeObserver 自适应；ChatDock 监听 `layout:resize` 事件逐帧重定位原生浮层。
-- 组件尺寸统一走 `var(--ide-*, 数值px)`，`useLayoutEffect` 在首帧前同步变量，避免恢复持久化宽度时闪一下。
+- 方案：拖拽中只写目标元素自身的 width/height，用 rAF 合帧、不触发 React；松手时才 `setSize` 一次并写 localStorage。终端/Monaco 靠自己的 ResizeObserver 自适应；ChatDock 监听 `layout:resize` 事件逐帧重定位原生浮层。
+- 不要往 `document.documentElement` 写 `--ide-w-explorer / --ide-w-chat / --ide-h-terminal`：根节点自定义属性变化会让整棵文档（含 Monaco/DSH）样式重算，且面板重挂载后根变量会覆盖 `var(--ide-*, 数值px)` 的 React state 回退值。组件尺寸走 `var(--ide-*, 数值px)`，`useLayoutEffect` 在首帧前同步目标元素尺寸，避免恢复持久化宽度时闪一下。
 
 ## 0.17 Cmd+点击跳转定义改回 Monaco 原生链路（1.3.120）
 

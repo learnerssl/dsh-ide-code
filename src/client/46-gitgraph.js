@@ -105,7 +105,14 @@ function ideGraphRow(props) {
     {
       className: 'ide-graph-row',
       'data-selected': props.selected === true ? '' : undefined,
+      role: 'button',
+      tabIndex: 0,
       onClick: () => props.onSelect(row.commit),
+      onKeyDown: (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        props.onSelect(row.commit)
+      },
       title: row.commit.subject,
     },
     h('span', { className: 'ide-graph-svg', style: { width, minWidth: width } }, h('svg', { width, height: rowHeight }, ...elements)),
