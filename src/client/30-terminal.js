@@ -313,7 +313,7 @@ function ideTermLinkProvider(terminal, getRoot) {
     provideLinks(bufferLineNumber, callback) {
       let text = ''
       try {
-        const line = terminal.buffer.active.getLine(bufferLineNumber - 1)
+        const line = terminal.buffer.active.getLine(bufferLineNumber)
         text = line === null || line === undefined ? '' : line.translateToString(true)
       } catch {
         text = ''
@@ -326,8 +326,8 @@ function ideTermLinkProvider(terminal, getRoot) {
       callback(found.map((link) => ({
         /* xterm 的 range 用 1 基、闭区间：start.x 是首字符，end.x 是末字符 */
         range: {
-          start: { x: link.start + 1, y: bufferLineNumber },
-          end: { x: link.end, y: bufferLineNumber },
+          start: { x: link.start + 1, y: bufferLineNumber + 1 },
+          end: { x: link.end, y: bufferLineNumber + 1 },
         },
         text: text.slice(link.start, link.end),
         activate() {
@@ -664,6 +664,8 @@ function IdeTerminalView(props) {
         .then(() => G.api('terminal.input', body))
         .catch((error) => {
           ideTermDebug('terminal-io', `input-failed ${G.errorText(error)}`)
+          /* 输入失败回填父级队列（带发起 root / 代次），ready 后由 drainPending 重发；成功项不入队，避免重复发送 */
+          if (typeof props.onInputFailed === 'function') props.onInputFailed(data, body.root)
           scheduleReconnect()
         })
     }
@@ -756,6 +758,8 @@ function IdeTerminalView(props) {
           replayTimer = window.setTimeout(() => {
             replayTimer = null
             replaying = false
+            /* replay 期间 onResize 被丢弃，结束时补发当前尺寸 */
+            sendCurrentSize()
           }, 600)
         }
         writeOutput(value.data)
@@ -845,6 +849,8 @@ function IdeTerminalView(props) {
       if (event.type === 'ready') {
         attempts = 0
         setConnected(true)
+        /* ready 后由父级 drainPending 重发失败回填的输入 */
+        if (typeof props.onReady === 'function') props.onReady()
         fitNow()
         if (term !== null) postResize(term.cols, term.rows)
         if (activeRef.current === true && term !== null) {
@@ -1104,6 +1110,9 @@ function IdeTerminalView(props) {
           observer = null
         }
         setFallback(true)
+        /* open 失败时 mode 已切 fallback：此前攒在 pendingOutput 的输出要灌进降级视图，避免丢输出 */
+        appendFallback(pendingOutput)
+        pendingOutput = ''
         setNoticeSafe(G.errorText(error))
       }
     }
@@ -2034,6 +2043,10 @@ G.TerminalPane = function TerminalPane(props) {
           onExit: handleExit,
           onTitle: handleTitle,
           onSelectionChange: handleSelectionChange,
+          onInputFailed: (text, originRoot) => {
+            pendingInputRef.current.push({ text, root: originRoot, generation: bootRef.current })
+          },
+          onReady: drainPending,
         }),
       )
     }

@@ -416,18 +416,6 @@ export function register(router, env) {
     return group
   }
 
-  const findSession = (root, id) => {
-    if (typeof id !== 'string' || id === '') return undefined
-    if (typeof root === 'string' && root !== '') {
-      const found = groups.get(root)?.get(id)
-      if (found !== undefined) return found
-    }
-    for (const session of sessions) {
-      if (session.id === id) return session
-    }
-    return undefined
-  }
-
   const removeSession = (session) => {
     sessions.delete(session)
     const group = groups.get(session.root)
@@ -514,7 +502,7 @@ export function register(router, env) {
       } catch (error) {
         // 会话对象构造失败时不要让已分配的 PTY 泄漏
         try {
-          void handle.terminate()
+          Promise.resolve(handle.terminate()).catch(() => {})
         } catch {
           /* ignore */
         }
@@ -538,8 +526,7 @@ export function register(router, env) {
         return undefined
       }
     })()
-    const snapshot = project === undefined ? undefined : groups.get(project.root)?.get(String(body?.id ?? ''))
-    const session = snapshot ?? findSession(body?.root, body?.id)
+    const session = project === undefined ? undefined : groups.get(project.root)?.get(String(body?.id ?? ''))
     if (session === undefined) throw new ApiError('not-found', '终端不存在或已关闭', 404)
     removeSession(session)
     await session.dispose()
@@ -617,7 +604,13 @@ export function register(router, env) {
   const findSessionByBody = (body) => {
     const root = typeof body?.root === 'string' ? body.root : ''
     const id = typeof body?.id === 'string' ? body.id : ''
-    return groups.get(root)?.get(id)
+    let project
+    try {
+      project = env.projects.ensure(root)
+    } catch {
+      return undefined
+    }
+    return groups.get(project.root)?.get(id)
   }
 
   router.method('terminal.input', async (body) => {
@@ -891,7 +884,13 @@ export function register(router, env) {
         }
         const root = url.searchParams.get('root') ?? ''
         const id = url.searchParams.get('id') ?? ''
-        session = groups.get(root)?.get(id)
+        let project
+        try {
+          project = env.projects.ensure(root)
+        } catch {
+          project = undefined
+        }
+        session = project === undefined ? undefined : groups.get(project.root)?.get(id)
         if (session === undefined) {
           writeEvent({ type: 'error', message: '终端不存在或已关闭' })
           res.end()

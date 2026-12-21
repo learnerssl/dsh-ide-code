@@ -144,6 +144,8 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
 
   const scheduleScan = (delayMs) => {
     if (scanTimer !== 0) return
+    /* IDE 模式下工作区菜单不可达，连定时器都不必排：Monaco 每次输入都会触发 mutation。 */
+    if (typeof G.mode?.get === 'function' && G.mode.get() === true) return
     scanTimer = window.setTimeout(() => {
       scanTimer = 0
       scan()
@@ -704,7 +706,7 @@ const IDE_PLUGIN = {
 
 // 浏览器控制台调试句柄（不影响注册；页面刷新后重建）
 try {
-  if (typeof window !== 'undefined') window.__IDE_CODE__ = { version: '1.0.0', G, plugin: IDE_PLUGIN }
+  if (typeof window !== 'undefined') window.__IDE_CODE__ = { version: G.BUILD !== undefined ? G.BUILD : 'dev', G, plugin: IDE_PLUGIN }
 } catch {
   /* 忽略只读 window */
 }

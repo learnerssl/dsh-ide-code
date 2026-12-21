@@ -214,9 +214,11 @@ G.insertIntoComposer = function insertIntoComposer(text) {
             G.flashComposer()
             return true
           }
-          if (typeof input.insertReference === 'function') {
-            const mention = G.mentionOfPath(text.replace(/^@/, ''))
-            if (mention !== '' && input.insertReference({ source: 'reference', ref: mention, label: text.replace(/^@/, ''), appearance: 'file', clipboardText: mention }, span) === true) {
+          const refText = text.replace(/^@/, '')
+          const pathLike = text.startsWith('@') || /[\\/]/.test(refText) || /\.[A-Za-z0-9_]+$/.test(refText)
+          if (typeof input.insertReference === 'function' && pathLike) {
+            const mention = G.mentionOfPath(refText)
+            if (mention !== '' && input.insertReference({ source: 'reference', ref: mention, label: refText, appearance: 'file', clipboardText: mention }, span) === true) {
               G.flashComposer()
               return true
             }

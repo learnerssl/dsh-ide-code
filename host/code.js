@@ -391,7 +391,7 @@ export async function definition(body, env) {
     const lineText = lines[line - 1] ?? ''
     let word = typeof body.word === 'string' ? body.word.trim() : ''
     if (word === '') word = extractWord(lineText, column)
-    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(word) || word.length < 2 || word.length > 80) {
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(word) || word.length > 80) {
       return { word, matches: [], current: { path: relPath, line, column } }
     }
     const patterns = definitionPatterns(word)
@@ -494,8 +494,8 @@ export async function resolvePath(body, env) {
   const root = project.root
   const realRoot = await realpath(root).catch(() => root)
   const isWindows = process.platform === 'win32'
-  let hint = String(body.path ?? '').trim()
-  if (hint === '') return { path: null, matches: [] }
+  let hint = String(body.path ?? '')
+  if (hint.trim() === '') return { path: null, matches: [] }
   /* 会话里的文件引用在 Windows 上可能是 file:///C:/... 或反斜杠绝对路径；
      统一转成 node 能识别的路径，并去掉 file:// 前导和驱动器前的多余斜杠。 */
   if (/^file:\/\//i.test(hint)) {
@@ -503,7 +503,7 @@ export async function resolvePath(body, env) {
     try { hint = decodeURIComponent(hint) } catch { /* ignore */ }
   }
   /* 反斜杠只在 Windows 当分隔符；POSIX 下它是合法文件名字符，与 fs.normalizePathInput 一致。 */
-  hint = normalizeReferencePath(hint, isWindows).trim()
+  hint = normalizeReferencePath(hint, isWindows)
   if (hint.startsWith('./')) hint = hint.slice(2)
   if (hint === '') return { path: null, matches: [] }
   if (isAbsolute(hint)) {

@@ -100,7 +100,8 @@ export async function expandSshConfig(text, baseDir, depth = 0, seen = new Set()
         ? join(homedir(), pattern.slice(1))
         : isAbsolute(pattern) ? pattern : join(baseDir, pattern)
       try {
-        for await (const file of glob(expanded)) {
+        /* fs.promises.glob 的 pattern 只接受正斜杠；Windows join() 产出的 \ 会被当转义符。 */
+        for await (const file of glob(process.platform === 'win32' ? expanded.replace(/\\/g, '/') : expanded)) {
           if (seen.has(file)) continue
           seen.add(file)
           const included = await readFile(file, 'utf8').catch(() => null)

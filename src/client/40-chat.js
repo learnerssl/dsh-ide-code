@@ -204,6 +204,7 @@ function ideChatTrimConversation(conversation) {
     }
     if (typeof message.error === 'string' && message.error !== '') trimmed.error = message.error
     if (message.stopped === true) trimmed.stopped = true
+    if (message.empty === true) trimmed.empty = true
     return trimmed
   })
   return {

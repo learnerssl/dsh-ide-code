@@ -43,14 +43,14 @@ G.limitSearchRender = function limitSearchRender(view, maxFiles, maxMatches) {
   let hidden = 0
   for (const file of Array.isArray(view.files) ? view.files : []) {
     const matches = Array.isArray(file?.matches) ? file.matches : []
-    if (files.length >= fileCap) {
+    /* 替换授权绑定 renderedView：半截文件会让确认数与 host 的整文件替换口径不一致。 */
+    if (files.length >= fileCap || shown + matches.length > matchCap) {
       hidden += matches.length
       continue
     }
-    const take = Math.min(matches.length, Math.max(0, matchCap - shown))
-    if (take > 0) files.push({ ...file, matches: matches.slice(0, take) })
-    shown += take
-    hidden += matches.length - take
+    if (matches.length === 0) continue
+    files.push({ ...file, matches })
+    shown += matches.length
   }
   return { files, total: shown, renderHidden: hidden }
 }
@@ -1199,6 +1199,12 @@ G.SearchPanel = function SearchPanel(props) {
       }
       const value = await G.api('fs.replace', payload)
       if (rootRef.current !== targetRoot) return
+      if (value?.truncated === true) {
+        setReplaceError(t('search.truncated'))
+        setIgnored(new Set())
+        await runSearchRef.current?.(queryRef.current)
+        return
+      }
       if (value?.stale === true) {
         setReplaceError(t('search.stale'))
         setIgnored(new Set())
@@ -1222,8 +1228,8 @@ G.SearchPanel = function SearchPanel(props) {
     setReplaceError('')
     /* 确认框必须绑定发起时的完整请求：工作区/查询/替换词在确认前变化都不能改用它 */
     setConfirming({
-      count: view.total,
-      files: view.files.length,
+      count: renderedView?.total ?? 0,
+      files: (renderedView?.files ?? []).length,
       payload: {
         root,
         query: query.trim(),

@@ -4491,32 +4491,36 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           /* ignore */
         }
       })
+      /* 退出 diff 后主编辑器 effect 不会重跑：暂存它设置的 file controller，cleanup 时恢复，
+         否则「插入选区引用」会拿不到 controller。 */
+      const previousController = G.__ideEditorController
+      const diffController = {
+        scope: 'diff',
+        comment: () => {
+          try {
+            instance.getModifiedEditor().trigger('ide-shortcut', 'editor.action.commentLine', null)
+            return true
+          } catch {
+            return false
+          }
+        },
+        /* diff 视图里「选区」指工作区一侧（右侧），与「可编辑并自动保存」保持一致 */
+        selectionRef: () => {
+          try {
+            const editor = instance.getModifiedEditor()
+            const model = editor.getModel()
+            const range = editor.getSelection()
+            if (model === null || range === null || range === undefined) return null
+            if (model.getValueInRange(range) === '') return null
+            return { startLine: range.startLineNumber, endLine: range.endLineNumber, text: model.getValueInRange(range) }
+          } catch {
+            return null
+          }
+        },
+        hasEditor: true,
+      }
       try {
-        G.__ideEditorController = {
-          scope: 'diff',
-          comment: () => {
-            try {
-              instance.getModifiedEditor().trigger('ide-shortcut', 'editor.action.commentLine', null)
-              return true
-            } catch {
-              return false
-            }
-          },
-          /* diff 视图里「选区」指工作区一侧（右侧），与「可编辑并自动保存」保持一致 */
-          selectionRef: () => {
-            try {
-              const editor = instance.getModifiedEditor()
-              const model = editor.getModel()
-              const range = editor.getSelection()
-              if (model === null || range === null || range === undefined) return null
-              if (model.getValueInRange(range) === '') return null
-              return { startLine: range.startLineNumber, endLine: range.endLineNumber, text: model.getValueInRange(range) }
-            } catch {
-              return null
-            }
-          },
-          hasEditor: true,
-        }
+        G.__ideEditorController = diffController
       } catch {
         /* ignore */
       }
@@ -4543,8 +4547,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           /* ignore */
         }
         disposeDiff()
-        if (G.__ideEditorController !== null && G.__ideEditorController !== undefined && G.__ideEditorController.scope === 'diff') {
-          G.__ideEditorController = null
+        /* 仅当 controller 仍是我们写入的 diff controller、且主编辑器仍存活时恢复；
+           否则说明主编辑器已重建/清理或组件正在卸载，复活旧对象会指向已释放的 editor。 */
+        if (G.__ideEditorController === diffController && editorRef.current !== null) {
+          G.__ideEditorController = previousController
         }
       }
     }, [status, activeIsDiff, activePath, activeDiffKey, theme])

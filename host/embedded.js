@@ -93,27 +93,30 @@ function tsOptions() {
 function createTsEntry(fileName, text) {
   const state = { text, version: 1 }
   const options = tsOptions()
+  /* Windows 上 useCaseSensitiveFileNames=false：import './Foo' 与磁盘 foo.ts 是同一个文件。
+     虚拟 host 的 key 必须和宿主同一口径，否则未保存缓冲与磁盘内容被当成两个 source。 */
+  const canonical = (file) => {
+    const resolved = resolve(file)
+    return ts.sys.useCaseSensitiveFileNames ? resolved : resolved.toLowerCase()
+  }
+  const key = canonical(fileName)
   const host = {
     getScriptFileNames: () => [fileName],
-    getScriptVersion: (file) => (resolve(file) === fileName ? String(state.version) : '0'),
+    getScriptVersion: (file) => (canonical(file) === key ? String(state.version) : '0'),
     getScriptSnapshot: (file) => {
-      const key = resolve(file)
-      if (key === fileName) return ts.ScriptSnapshot.fromString(state.text)
-      const raw = ts.sys.readFile(key)
+      if (canonical(file) === key) return ts.ScriptSnapshot.fromString(state.text)
+      const raw = ts.sys.readFile(resolve(file))
       return raw === undefined ? undefined : ts.ScriptSnapshot.fromString(raw)
     },
     getCurrentDirectory: () => dirname(fileName),
     getCompilationSettings: () => options,
     getDefaultLibFileName: (compileOptions) => ts.getDefaultLibFilePath(compileOptions),
-    fileExists: (file) => resolve(file) === fileName || ts.sys.fileExists(file),
-    readFile: (file) => {
-      const key = resolve(file)
-      return key === fileName ? state.text : ts.sys.readFile(key)
-    },
+    fileExists: (file) => canonical(file) === key || ts.sys.fileExists(file),
+    readFile: (file) => (canonical(file) === key ? state.text : ts.sys.readFile(resolve(file))),
     readDirectory: ts.sys.readDirectory,
     directoryExists: ts.sys.directoryExists,
     getDirectories: ts.sys.getDirectories,
-    getCanonicalFileName: (file) => file,
+    getCanonicalFileName: canonical,
     useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
     getNewLine: () => '\n',
   }

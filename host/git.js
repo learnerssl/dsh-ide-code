@@ -299,6 +299,30 @@ function gitSpawn(root, args, input, timeout = 30_000, signal) {
   })
 }
 
+/** 只识别 git 明确报告的「版本/对象不存在」，不把超时、32MB 上限、传输或锁错误算作 missing。 */
+function isMissingGitRefError(error, rev) {
+  if (!(error instanceof ApiError) || error.code !== 'git-failed') return false
+  const firstLine = typeof error.message === 'string' ? error.message.split('\n')[0].trim() : ''
+  const quoted = `'${rev}'`
+  return (
+    firstLine === `fatal: ambiguous argument ${quoted}: unknown revision or path not in the working tree.` ||
+    firstLine === `fatal: bad revision ${quoted}` ||
+    firstLine === `fatal: invalid object name ${quoted}.`
+  )
+}
+
+function isMissingShowError(error, ref, gitPath) {
+  if (!(error instanceof ApiError) || error.code !== 'git-failed') return false
+  const firstLine = typeof error.message === 'string' ? error.message.split('\n')[0].trim() : ''
+  const rev = ref.slice(0, ref.lastIndexOf(':'))
+  const labels = rev === '' ? ['index'] : [rev]
+  const missingPath = labels.some((label) => (
+    firstLine === `fatal: path '${gitPath}' does not exist in '${label}'` ||
+    firstLine === `fatal: path '${gitPath}' exists on disk, but not in '${label}'`
+  ))
+  return missingPath || isMissingGitRefError(error, ref) || isMissingGitRefError(error, rev)
+}
+
 /**
  * 把单文件 git diff 切成前导区 + 各 hunk。按字节切片，应用时原样回放；
  * id 是 hunk 原文的 sha1，用来发现按钮显示后文件又被改动的情况。
@@ -712,7 +736,8 @@ export function register(router, env) {
     try {
       /* 取原始字节再判 UTF-8：git() 直接 toString('utf8') 会把 GBK 文件解成乱码，diff 一侧整篇误判为改动 */
       bytes = await gitSpawn(ctx.root, ['show', `${rev}${gitPath}`], Buffer.alloc(0), 30_000)
-    } catch {
+    } catch (error) {
+      if (!isMissingShowError(error, `${rev}${gitPath}`, gitPath)) throw error
       missing = true
     }
     if (bytes === null) {
@@ -771,15 +796,18 @@ export function register(router, env) {
   /** 撤回上一次提交，改动保留在暂存区（等价 git reset --soft HEAD~1；首个提交用 update-ref）。 */
   router.method('git.undoLastCommit', async (body) => {
     const { root } = await repoContext(env, body)
+    const headBefore = (await git(root, ['rev-parse', 'HEAD'], 60_000).catch(() => '')).trim()
+    const branchBefore = (await git(root, ['symbolic-ref', '-q', 'HEAD'], 60_000).catch(() => '')).trim()
     try {
       await git(root, ['reset', '--soft', 'HEAD~1'], 60_000)
     } catch (error) {
-      /* 父提交存在说明 reset 失败是真实错误；仅单提交且 attached 时才能删分支引用，detach 下 update-ref -d HEAD 会毁掉仓库。 */
-      const hasParent = await git(root, ['rev-parse', '--verify', 'HEAD~1'], 60_000).then(() => true).catch(() => false)
-      if (hasParent) throw error
+      /* 仅原始失败明确是 HEAD~1 不存在、单提交、attached HEAD 且 HEAD 未变时才能删分支引用；
+         锁/超时/传输等失败下删 HEAD 会让提交从分支消失。 */
+      if (!isMissingGitRefError(error, 'HEAD~1') || branchBefore === '' || headBefore === '') throw error
       const commitCount = (await git(root, ['rev-list', '--count', 'HEAD'], 60_000).catch(() => '')).trim()
-      const attached = await git(root, ['symbolic-ref', '-q', 'HEAD'], 60_000).then(() => true).catch(() => false)
-      if (commitCount !== '1' || !attached) throw error
+      const branchAfter = (await git(root, ['symbolic-ref', '-q', 'HEAD'], 60_000).catch(() => '')).trim()
+      const headAfter = (await git(root, ['rev-parse', 'HEAD'], 60_000).catch(() => '')).trim()
+      if (commitCount !== '1' || branchAfter !== branchBefore || headAfter !== headBefore) throw error
       try {
         await git(root, ['update-ref', '-d', 'HEAD'], 60_000)
       } catch {
@@ -946,7 +974,8 @@ export function register(router, env) {
     let bytes = null
     try {
       bytes = await gitSpawn(ctx.root, ['show', ref], Buffer.alloc(0), 60_000)
-    } catch {
+    } catch (error) {
+      if (!isMissingShowError(error, ref, gitPath)) throw error
       missing = true
     }
     if (bytes !== null && bytes.length > 2 * 1024 * 1024) {

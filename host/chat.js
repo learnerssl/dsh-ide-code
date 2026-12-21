@@ -464,54 +464,57 @@ export function register(router, env) {
         controller.signal.addEventListener('abort', () => resolve(ABORTED), { once: true })
       })
       let iterator
-      try {
-        iterator = llm.stream(options)[Symbol.asyncIterator]()
-        for (;;) {
-          const nextPromise = iterator.next()
-          /* 输掉 race 的那一侧稍后可能 reject：提前挂上处理，避免 unhandledRejection。 */
-          nextPromise.catch(() => {})
-          const next = await Promise.race([nextPromise, abortedPromise])
-          armTimeout()
-          if (next === ABORTED) break
-          if (next.done) break
-          const chunk = next.value
-          if (chunk === null || typeof chunk !== 'object') continue
-          if (chunk.type === 'text-delta') {
-            const text = textOf(chunk.text)
-            if (text !== '') sendEvent({ type: 'delta', text })
-          } else if (chunk.type === 'reasoning-delta') {
-            if (!thinkingSent) {
-              thinkingSent = true
-              sendEvent({ type: 'thinking' })
-            }
-          } else if (chunk.type === 'finish') {
-            const reason = chunk.reason !== null && typeof chunk.reason === 'object' ? chunk.reason : { kind: 'stop' }
-            if (reason.kind === 'error') {
-              const code = failureCode(reason.failure)
-              sendTerminal({
-                type: 'error',
-                message: describeLlmFailure(reason.failure),
-                code: code === '' ? 'LLM_ERROR' : code,
-              })
-            } else if (reason.kind === 'aborted') {
-              if (timedOut) sendTerminal(timeoutEvent(timeoutMs))
-              else if (!controller.signal.aborted) sendTerminal({ type: 'error', message: '模型请求已中止，请重试。', code: 'ABORTED' })
-            } else {
-              sendTerminal({ type: 'done' })
+      /* 进入 handler 前客户端已断开：不启动 stream/iterator，避免发起付费请求；下方取消收尾照常执行。 */
+      if (!controller.signal.aborted) {
+        try {
+          iterator = llm.stream(options)[Symbol.asyncIterator]()
+          for (;;) {
+            const nextPromise = iterator.next()
+            /* 输掉 race 的那一侧稍后可能 reject：提前挂上处理，避免 unhandledRejection。 */
+            nextPromise.catch(() => {})
+            const next = await Promise.race([nextPromise, abortedPromise])
+            armTimeout()
+            if (next === ABORTED) break
+            if (next.done) break
+            const chunk = next.value
+            if (chunk === null || typeof chunk !== 'object') continue
+            if (chunk.type === 'text-delta') {
+              const text = textOf(chunk.text)
+              if (text !== '') sendEvent({ type: 'delta', text })
+            } else if (chunk.type === 'reasoning-delta') {
+              if (!thinkingSent) {
+                thinkingSent = true
+                sendEvent({ type: 'thinking' })
+              }
+            } else if (chunk.type === 'finish') {
+              const reason = chunk.reason !== null && typeof chunk.reason === 'object' ? chunk.reason : { kind: 'stop' }
+              if (reason.kind === 'error') {
+                const code = failureCode(reason.failure)
+                sendTerminal({
+                  type: 'error',
+                  message: describeLlmFailure(reason.failure),
+                  code: code === '' ? 'LLM_ERROR' : code,
+                })
+              } else if (reason.kind === 'aborted') {
+                if (timedOut) sendTerminal(timeoutEvent(timeoutMs))
+                else if (!controller.signal.aborted) sendTerminal({ type: 'error', message: '模型请求已中止，请重试。', code: 'ABORTED' })
+              } else {
+                sendTerminal({ type: 'done' })
+              }
             }
           }
-        }
-      } catch (error) {
-        if (timedOut) sendTerminal(timeoutEvent(timeoutMs))
-        else if (!controller.signal.aborted) sendTerminal({ type: 'error', message: `模型请求失败：${errorText(error)}`, code: 'LLM_ERROR' })
-      } finally {
-        if (onAbortResolve !== undefined) onAbortResolve(ABORTED)
-        /* 取消后尽量让适配器释放底层连接（不等待，避免清理本身卡住）。 */
-        if (controller.signal.aborted && iterator !== undefined && typeof iterator.return === 'function') {
-          try {
-            Promise.resolve(iterator.return()).catch(() => {})
-          } catch {
-            /* ignore */
+        } catch (error) {
+          if (timedOut) sendTerminal(timeoutEvent(timeoutMs))
+          else if (!controller.signal.aborted) sendTerminal({ type: 'error', message: `模型请求失败：${errorText(error)}`, code: 'LLM_ERROR' })
+        } finally {
+          if (onAbortResolve !== undefined) onAbortResolve(ABORTED)
+          /* 取消后尽量让适配器释放底层连接（不等待，避免清理本身卡住）。 */
+          if (controller.signal.aborted && iterator !== undefined && typeof iterator.return === 'function') {
+            try {
+              Promise.resolve(iterator.return()).catch(() => {})
+            } catch {
+              /* ignore */
+            }
           }
         }
       }

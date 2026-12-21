@@ -289,8 +289,8 @@ npm publish --registry=https://registry.npmjs.org
 ## 开发
 
 ```sh
-# 首次：装运行时依赖（prettier / emmet / intelephense / pyright / ws 等）
-npm install --omit=dev
+# 首次：装依赖（含 build:client 需要的 esbuild，以及 prettier / emmet / pyright / ws 等）
+npm install
 
 # 构建 client.js（浏览器端零件按文件名顺序拼接）
 npm run build:client

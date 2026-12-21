@@ -126,7 +126,7 @@ async function diagnoseWithTsc(body, env, content) {
       return nodeHost.fileExists(fileName)
     },
     getCurrentDirectory: () => root,
-    getCanonicalFileName: (fileName) => canonical(fileName),
+    getCanonicalFileName: (fileName) => ts.sys.useCaseSensitiveFileNames ? canonical(fileName) : canonical(fileName).toLowerCase(),
   }
 
   /* 解析本地 import，拼成一个小 Program；这样跨文件定义/未定义变量判断更准。 */

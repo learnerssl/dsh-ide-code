@@ -875,7 +875,12 @@ export function register(router, env) {
     const root = projectRoot(body)
     const turnId = typeof body.turnId === 'string' ? body.turnId : ''
     if (!validTurnId(turnId)) throw badRequest('turnId is invalid')
-    const path = typeof body.path === 'string' ? body.path : ''
+    /* path 省略才代表恢复整轮；字段存在但非字符串/空串时拒绝，否则会被 restoreLocked 当成「未指定」而撤销全部文件。 */
+    let path = ''
+    if (Object.prototype.hasOwnProperty.call(body, 'path')) {
+      if (typeof body.path !== 'string' || body.path === '') throw badRequest('path is invalid')
+      path = body.path
+    }
     return await withLock(root, () => restoreLocked(root, turnId, path))
   })
 }

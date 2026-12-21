@@ -438,7 +438,7 @@ export function segmentsOf(content, language) {
   if (language === 'astro') {
     const frontmatter = astroFrontmatter(content)
     if (frontmatter !== null) {
-      pushSegment(segments, 'js', frontmatter.bodyStart, frontmatter.bodyEnd)
+      pushSegment(segments, 'js', frontmatter.bodyStart, frontmatter.bodyEnd, 'ts')
       for (const segment of segmentsOf(content.slice(frontmatter.restStart), language)) {
         pushSegment(segments, segment.kind, segment.start + frontmatter.restStart, segment.end + frontmatter.restStart, segment.lang)
       }

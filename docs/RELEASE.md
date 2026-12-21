@@ -14,7 +14,7 @@
 2. **写更新日志**：`CHANGELOG.md` 加新版本段（中文正文，标题形如 `## 1.18.5（2026-12-21）`），同步 README 安装命令、更新日志要点与测试徽章，以及 `docs/ENHANCEMENTS.md`、`docs/PERFORMANCE.md`、`docs/market-submission.md` 中的版本/计数。
 3. **验证**：
    ```sh
-   npm run build:client                     # 重建 client.js（改了 src/client/* 才需要）
+   npm run build:client                     # 每次发版都重建：版本号与 shared/languages.js 都内联进 client.js
    node --check client.js
    npm test                                 # 48 组全量自测（Host + 客户端 + 各回归套件）
    npm pack --dry-run                       # 核对包清单
