@@ -179,6 +179,7 @@ function mountComponent(componentText, name) {
   const noop = () => {};
   const G = {
     useT: () => (key) => key,
+    t: (key) => key,
     api: async () => { throw new Error('api not stubbed'); },
     errorText: (error) => String(error?.message ?? error),
     basename: (p) => String(p ?? '').split('/').pop() ?? '',

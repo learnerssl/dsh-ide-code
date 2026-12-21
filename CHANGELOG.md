@@ -1,5 +1,19 @@
 # 更新日志
 
+## 1.18.4（2026-12-21）
+
+### 修复
+
+- **Git 进程与路径**：`git()` 与 `gitSpawn()` 超时统一杀整棵进程树（POSIX 上 `detached` 后按进程组终止），不再遗留 ssh/凭据 helper 子进程；macOS 默认卷大小写不敏感、但 APFS 可格式化为敏感卷，同路径判定改走 `realpath` 归一，敏感卷上 `Foo`/`foo` 保持不同路径，路径不存在时按不同处理（拒绝操作）。
+- **macOS GUI 下 PHP 诊断**：Docker 调用统一走 `resolveExecutable` 解析真实路径，兼容 GUI 进程 PATH 缺少 `/usr/local/bin`、`/opt/homebrew/bin` 的情况；PHP 语法错误现在视为一次成功的 `php -l` 探测，不再让 `lsp.status` 误报「Docker 不可用」。
+- **Windows 命令调用**：`.cmd`/`.bat` 走 `cmd.exe` 时补 `/e:on /v:off`，显式启用命令扩展并关闭延迟展开。
+- **编辑器与引用**：搜索替换框 Enter 忽略输入法组字；引用插入在 `input` 为 `undefined` 时不再误入并崩溃。
+- **客户端文案与样式**：残留的硬编码中文提示收敛到 i18n 字典，`DICT_ZH` / `DICT_EN` 键集合对称、英文值为纯英文；注入 CSS 中整条重复规则删除。
+
+### 测试
+
+- 新增 `selftest-audit-landing`、`selftest-client-i18n-dedup`、`selftest-deep-test-round3` 三个回归套件，`npm test` 由 40 组增至 43 组，全绿。
+
 ## 1.18.3（2026-12-21）
 
 ### 修复

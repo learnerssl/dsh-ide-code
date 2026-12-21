@@ -702,6 +702,41 @@ const DICT_ZH = {
   'common.loading': '加载中…',
   'common.empty': '空',
   'common.save': '保存',
+  'session.relative.justNow': '刚刚',
+  'session.relative.minutes': '{n} 分钟前',
+  'session.relative.hours': '{n} 小时前',
+  'session.relative.days': '{n} 天前',
+  'error.renderFailed': 'IDE编程 渲染出错',
+  'session.uiNoNewSession': '当前界面不支持新建会话',
+  'session.uiNoSwitchSession': '当前界面不支持切换会话',
+  'diff.unsavedFirst': '该文件有未保存修改，请先保存后再查看 diff',
+  'diff.tabTitle.staged': '{name}（暂存区）',
+  'diff.tabTitle.worktree': '{name}（工作树）',
+  'diff.tabTitle.ai': '{name}（AI 改动）',
+  'app.buildTagTitle': 'IDE编程客户端版本（排查缓存用）',
+  'branch.createTrackingTitle': '{name} → {short}（创建本地跟踪分支）',
+  'session.pickWorkspaceTitle': '选择工作区（下方会话列表随之切换）',
+  'files.moving': '正在移动 {n} 项…',
+  'files.moved': '已移动 {n} 项',
+  'files.movedWithFailures': '已移动 {n} 项，{f} 项失败',
+  'files.moveFailed': '移动失败：{name}',
+  'files.tooLarge': '文件太大（{mb}MB）：{name} 超过 40MB 上限',
+  'files.batchTooLarge': '文件总大小过大（base64 后约 {mb}MB），超过单次上传请求上限',
+  'files.writing': '正在写入 {n} 个文件…',
+  'files.pasteFailed': '粘贴失败：{error}',
+  'files.f2Multi': '多选时 F2 只重命名当前项：{path}',
+  'git.changeTitle': '{path}（点击查看改动对比）',
+  'ref.noWorkspace': '还没有打开工作区，无法把文件转成 @ 引用',
+  'ref.workspaceSwitched': '工作区已切换，已取消插入文件引用',
+  'ref.readFailed': '粘贴的文件读取失败',
+  'ref.matchFailed': '匹配工作区文件失败：{error}',
+  'ref.insertedFiles': '已插入 {n} 个文件引用',
+  'ref.insertFailed': '插入引用失败：输入框不可用',
+  'ref.notInWorkspace': '{names} 不在当前工作区里，未插入引用',
+  'common.listSep': '、',
+  'emmet.unsupported': 'Emmet 包裹不支持 {language}',
+  'emmet.unknownLanguage': '该语言',
+  'emmet.selectFirst': '先选中要包裹的内容',
 }
 
 const DICT_EN = {
@@ -1293,6 +1328,41 @@ const DICT_EN = {
   'common.loading': 'Loading…',
   'common.empty': 'Empty',
   'common.save': 'Save',
+  'session.relative.justNow': 'just now',
+  'session.relative.minutes': '{n} min ago',
+  'session.relative.hours': '{n} hr ago',
+  'session.relative.days': '{n} d ago',
+  'error.renderFailed': 'IDE Code render error',
+  'session.uiNoNewSession': 'This UI does not support starting a new session',
+  'session.uiNoSwitchSession': 'This UI does not support switching sessions',
+  'diff.unsavedFirst': 'This file has unsaved changes. Save it before viewing the diff.',
+  'diff.tabTitle.staged': '{name} (staged)',
+  'diff.tabTitle.worktree': '{name} (worktree)',
+  'diff.tabTitle.ai': '{name} (AI changes)',
+  'app.buildTagTitle': 'IDE Code client version (for cache troubleshooting)',
+  'branch.createTrackingTitle': '{name} → {short} (create a local tracking branch)',
+  'session.pickWorkspaceTitle': 'Choose a workspace (the session list below switches with it)',
+  'files.moving': 'Moving {n} items…',
+  'files.moved': 'Moved {n} items',
+  'files.movedWithFailures': 'Moved {n} items, {f} failed',
+  'files.moveFailed': 'Move failed: {name}',
+  'files.tooLarge': 'File too large ({mb}MB): {name} exceeds the 40MB limit',
+  'files.batchTooLarge': 'Total file size too large (about {mb}MB after base64), exceeding the single-upload limit',
+  'files.writing': 'Writing {n} files…',
+  'files.pasteFailed': 'Paste failed: {error}',
+  'files.f2Multi': 'With multiple items selected, F2 renames only the current item: {path}',
+  'git.changeTitle': '{path} (click to view the diff)',
+  'ref.noWorkspace': 'No workspace is open, cannot turn files into @ references',
+  'ref.workspaceSwitched': 'The workspace changed; file reference insertion was cancelled',
+  'ref.readFailed': 'Failed to read the pasted files',
+  'ref.matchFailed': 'Failed to match workspace files: {error}',
+  'ref.insertedFiles': 'Inserted {n} file references',
+  'ref.insertFailed': 'Failed to insert references: the input box is unavailable',
+  'ref.notInWorkspace': '{names} are not in the current workspace; references were not inserted',
+  'common.listSep': ', ',
+  'emmet.unsupported': 'Emmet wrap is not supported for {language}',
+  'emmet.unknownLanguage': 'this language',
+  'emmet.selectFirst': 'Select the content to wrap first',
 }
 
 G.translate = function translate(key, params) {
@@ -1675,11 +1745,11 @@ G.IdeErrorBoundary = class IdeErrorBoundary extends IDE_COMPONENT_BASE {
     return React.createElement(
       'div',
       { className: 'ide-error-fallback' },
-      React.createElement('div', { className: 'ide-error-fallback-title' }, 'IDE编程 渲染出错'),
+      React.createElement('div', { className: 'ide-error-fallback-title' }, G.t('error.renderFailed')),
       React.createElement('pre', { className: 'ide-error-fallback-detail' }, String(error && error.message ? error.message : error).slice(0, 1200)),
       React.createElement('div', { className: 'ide-error-fallback-actions' },
         React.createElement(G.Button, { onClick: () => { try { G.mode.set(false) } catch { /* ignore */ } } }, G.t('app.exit')),
-        React.createElement(G.Button, { onClick: () => { this.setState({ error: null }) } }, '重试'),
+        React.createElement(G.Button, { onClick: () => { this.setState({ error: null }) } }, G.t('common.retry')),
       ),
     )
   }
@@ -2432,169 +2502,11 @@ html[data-ide] [data-menu-backing]{z-index:2147483059!important}
 @keyframes ide-session-spin{to{transform:rotate(360deg)}}
 .ide-strength-range{-webkit-appearance:none;appearance:none;width:86px;height:3px;border-radius:2px;margin:0;cursor:pointer;outline:none;
   background:color-mix(in srgb, var(--ide-text) 22%, transparent)}
-/* IDE 模式下：官方 MenuSurface/Menu 弹层通过 portal 挂到 body 且自身没有 z-index，
-   会被全屏覆盖层（shell.overlay 的层叠上下文）盖住——表现为弹窗被聊天框/覆盖层遮挡。
-   给这些语义节点一个高于覆盖层的层级（覆盖层 z-index 20、浮动会话 2147483040）。 */
-html[data-ide-usage] .ide-sidepanel .ide-panel-body{padding-bottom:calc(var(--ide-usage-height, 0px) + 4px)}
-[data-ide-usage-dock="1"]{pointer-events:auto!important}
-/* 停靠的侧栏 footer 里隐藏我们自己的「返回经典模式」按钮，避免与标题栏重复 */
-[data-ide-foot-dock="1"] .ide-footer-action{display:none!important}
-[data-ide-foot-dock="1"]{padding:0 2px!important}
-html[data-ide] [data-menu-material],
-html[data-ide] [role="menu"],
-html[data-ide] [role="listbox"],
-html[data-ide] [role="tooltip"],
-html[data-ide] [role="dialog"] {
-  z-index: 2147483060 !important;
-}
-.ide-kbd{display:inline-flex;align-items:center;justify-content:center;min-width:38px;height:22px;padding:0 7px;border-radius:6px;
-  border:0.5px solid var(--ide-border-strong);background:var(--ide-solid-layer, rgba(255,255,255,0.06));
-  color:var(--ide-solid-text, var(--dsw-alias-label-primary));font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.ide-shortcuts-dialog{width:min(540px,94vw)}
-.ide-shortcuts-dialog .ide-modal-body{max-height:min(60vh,520px);overflow:auto;padding:6px 14px}
-.ide-session-backdrop{position:absolute;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:20px;
-  background:color-mix(in srgb, #000 42%, transparent)}
-.ide-session-dialog{width:min(520px,92vw);color:var(--ide-solid-text, var(--dsw-alias-label-primary));
-  background:linear-gradient(160deg, var(--ide-solid-layer2, var(--dsw-alias-bg-layer-2)) 0%, var(--ide-solid-layer, var(--dsw-alias-bg-layer-1)) 100%)}
-.ide-session-dialog .ide-modal-body{max-height:min(52vh,460px);overflow:auto;gap:4px;padding:10px 12px}
-.ide-session-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;height:34px;padding:0 10px;border:0;border-radius:8px;
-  background:transparent;color:inherit;cursor:pointer;font-size:12.5px;text-align:left;white-space:nowrap;flex:0 0 auto}
-.ide-session-row:hover{background:color-mix(in srgb, var(--ide-solid-text, #888) 9%, transparent)}
-.ide-session-row[data-current]{background:color-mix(in srgb, var(--ide-accent) 16%, transparent)}
-.ide-session-group{display:flex;flex-direction:column;padding:2px 4px}
-.ide-session-group-head{display:flex;align-items:center;gap:6px;width:100%;padding:6px 8px;border:0;border-radius:7px;
-  background:transparent;color:var(--ide-text-dim);cursor:pointer;font:inherit;font-size:11.5px;text-align:left}
-.ide-session-group-head:hover{background:var(--ide-hover)}
-.ide-session-group-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ide-text);font-weight:600}
-.ide-session-group-count{font-size:10.5px;opacity:.6;font-variant-numeric:tabular-nums}
-.ide-session-group[data-current] .ide-session-group-head{color:var(--ide-text)}
-.ide-session-group .ide-session-row{margin-left:10px}
-.ide-session-workspace-btn{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--ide-border);background:var(--ide-layer2);
-  color:var(--ide-text-dim);border-radius:7px;padding:2px 8px;font:inherit;font-size:11.5px;cursor:pointer;max-width:260px}
-.ide-session-workspace-btn:hover{background:var(--ide-hover);color:var(--ide-text)}
-.ide-session-workspace-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ide-session-workspace-picker{display:flex;flex-direction:column;gap:2px;padding:6px 10px;max-height:220px;overflow:auto;
-  border-top:1px solid var(--ide-border);border-bottom:1px solid var(--ide-border);background:var(--ide-layer)}
-.ide-session-workspace-option{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:7px;
-  background:transparent;color:var(--ide-text);font:inherit;font-size:12px;cursor:pointer;text-align:left}
-.ide-session-workspace-option:hover{background:var(--ide-hover)}
-.ide-session-workspace-option[data-current]{background:var(--ide-active)}
-.ide-session-workspace-option-title{flex:0 0 auto;font-weight:550}
-.ide-session-workspace-option-path{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  color:var(--ide-text-dim);font-size:10.5px;text-align:right}
-.ide-session-workspace{font-size:11px;color:var(--ide-text-dim);max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ide-session-row-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis}
-.ide-session-row-when{flex:0 0 auto;font-size:10.5px;color:var(--ide-solid-text-dim, var(--dsw-alias-label-secondary));font-variant-numeric:tabular-nums}
+/* 以下 3 条为其余注入点各自独有的尾巴规则；公共规则已在上面保留一份，避免整段重复注入。 */
 .ide-strength-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:11px;height:11px;border-radius:50%;
   background:var(--ide-accent);border:2px solid var(--ide-layer);box-shadow:0 1px 3px color-mix(in srgb, #000 30%, transparent);cursor:grab}
-/* IDE 模式下：官方 MenuSurface/Menu 弹层通过 portal 挂到 body 且自身没有 z-index，
-   会被全屏覆盖层（shell.overlay 的层叠上下文）盖住——表现为弹窗被聊天框/覆盖层遮挡。
-   给这些语义节点一个高于覆盖层的层级（覆盖层 z-index 20、浮动会话 2147483040）。 */
-html[data-ide-usage] .ide-sidepanel .ide-panel-body{padding-bottom:calc(var(--ide-usage-height, 0px) + 4px)}
-[data-ide-usage-dock="1"]{pointer-events:auto!important}
-/* 停靠的侧栏 footer 里隐藏我们自己的「返回经典模式」按钮，避免与标题栏重复 */
-[data-ide-foot-dock="1"] .ide-footer-action{display:none!important}
-[data-ide-foot-dock="1"]{padding:0 2px!important}
-html[data-ide] [data-menu-material],
-html[data-ide] [role="menu"],
-html[data-ide] [role="listbox"],
-html[data-ide] [role="tooltip"],
-html[data-ide] [role="dialog"] {
-  z-index: 2147483060 !important;
-}
-.ide-kbd{display:inline-flex;align-items:center;justify-content:center;min-width:38px;height:22px;padding:0 7px;border-radius:6px;
-  border:0.5px solid var(--ide-border-strong);background:var(--ide-solid-layer, rgba(255,255,255,0.06));
-  color:var(--ide-solid-text, var(--dsw-alias-label-primary));font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.ide-shortcuts-dialog{width:min(540px,94vw)}
-.ide-shortcuts-dialog .ide-modal-body{max-height:min(60vh,520px);overflow:auto;padding:6px 14px}
-.ide-session-backdrop{position:absolute;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:20px;
-  background:color-mix(in srgb, #000 42%, transparent)}
-.ide-session-dialog{width:min(520px,92vw);color:var(--ide-solid-text, var(--dsw-alias-label-primary));
-  background:linear-gradient(160deg, var(--ide-solid-layer2, var(--dsw-alias-bg-layer-2)) 0%, var(--ide-solid-layer, var(--dsw-alias-bg-layer-1)) 100%)}
-.ide-session-dialog .ide-modal-body{max-height:min(52vh,460px);overflow:auto;gap:4px;padding:10px 12px}
-.ide-session-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;height:34px;padding:0 10px;border:0;border-radius:8px;
-  background:transparent;color:inherit;cursor:pointer;font-size:12.5px;text-align:left;white-space:nowrap;flex:0 0 auto}
-.ide-session-row:hover{background:color-mix(in srgb, var(--ide-solid-text, #888) 9%, transparent)}
-.ide-session-row[data-current]{background:color-mix(in srgb, var(--ide-accent) 16%, transparent)}
-.ide-session-group{display:flex;flex-direction:column;padding:2px 4px}
-.ide-session-group-head{display:flex;align-items:center;gap:6px;width:100%;padding:6px 8px;border:0;border-radius:7px;
-  background:transparent;color:var(--ide-text-dim);cursor:pointer;font:inherit;font-size:11.5px;text-align:left}
-.ide-session-group-head:hover{background:var(--ide-hover)}
-.ide-session-group-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ide-text);font-weight:600}
-.ide-session-group-count{font-size:10.5px;opacity:.6;font-variant-numeric:tabular-nums}
-.ide-session-group[data-current] .ide-session-group-head{color:var(--ide-text)}
-.ide-session-group .ide-session-row{margin-left:10px}
-.ide-session-workspace-btn{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--ide-border);background:var(--ide-layer2);
-  color:var(--ide-text-dim);border-radius:7px;padding:2px 8px;font:inherit;font-size:11.5px;cursor:pointer;max-width:260px}
-.ide-session-workspace-btn:hover{background:var(--ide-hover);color:var(--ide-text)}
-.ide-session-workspace-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ide-session-workspace-picker{display:flex;flex-direction:column;gap:2px;padding:6px 10px;max-height:220px;overflow:auto;
-  border-top:1px solid var(--ide-border);border-bottom:1px solid var(--ide-border);background:var(--ide-layer)}
-.ide-session-workspace-option{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:7px;
-  background:transparent;color:var(--ide-text);font:inherit;font-size:12px;cursor:pointer;text-align:left}
-.ide-session-workspace-option:hover{background:var(--ide-hover)}
-.ide-session-workspace-option[data-current]{background:var(--ide-active)}
-.ide-session-workspace-option-title{flex:0 0 auto;font-weight:550}
-.ide-session-workspace-option-path{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  color:var(--ide-text-dim);font-size:10.5px;text-align:right}
-.ide-session-workspace{font-size:11px;color:var(--ide-text-dim);max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ide-session-row-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis}
-.ide-session-row-when{flex:0 0 auto;font-size:10.5px;color:var(--ide-solid-text-dim, var(--dsw-alias-label-secondary));font-variant-numeric:tabular-nums}
 .ide-strength-range:active::-webkit-slider-thumb{cursor:grabbing}
 .ide-strength-value{font-size:10.5px;min-width:30px;text-align:right;font-variant-numeric:tabular-nums}
-/* IDE 模式下：官方 MenuSurface/Menu 弹层通过 portal 挂到 body 且自身没有 z-index，
-   会被全屏覆盖层（shell.overlay 的层叠上下文）盖住——表现为弹窗被聊天框/覆盖层遮挡。
-   给这些语义节点一个高于覆盖层的层级（覆盖层 z-index 20、浮动会话 2147483040）。 */
-html[data-ide-usage] .ide-sidepanel .ide-panel-body{padding-bottom:calc(var(--ide-usage-height, 0px) + 4px)}
-[data-ide-usage-dock="1"]{pointer-events:auto!important}
-/* 停靠的侧栏 footer 里隐藏我们自己的「返回经典模式」按钮，避免与标题栏重复 */
-[data-ide-foot-dock="1"] .ide-footer-action{display:none!important}
-[data-ide-foot-dock="1"]{padding:0 2px!important}
-html[data-ide] [data-menu-material],
-html[data-ide] [role="menu"],
-html[data-ide] [role="listbox"],
-html[data-ide] [role="tooltip"],
-html[data-ide] [role="dialog"] {
-  z-index: 2147483060 !important;
-}
-.ide-kbd{display:inline-flex;align-items:center;justify-content:center;min-width:38px;height:22px;padding:0 7px;border-radius:6px;
-  border:0.5px solid var(--ide-border-strong);background:var(--ide-solid-layer, rgba(255,255,255,0.06));
-  color:var(--ide-solid-text, var(--dsw-alias-label-primary));font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.ide-shortcuts-dialog{width:min(540px,94vw)}
-.ide-shortcuts-dialog .ide-modal-body{max-height:min(60vh,520px);overflow:auto;padding:6px 14px}
-.ide-session-backdrop{position:absolute;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:20px;
-  background:color-mix(in srgb, #000 42%, transparent)}
-.ide-session-dialog{width:min(520px,92vw);color:var(--ide-solid-text, var(--dsw-alias-label-primary));
-  background:linear-gradient(160deg, var(--ide-solid-layer2, var(--dsw-alias-bg-layer-2)) 0%, var(--ide-solid-layer, var(--dsw-alias-bg-layer-1)) 100%)}
-.ide-session-dialog .ide-modal-body{max-height:min(52vh,460px);overflow:auto;gap:4px;padding:10px 12px}
-.ide-session-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;height:34px;padding:0 10px;border:0;border-radius:8px;
-  background:transparent;color:inherit;cursor:pointer;font-size:12.5px;text-align:left;white-space:nowrap;flex:0 0 auto}
-.ide-session-row:hover{background:color-mix(in srgb, var(--ide-solid-text, #888) 9%, transparent)}
-.ide-session-row[data-current]{background:color-mix(in srgb, var(--ide-accent) 16%, transparent)}
-.ide-session-group{display:flex;flex-direction:column;padding:2px 4px}
-.ide-session-group-head{display:flex;align-items:center;gap:6px;width:100%;padding:6px 8px;border:0;border-radius:7px;
-  background:transparent;color:var(--ide-text-dim);cursor:pointer;font:inherit;font-size:11.5px;text-align:left}
-.ide-session-group-head:hover{background:var(--ide-hover)}
-.ide-session-group-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ide-text);font-weight:600}
-.ide-session-group-count{font-size:10.5px;opacity:.6;font-variant-numeric:tabular-nums}
-.ide-session-group[data-current] .ide-session-group-head{color:var(--ide-text)}
-.ide-session-group .ide-session-row{margin-left:10px}
-.ide-session-workspace-btn{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--ide-border);background:var(--ide-layer2);
-  color:var(--ide-text-dim);border-radius:7px;padding:2px 8px;font:inherit;font-size:11.5px;cursor:pointer;max-width:260px}
-.ide-session-workspace-btn:hover{background:var(--ide-hover);color:var(--ide-text)}
-.ide-session-workspace-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ide-session-workspace-picker{display:flex;flex-direction:column;gap:2px;padding:6px 10px;max-height:220px;overflow:auto;
-  border-top:1px solid var(--ide-border);border-bottom:1px solid var(--ide-border);background:var(--ide-layer)}
-.ide-session-workspace-option{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:7px;
-  background:transparent;color:var(--ide-text);font:inherit;font-size:12px;cursor:pointer;text-align:left}
-.ide-session-workspace-option:hover{background:var(--ide-hover)}
-.ide-session-workspace-option[data-current]{background:var(--ide-active)}
-.ide-session-workspace-option-title{flex:0 0 auto;font-weight:550}
-.ide-session-workspace-option-path{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  color:var(--ide-text-dim);font-size:10.5px;text-align:right}
-.ide-session-workspace{font-size:11px;color:var(--ide-text-dim);max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ide-session-row-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis}
-.ide-session-row-when{flex:0 0 auto;font-size:10.5px;color:var(--ide-solid-text-dim, var(--dsw-alias-label-secondary));font-variant-numeric:tabular-nums}
 .ide-strength-range{
   -webkit-mask-image:linear-gradient(90deg, transparent 0%, rgba(0,0,0,.12) 6%, rgba(0,0,0,.55) 16%, #000 34%, #000 100%);
   mask-image:linear-gradient(90deg, transparent 0%, rgba(0,0,0,.12) 6%, rgba(0,0,0,.55) 16%, #000 34%, #000 100%)}

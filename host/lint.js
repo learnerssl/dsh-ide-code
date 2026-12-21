@@ -17,6 +17,7 @@ import { ESLint } from 'eslint'
 import ts from 'typescript'
 
 import { ApiError, badRequest } from './context.js'
+import { resolveExecutable } from './process-utils.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 
 const IGNORED_CODES = new Set([
@@ -445,6 +446,11 @@ async function eslintDiagnostics(root, absolute, content) {
 /* 与语言识别、格式化共用同一张扩展名表，避免 php4/php5 这类别名漏检 */
 const PHP_EXTENSIONS = Object.keys(IDE_EXTENSION_LANGUAGE).filter((ext) => IDE_EXTENSION_LANGUAGE[ext] === 'php')
 const PHP_IMAGE = process.env.IDE_PHP_IMAGE ?? 'php:8.1-cli'
+/* macOS GUI 进程 PATH 常缺 /usr/local/bin、/opt/homebrew/bin（Docker Desktop CLI 装这里），
+   裸 spawn('docker') 会 ENOENT → PHP 诊断静默降级；按真实文件系统解析，运行时再查以配合冷却重试。 */
+function dockerBin() {
+  return resolveExecutable('docker') || 'docker'
+}
 /** 内容哈希 → 诊断：回退/重复内容零成本，编辑器每次重新诊断都命中缓存。 */
 const phpCache = new Map()
 const PHP_CACHE_LIMIT = 200
@@ -533,11 +539,11 @@ let sweptOrphans = false
  */
 function sweepOrphanContainers() {
   try {
-    const listed = spawnSync('docker', ['ps', '-aq', '--filter', `label=${PHP_CONTAINER_LABEL}`], { encoding: 'utf8', timeout: 5000 })
+    const listed = spawnSync(dockerBin(), ['ps', '-aq', '--filter', `label=${PHP_CONTAINER_LABEL}`], { encoding: 'utf8', timeout: 5000 })
     if (listed.status !== 0) return
     const ids = String(listed.stdout ?? '').trim().split(/\s+/).filter((id) => id !== '')
     for (const id of ids) {
-      const owner = spawnSync('docker', ['inspect', '-f', '{{.Config.Labels.ide_host_pid}}', id], { encoding: 'utf8', timeout: 3000 })
+      const owner = spawnSync(dockerBin(), ['inspect', '-f', '{{.Config.Labels.ide_host_pid}}', id], { encoding: 'utf8', timeout: 3000 })
       if (owner.status !== 0) continue
       const pid = Number(String(owner.stdout ?? '').trim())
       if (!Number.isInteger(pid) || pid <= 0) continue
@@ -548,7 +554,7 @@ function sweepOrphanContainers() {
         alive = error?.code === 'EPERM'
       }
       if (alive) continue
-      spawnSync('docker', ['rm', '-f', id], { timeout: 10_000 })
+      spawnSync(dockerBin(), ['rm', '-f', id], { timeout: 10_000 })
     }
   } catch {
     /* Docker 不可用或权限不足：不阻塞本次 lint */
@@ -557,7 +563,7 @@ function sweepOrphanContainers() {
 
 function containerRunning() {
   try {
-    const result = spawnSync('docker', ['inspect', '-f', '{{.State.Running}}', PHP_CONTAINER], { encoding: 'utf8', timeout: 3000 })
+    const result = spawnSync(dockerBin(), ['inspect', '-f', '{{.State.Running}}', PHP_CONTAINER], { encoding: 'utf8', timeout: 3000 })
     return result.status === 0 && String(result.stdout).trim() === 'true'
   } catch {
     return false
@@ -578,7 +584,7 @@ function ensurePhpContainer() {
   }
   phpContainerState = 'starting'
   phpContainerStartedAt = Date.now()
-  const start = () => spawnSync('docker', [
+  const start = () => spawnSync(dockerBin(), [
     'run', '-d', '--rm', '--name', PHP_CONTAINER, '--label', PHP_CONTAINER_LABEL, '--label', `ide_host_pid=${process.pid}`,
     '--network', 'none', '--memory', '256m',
     '--entrypoint', 'sh', PHP_IMAGE, '-c', 'while true; do sleep 3600; done',
@@ -587,7 +593,7 @@ function ensurePhpContainer() {
     let started = start()
     if (started.status !== 0) {
       /* 同名残留只可能是本实例上一次异常启动留下的：只清自己的名字，再重建一次。 */
-      spawnSync('docker', ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
+      spawnSync(dockerBin(), ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
       started = start()
     }
     if (started.status !== 0) {
@@ -610,7 +616,7 @@ export function stopPhpContainer() {
   if (phpContainerState !== 'ready' && phpContainerState !== 'starting' && phpContainerStartedAt === 0) return
   phpContainerState = 'unknown'
   try {
-    spawnSync('docker', ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
+    spawnSync(dockerBin(), ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
   } catch {
     /* ignore */
   }
@@ -636,7 +642,7 @@ function runPhpLint(content) {
       : ['run', '--rm', '-i', '--network', 'none', '--memory', '256m', PHP_IMAGE, 'php', '-l']
     try {
       dockerCheckedAt = Date.now()
-      child = spawn('docker', args, {
+      child = spawn(dockerBin(), args, {
         stdio: ['pipe', 'pipe', 'pipe'],
       })
     } catch {
@@ -688,8 +694,10 @@ function runPhpLint(content) {
       const unavailable = code === 125 || code === 126 || code === 127
       const diagnostics = code === null || unavailable ? [] : parsePhpLint(output)
       if (diagnostics.length > 0) {
-        /* 语法错误只是得到了诊断，不是一次成功的 php -l 探测。 */
-        dockerConfirmedAvailable = false
+        /* 语法错误说明 php -l 真正跑到了（否则解析不出 PHP 错误），是一次成功的探测：
+           保留可用标志，否则 lsp.status 会对着已产出的诊断误报「Docker 不可用」。 */
+        dockerConfirmedAvailable = true
+        dockerUnavailableAt = 0
         finish(diagnostics, true)
         return
       }

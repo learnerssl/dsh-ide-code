@@ -419,7 +419,7 @@ G.Explorer = function Explorer(props) {
       return true
     })
     if (movable.length === 0) return
-    showNotice(`正在移动 ${movable.length} 项…`)
+    showNotice(G.t('files.moving', { n: movable.length }))
     const failed = []
     let moved = 0
     let last = null
@@ -449,8 +449,8 @@ G.Explorer = function Explorer(props) {
       setSelected(last)
       if (last.kind === 'dir') setExpanded((current) => ({ ...current, [last.path]: true }))
     }
-    if (moved > 0) showNotice(`已移动 ${moved} 项${failed.length > 0 ? `，${failed.length} 项失败` : ''}`)
-    else if (failed.length > 0) showNotice(`移动失败：${failed[0]}`)
+    if (moved > 0) showNotice(failed.length > 0 ? G.t('files.movedWithFailures', { n: moved, f: failed.length }) : G.t('files.moved', { n: moved }))
+    else if (failed.length > 0) showNotice(G.t('files.moveFailed', { name: failed[0] }))
   }
 
   const noticeRef = useRef(0)
@@ -482,16 +482,16 @@ G.Explorer = function Explorer(props) {
     /* 上限与 Host 一致：单个文件 40MB；请求体 64MB 按 base64 后大小预检，免得白读一遍 */
     const oversized = files.find((file) => file.size > 40 * 1024 * 1024)
     if (oversized !== undefined) {
-      showNotice(`文件太大（${Math.round(oversized.size / 1024 / 1024)}MB）：${oversized.name || 'file'} 超过 40MB 上限`)
+      showNotice(G.t('files.tooLarge', { mb: Math.round(oversized.size / 1024 / 1024), name: oversized.name || 'file' }))
       return true
     }
     const encoded = Math.ceil(total / 3) * 4 + files.reduce((sum, file) => sum + (typeof file.name === 'string' ? file.name.length * 6 : 0) + 64, 0) + 256
     if (encoded > 64 * 1024 * 1024) {
-      showNotice(`文件总大小过大（base64 后约 ${Math.ceil(encoded / 1024 / 1024)}MB），超过单次上传请求上限`)
+      showNotice(G.t('files.batchTooLarge', { mb: Math.ceil(encoded / 1024 / 1024) }))
       return true
     }
     const targetDir = typeof dir === 'string' ? dir : ''
-    showNotice(`正在写入 ${files.length} 个文件…`)
+    showNotice(G.t('files.writing', { n: files.length }))
     try {
       const payload = []
       for (const file of files) {
@@ -503,7 +503,7 @@ G.Explorer = function Explorer(props) {
       await loadDir('')
       props.onChanged?.()
     } catch (error) {
-      showNotice(`粘贴失败：${G.errorText(error)}`)
+      showNotice(G.t('files.pasteFailed', { error: G.errorText(error) }))
     }
     return true
   }
@@ -801,7 +801,7 @@ G.Explorer = function Explorer(props) {
         }
         if (event.key === 'F2' && currentSelection !== null && currentSelection.path !== '') {
           event.preventDefault()
-          if (multi.length > 1) showNotice(`多选时 F2 只重命名当前项：${currentSelection.path}`)
+          if (multi.length > 1) showNotice(G.t('files.f2Multi', { path: currentSelection.path }))
           props.onRename?.(currentSelection.path)
           return
         }
@@ -1511,6 +1511,7 @@ G.SearchPanel = function SearchPanel(props) {
                 onChange: (event) => setReplacement(event.target.value),
                 onKeyDown: (event) => {
                   if (event.key !== 'Enter') return
+                  if (G.isImeEnter(event)) return
                   event.preventDefault()
                   requestReplaceAll()
                 },
@@ -2719,7 +2720,7 @@ G.GitChangeRow = function GitChangeRow(props) {
     'div',
     {
       className: 'ide-git-change',
-      title: `${change.path}（点击查看改动对比）`,
+      title: G.t('git.changeTitle', { path: change.path }),
       onClick: () => props.onOpen?.(),
       onContextMenu: (event) => {
         event.preventDefault()

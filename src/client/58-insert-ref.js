@@ -274,7 +274,7 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
     if (list.length === 0) return
     const root = typeof G.projectRoot === 'string' ? G.projectRoot : ''
     if (root === '') {
-      G.refToast('还没有打开工作区，无法把文件转成 @ 引用', 'err')
+      G.refToast(G.t('ref.noWorkspace'), 'err')
       return
     }
     const payloads = []
@@ -287,11 +287,11 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
     }
     if (disposed) return
     if (G.projectRoot !== root) {
-      G.refToast('工作区已切换，已取消插入文件引用', 'err')
+      G.refToast(G.t('ref.workspaceSwitched'), 'err')
       return
     }
     if (payloads.length === 0) {
-      G.refToast('粘贴的文件读取失败', 'err')
+      G.refToast(G.t('ref.readFailed'), 'err')
       return
     }
     let matches = []
@@ -299,12 +299,12 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
       const result = await G.api('fs.matchFiles', { root, files: payloads })
       matches = Array.isArray(result?.matches) ? result.matches : []
     } catch (error) {
-      G.refToast(`匹配工作区文件失败：${G.errorText(error)}`, 'err')
+      G.refToast(G.t('ref.matchFailed', { error: G.errorText(error) }), 'err')
       return
     }
     if (disposed) return
     if (G.projectRoot !== root) {
-      G.refToast('工作区已切换，已取消插入文件引用', 'err')
+      G.refToast(G.t('ref.workspaceSwitched'), 'err')
       return
     }
     const refs = []
@@ -315,11 +315,11 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
     }
     if (refs.length > 0) {
       const inserted = G.insertIntoComposer(refs.join(' ') + ' ')
-      if (inserted) G.refToast(`已插入 ${refs.length} 个文件引用`, 'ok')
-      else G.refToast('插入引用失败：输入框不可用', 'err')
+      if (inserted) G.refToast(G.t('ref.insertedFiles', { n: refs.length }), 'ok')
+      else G.refToast(G.t('ref.insertFailed'), 'err')
     }
     if (missing.length > 0) {
-      G.refToast(`${missing.join('、')} 不在当前工作区里，未插入引用`, 'err')
+      G.refToast(G.t('ref.notInWorkspace', { names: missing.join(G.t('common.listSep')) }), 'err')
     }
   }
 

@@ -2285,12 +2285,12 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         if (model === null || model === undefined) return
         const language = model.getLanguageId ? model.getLanguageId() : ''
         if (!IDE_EMMET_LANGUAGES.has(language)) {
-          G.refToast(`Emmet 包裹不支持 ${language === '' ? '该语言' : language}`, 'err')
+          G.refToast(G.t('emmet.unsupported', { language: language === '' ? G.t('emmet.unknownLanguage') : language }), 'err')
           return
         }
         const selection = typeof editor.getSelection === 'function' ? editor.getSelection() : null
         if (selection === null || selection === undefined || selection.isEmpty()) {
-          G.refToast('先选中要包裹的内容', 'err')
+          G.refToast(G.t('emmet.selectFirst'), 'err')
           return
         }
         extrasRef.current?.wrap?.({

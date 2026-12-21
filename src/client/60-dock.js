@@ -278,10 +278,10 @@ function ideRelativeTime(timestamp) {
   const delta = Date.now() - timestamp
   if (!Number.isFinite(delta) || delta < 0) return ''
   const minute = 60_000
-  if (delta < minute) return '刚刚'
-  if (delta < 60 * minute) return `${Math.floor(delta / minute)} 分钟前`
-  if (delta < 24 * 60 * minute) return `${Math.floor(delta / (60 * minute))} 小时前`
-  if (delta < 30 * 24 * 60 * minute) return `${Math.floor(delta / (24 * 60 * minute))} 天前`
+  if (delta < minute) return G.t('session.relative.justNow')
+  if (delta < 60 * minute) return G.t('session.relative.minutes', { n: Math.floor(delta / minute) })
+  if (delta < 24 * 60 * minute) return G.t('session.relative.hours', { n: Math.floor(delta / (60 * minute)) })
+  if (delta < 30 * 24 * 60 * minute) return G.t('session.relative.days', { n: Math.floor(delta / (24 * 60 * minute)) })
   return ''
 }
 
@@ -750,7 +750,7 @@ G.ChatDock = function ChatDock(props) {
   const newSession = useCallback(() => {
     const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
     if (ui === undefined || ui === null || typeof ui.startSession !== 'function') {
-      setError('当前界面不支持新建会话')
+      setError(G.t('session.uiNoNewSession'))
       return
     }
     try {

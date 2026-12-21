@@ -3210,7 +3210,7 @@ G.IdeApp = function IdeApp(props) {
     const gitBody = repoRoot !== null ? { root: project.root, repo: repoRoot } : { root: project.root }
     const existing = (tabsRef.current ?? tabs ?? []).find((item) => item !== null && item !== undefined && item.path === wsPath)
     if (existing !== undefined && existing !== null && existing.dirty === true) {
-      setBanner('该文件有未保存修改，请先保存后再查看 diff')
+      setBanner(G.t('diff.unsavedFirst'))
       return
     }
     try {
@@ -3266,7 +3266,7 @@ G.IdeApp = function IdeApp(props) {
       /* 读取期间用户开始编辑（含合并视图）：不能用旧的磁盘快照盖掉未保存内容 */
       const latestExisting = (tabsRef.current ?? tabs ?? []).find((item) => item !== null && item !== undefined && item.path === wsPath)
       if (latestExisting !== undefined && latestExisting !== null && latestExisting.dirty === true) {
-        setBanner('该文件有未保存修改，请先保存后再查看 diff')
+        setBanner(G.t('diff.unsavedFirst'))
         return
       }
       if (options?.closeIfUnchanged === true && diffMetaOk && hunks.length === 0) {
@@ -3277,7 +3277,7 @@ G.IdeApp = function IdeApp(props) {
       }
       const tab = {
         path: wsPath,
-        title: `${G.basename(change.path)}（${change.staged === true ? '暂存区' : '工作树'}）`,
+        title: G.t(change.staged === true ? 'diff.tabTitle.staged' : 'diff.tabTitle.worktree', { name: G.basename(change.path) }),
         kind: 'diff',
         content: rightContent,
         savedContent: rightContent,
@@ -3323,7 +3323,7 @@ G.IdeApp = function IdeApp(props) {
       const path = `ai-turn:${turn.turnId}:${file.path}`
       const tab = {
         path,
-        title: `${G.basename(file.path)}（AI 改动）`,
+        title: G.t('diff.tabTitle.ai', { name: G.basename(file.path) }),
         kind: 'diff',
         content: right,
         savedContent: right,
@@ -4390,7 +4390,7 @@ G.IdeApp = function IdeApp(props) {
   const startNewSession = useCallback(() => {
     const workspace = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
     if (workspace === undefined || workspace === null || typeof workspace.startSession !== 'function') {
-      setBanner('当前界面不支持新建会话')
+      setBanner(G.t('session.uiNoNewSession'))
       return
     }
     void (async () => {
@@ -4418,7 +4418,7 @@ G.IdeApp = function IdeApp(props) {
   const openSession = useCallback((sessionId) => {
     const workspace = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
     if (workspace === undefined || workspace === null || typeof workspace.openSession !== 'function') {
-      setBanner('当前界面不支持切换会话')
+      setBanner(G.t('session.uiNoSwitchSession'))
       return
     }
     try {
@@ -4438,7 +4438,7 @@ G.IdeApp = function IdeApp(props) {
     lastSessionCwdRef.current = null
     try {
       if (service !== undefined && service !== null && typeof service.openSession === 'function') service.openSession(sessionId)
-      else setBanner('当前界面不支持切换会话')
+      else setBanner(G.t('session.uiNoSwitchSession'))
       setBanner('')
     } catch (error) {
       setBanner(G.errorText(error))
@@ -4467,7 +4467,7 @@ G.IdeApp = function IdeApp(props) {
           else service.startSession()
           setBanner('')
         } else {
-          setBanner('当前界面不支持新建会话')
+          setBanner(G.t('session.uiNoNewSession'))
         }
       } catch (error) {
         setBanner(G.errorText(error))
@@ -5415,7 +5415,7 @@ G.IdeApp = function IdeApp(props) {
         h(G.Seal, { size: 24, className: 'ide-brand-logo' }),
         h('span', { className: 'ide-brand-name' }, t('app.title')),
         h('span', { className: 'ide-brand-sub' }, t('app.subtitle')),
-        h('span', { className: 'ide-build-tag', title: 'IDE编程客户端版本（排查缓存用）' }, G.BUILD !== undefined ? G.BUILD : ''),
+        h('span', { className: 'ide-build-tag', title: G.t('app.buildTagTitle') }, G.BUILD !== undefined ? G.BUILD : ''),
       ),
       h(
         'button',
@@ -6106,7 +6106,7 @@ G.IdeApp = function IdeApp(props) {
                           type: 'button',
                           className: 'ide-branch-row',
                           'data-remote': '',
-                          title: `${branch.name} → ${branch.short}（创建本地跟踪分支）`,
+                          title: G.t('branch.createTrackingTitle', { name: branch.name, short: branch.short }),
                           onClick: () => void checkoutBranch(branch.name, true),
                         },
                         h(G.Icon, { name: 'cloud', size: 13 }),
@@ -6448,7 +6448,7 @@ G.IdeApp = function IdeApp(props) {
                 {
                   type: 'button',
                   className: 'ide-session-workspace ide-session-workspace-btn',
-                  title: '选择工作区（下方会话列表随之切换）',
+                  title: G.t('session.pickWorkspaceTitle'),
                   onClick: () => setSessionWorkspacePicker((value) => !value),
                 },
                 h(G.Icon, { name: 'folder-open', size: 12 }),

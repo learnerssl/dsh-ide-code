@@ -220,7 +220,7 @@ G.IdeHeaderEntry = function IdeHeaderEntry() {
         }
       },
     },
-    h('span', { className: 'ide-header-entry-label' }, 'IDE编程'),
+    h('span', { className: 'ide-header-entry-label' }, G.t('panel.label')),
   )
 }
 

@@ -2,9 +2,9 @@
  * Git 能力：状态、暂存/取消暂存、提交、差异、日志。
  * 用系统 git 命令（node:child_process），不需要 node 依赖。
  */
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { promisify } from 'node:util'
+import { realpathSync } from 'node:fs'
 import { mkdir, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -12,7 +12,6 @@ import { ApiError, badRequest } from './context.js'
 import { moveToTrash } from './fs.js'
 import { killProcessTree } from './process-utils.js'
 
-const run = promisify(execFile)
 const MAX_BUFFER = 32 * 1024 * 1024
 
 /** 路径是否位于 root 内（Windows 盘符/斜杠/大小写可能不一致，统一 resolve 后比较）。 */
@@ -24,7 +23,15 @@ function within(root, target) {
 function samePath(a, b) {
   const left = resolve(a)
   const right = resolve(b)
-  return process.platform === 'win32' || process.platform === 'darwin' ? left.toLowerCase() === right.toLowerCase() : left === right
+  if (left === right) return true
+  if (process.platform === 'win32') return left.toLowerCase() === right.toLowerCase()
+  /* macOS 默认卷大小写不敏感、APFS 也可格式化为敏感卷；realpath 会归一到磁盘实际大小写，
+     敏感卷上 Foo/foo 是不同路径则保持不同。路径不存在时抛错→按不同处理（安全侧：拒绝操作）。 */
+  try {
+    return realpathSync.native(left) === realpathSync.native(right)
+  } catch {
+    return false
+  }
 }
 
 /** 解析软链/junction 后的真实路径；路径尚未创建时退回 resolve，供目录比较用。 */
@@ -130,22 +137,67 @@ function scopePathspec(ctx) {
   return ctx.prefix === '' ? '.' : literal(ctx.prefix)
 }
 
+/**
+ * 无 stdin 的 git 调用。用 spawn + detached（execFile 在 macOS 上忽略 detached，
+ * 超时只杀直接子进程、留下 git 派生的 ssh/凭据 helper 孤儿），超时调 killProcessTree 杀整棵树。
+ * 返回 UTF-8 stdout 字符串，错误语义与原 execFile 版保持一致。
+ */
 async function git(root, args, timeout = 30_000) {
-  try {
-    const { stdout } = await run('git', ['-C', root, ...args], {
-      maxBuffer: MAX_BUFFER,
-      timeout,
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn('git', ['-C', root, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     })
-    return stdout
-  } catch (error) {
-    const stderr = typeof error?.stderr === 'string' ? error.stderr.trim() : ''
-    const stdout = typeof error?.stdout === 'string' ? error.stdout.trim() : ''
-    const raw = stderr !== '' ? stderr : stdout !== '' ? stdout : error instanceof Error ? error.message : String(error)
-    // Node 的 "Command failed: git -C ..." 前缀没有信息量，去掉后只留 git 自己的输出
-    const message = raw.replace(/^Command failed:[^\n]*\n?/u, '').trim() || raw
-    throw new ApiError('git-failed', message.slice(0, 4000), 400)
-  }
+    const out = []
+    const err = []
+    let bytes = 0
+    let settled = false
+    const finish = (error, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) rejectPromise(error)
+      else resolvePromise(value)
+    }
+    const fail = (fallback) => {
+      const stderr = Buffer.concat(err).toString('utf8').trim()
+      const stdout = Buffer.concat(out).toString('utf8').trim()
+      const raw = stderr !== '' ? stderr : stdout !== '' ? stdout : fallback
+      // Node 的 "Command failed: git -C ..." 前缀没有信息量，去掉后只留 git 自己的输出
+      const message = raw.replace(/^Command failed:[^\n]*\n?/u, '').trim() || raw
+      finish(new ApiError('git-failed', message.slice(0, 4000), 400))
+    }
+    const timer = setTimeout(() => {
+      killProcessTree(child)
+      fail(`Command failed: git -C ${root} ${args.join(' ')}`)
+    }, timeout)
+    child.on('error', (error) => {
+      fail(String(error?.message ?? error))
+    })
+    child.stdout.on('data', (chunk) => {
+      bytes += chunk.length
+      if (bytes > MAX_BUFFER) {
+        killProcessTree(child)
+        fail(`git 输出超过 ${MAX_BUFFER} 字节`)
+        return
+      }
+      out.push(chunk)
+    })
+    child.stderr.on('data', (chunk) => {
+      bytes += chunk.length
+      if (bytes > MAX_BUFFER) {
+        killProcessTree(child)
+        fail(`git 输出超过 ${MAX_BUFFER} 字节`)
+        return
+      }
+      err.push(chunk)
+    })
+    child.on('close', (code) => {
+      if (code === 0) finish(null, Buffer.concat(out).toString('utf8'))
+      else fail(`Command failed: git -C ${root} ${args.join(' ')}`)
+    })
+  })
 }
 
 /** 带 stdin 的 git 调用：保持 Buffer 字节不变（GBK/CRLF 文本的补丁不能被 UTF-8 解码破坏），跨平台不经 shell。 */
@@ -154,6 +206,8 @@ function gitSpawn(root, args, input, timeout = 30_000) {
     const child = spawn('git', ['-C', root, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' },
       stdio: ['pipe', 'pipe', 'pipe'],
+      // detached 让 POSIX 上超时 killProcessTree 能对进程组发信号，连带 git 派生的 ssh/凭据 helper
+      detached: process.platform !== 'win32',
     })
     const out = []
     const err = []
@@ -1198,3 +1252,6 @@ export function register(router, env) {
     return { isGit: text.trim() === 'true' }
   })
 }
+
+/* 供 selftest 直接驱动内部实现（超时杀树、大小写卷判定），不影响正常注册路径。 */
+export { git, gitSpawn, samePath }

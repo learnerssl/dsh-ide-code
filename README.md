@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.18.3
+dsh plugin --profile desktop add dsh-ide-code@1.18.4
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.18.3
+dsh plugin --profile web add dsh-ide-code@1.18.4
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -97,9 +97,9 @@ dsh plugin --profile web add dsh-ide-code@1.18.3
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.18.3
+dsh plugin --profile desktop add dsh-ide-code@1.18.4
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.18.3
+dsh plugin --profile web add dsh-ide-code@1.18.4
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -114,7 +114,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.18.3.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.18.4.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
@@ -250,6 +250,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.18.4**：修复 Git 超时遗留子进程与 macOS 大小写敏感卷同路径判定、macOS GUI PATH 下 Docker 解析与 PHP 语法错误误报、Windows `.cmd` 命令扩展、搜索替换框输入法组字与引用插入崩溃；客户端残留中文文案收敛到 i18n 并删除重复 CSS 规则。
 - **1.18.3**：修复非 UTF-8 外部文件、重复目录、`.env.js`/`.env.php` 识别、SSH `Include` 与探测误判、Git 超时进程树、多选打开截断、Windows 输入法组字、Monaco `Cmd/Ctrl+K` 冲突与 LSP `applyEdit` 回复。
 - **1.18.0**：新增上手引导与语言服务引导、AI 回合改动 diff 与撤销、隔离工作区合回主工作区、Git 提交区 AI 审查/生成提交信息、终端任务输出发给 AI、终端内查找、Git Stash、分支重命名/删除等体验增强；同时按双轮深度审查修复跨平台路径、LSP 进程退出、终端上限、回合撤销与 Git 字面路径边界。
 - **1.18.2**：修复会话过期重复提示、选择器/弹窗焦点与工作区切换串状态、输入法组字误发、引用跳转串根、终端排队任务丢失与终端退出后命令投递，以及格式化候选提示、预览确认写盘、自动保存拦截、ESLint 旧式配置缓存、Git 整批校验与搜索真实路径忽略项。

@@ -28,7 +28,7 @@ Monaco 本身很快；IDE编程编辑器之前卡顿的主要原因是 **React �
 - 连续输入 `abc`：标签立即变脏、状态栏 Ln/Col 正常更新；
 - 自动保存在 700ms 档内把 `abc` 写入磁盘（通过 Host `fs.read` 校验内容 +3 字节）；
 - `Cmd+Z` 撤销后自动保存把文件恢复为原始内容（与 baseline 全等）；
-- 当前测试计数：`selftest-client` 401 / `selftest-host` 530 / `selftest-languages` 20 / `test-editor` 98，另有 36 个回归套件（`npm test` 共 40 组）；全绿。
+- 当前测试计数：`selftest-client` 401 / `selftest-host` 530 / `selftest-languages` 20 / `test-editor` 98，另有 39 个回归套件（`npm test` 共 43 组）；全绿。
 
 ## 坑：内容缓冲不能把旧内容回灌给 Monaco（1.3.58 修复）
 

@@ -117,7 +117,7 @@ export function spawnExternal(exe, args, options = {}) {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(exe)) {
     const line = [exe, ...args].map(quoteCmdToken).join(' ')
     /* cmd /s /c 要求整条命令再包一层引号，否则 exe 路径带空格时会被拆成两段。 */
-    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...options, shell: false, windowsVerbatimArguments: true })
+    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/e:on', '/v:off', '/s', '/c', `"${line}"`], { ...options, shell: false, windowsVerbatimArguments: true })
   }
   if (process.platform === 'win32' && /\.ps1$/i.test(exe)) {
     /* CreateProcess 不能直接执行 .ps1；交给 PowerShell，参数仍走 argv 不拼命令行。 */

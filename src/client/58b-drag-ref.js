@@ -131,7 +131,7 @@ function activeSessionId() {
 			} catch (error) {
 				reason = "门面解析异常：" + String(error && error.message || error);
 			}
-			if (input !== null && typeof input.state?.getSnapshot === "function") {
+			if (input != null && typeof input.state?.getSnapshot === "function") {
 				try {
 					const snapshot = input.state.getSnapshot();
 					const offset = caretOffset(input, detectEnd(snapshot));
