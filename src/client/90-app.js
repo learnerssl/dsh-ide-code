@@ -2858,7 +2858,7 @@ G.IdeApp = function IdeApp(props) {
   const closeOtherTabs = useCallback((path) => {
     const others = tabs.filter((tab) => tab.path !== path)
     if (others.length === 0) return
-    if (others.some((tab) => tab.dirty === true) && window.confirm('有未保存的改动，仍要关闭其他标签页吗？') !== true) return
+    if (others.some((tab) => tab.dirty === true) && window.confirm(t('editor.closeOthersConfirm')) !== true) return
     for (const tab of others) {
       rememberClosedTab(tab)
       discardTabDraft(tab)
@@ -2871,7 +2871,7 @@ G.IdeApp = function IdeApp(props) {
   /** 关闭全部标签；有未保存改动时先确认。 */
   const closeAllTabs = useCallback(() => {
     if (tabs.length === 0) return
-    if (tabs.some((tab) => tab.dirty === true) && window.confirm('有未保存的改动，仍要关闭全部标签页吗？') !== true) return
+    if (tabs.some((tab) => tab.dirty === true) && window.confirm(t('editor.closeAllConfirm')) !== true) return
     for (const tab of tabs) {
       rememberClosedTab(tab)
       discardTabDraft(tab)
@@ -6005,7 +6005,7 @@ G.IdeApp = function IdeApp(props) {
               { className: 'ide-branch-dialog-head' },
               h(G.Icon, { name: 'branch', size: 14 }),
               h('span', { className: 'ide-panel-head-title' }, t('git.branchesTitle')),
-              h('span', { className: 'ide-branch-dialog-current' }, gitStatus?.branch ? `当前：${gitStatus.branch}` : ''),
+              h('span', { className: 'ide-branch-dialog-current' }, gitStatus?.branch ? t('git.currentBranchLabel', { branch: gitStatus.branch }) : ''),
               h('div', { style: { flex: '1 1 auto' } }),
               h(G.IconButton, { title: t('common.close'), onClick: closeBranchMenu }, h(G.Icon, { name: 'close', size: 12 })),
             ),
@@ -6149,12 +6149,12 @@ G.IdeApp = function IdeApp(props) {
             onMouseDown: (event) => event.stopPropagation(),
           },
           h(G.MenuItem, { icon: 'close', label: t('editor.close'), onClick: () => { setTabMenu(null); closeTabWithConfirm(tabMenu.path) } }),
-          h(G.MenuItem, { icon: 'files', label: '关闭其他', onClick: () => { setTabMenu(null); closeOtherTabs(tabMenu.path) } }),
-          h(G.MenuItem, { icon: 'trash', label: '关闭全部', onClick: () => { setTabMenu(null); closeAllTabs() } }),
-          h(G.MenuItem, { icon: 'file', label: '复制路径', onClick: () => { setTabMenu(null); copyText(tabAbsolutePath(tabMenu.path)) } }),
-          h(G.MenuItem, { icon: 'code', label: '复制相对路径', onClick: () => { setTabMenu(null); copyText(tabMenu.path) } }),
+          h(G.MenuItem, { icon: 'files', label: t('editor.closeOthers'), onClick: () => { setTabMenu(null); closeOtherTabs(tabMenu.path) } }),
+          h(G.MenuItem, { icon: 'trash', label: t('editor.closeAll'), onClick: () => { setTabMenu(null); closeAllTabs() } }),
+          h(G.MenuItem, { icon: 'file', label: t('editor.copyPath'), onClick: () => { setTabMenu(null); copyText(tabAbsolutePath(tabMenu.path)) } }),
+          h(G.MenuItem, { icon: 'code', label: t('editor.copyRelativePath'), onClick: () => { setTabMenu(null); copyText(tabMenu.path) } }),
           tabMenu.path === activePath && activeTab !== null && activeTab.preview === true
-            ? h(G.MenuItem, { icon: 'check', label: '固定为常驻标签', onClick: () => { setTabMenu(null); pinTab(tabMenu.path) } })
+            ? h(G.MenuItem, { icon: 'check', label: t('editor.pinTab'), onClick: () => { setTabMenu(null); pinTab(tabMenu.path) } })
             : null,
         )),
     /* 弹窗 */

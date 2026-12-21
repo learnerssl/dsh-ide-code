@@ -203,8 +203,8 @@ G.IdeHeaderEntry = function IdeHeaderEntry() {
     {
       type: 'button',
       className: 'ide-header-entry',
-      title: '进入 IDE编程（当前聊天的工作区）',
-      'aria-label': 'IDE编程',
+      title: t('app.enterIdeHint'),
+      'aria-label': t('app.title'),
       onClick: (event) => {
         try {
           event.preventDefault()
