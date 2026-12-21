@@ -68,6 +68,20 @@ function serverEntry(server) {
   return resolve(packageRoot, ...spec.bundled)
 }
 
+/**
+ * 语言服务缺失时的提示：随包服务会自动 npm install，不能套用外部命令行的 PATH 说法。
+ * @param {string} language
+ * @param {string} label
+ * @param {string} kind bundled | system | configured
+ * @param {string} configPath
+ */
+export function missingServerHint(language, label, kind, configPath) {
+  if (kind === 'bundled') {
+    return `随包语言服务 ${label} 尚未就绪；首次打开 ${language} 文件会自动安装。若安装失败，可在 ${configPath} 指定 command（node 入口需带参数）。`
+  }
+  return `缺少 ${language} 语言服务 ${label}；可安装命令行或写入 ${configPath} 配置 command`
+}
+
 function userConfigFor(config, language, server) {
   const byLanguage = config?.[language]
   const byServer = config?.[server]
@@ -1848,13 +1862,16 @@ async function status(body) {
       command = spec.command
       available = resolveExecutable(command, root) !== ''
     }
-    servers.push({ language, server, label: spec.label ?? server, command, available, kind, hint: available ? '' : `缺少 ${language} 语言服务 ${spec.label ?? server}；可安装命令行或写入 ${configPath} 配置 command` })
+    servers.push({ language, server, label: spec.label ?? server, command, available, kind, hint: available ? '' : missingServerHint(language, spec.label ?? server, kind, configPath) })
   }
   const availableServers = servers.filter((item) => item.available)
   const languages = availableServers.map((item) => item.language)
   const hints = []
   const missing = servers.filter((item) => !item.available)
-  if (missing.length > 0) hints.push(`缺少语言服务：${missing.map((item) => `${item.language}(${item.server})`).join('、')}；可安装或配置 ${configPath}`)
+  const missingBundled = missing.filter((item) => item.kind === 'bundled')
+  if (missingBundled.length > 0) hints.push(`随包语言服务未就绪：${missingBundled.map((item) => `${item.language}(${item.server})`).join('、')}；首次打开对应文件会自动安装，失败可配置 ${configPath}`)
+  const missingExternal = missing.filter((item) => item.kind !== 'bundled')
+  if (missingExternal.length > 0) hints.push(`缺少语言服务：${missingExternal.map((item) => `${item.language}(${item.server})`).join('、')}；可安装或配置 ${configPath}`)
   /* 直接暴露「看起来没生效」的两类环境依赖，让用户不用翻日志就能自查：
      - php 语法诊断依赖 Docker，Docker 没起来时诊断会静默为空
      - 格式化配置每次现读，不走 Prettier 的模块级缓存（改 .prettierrc 立即生效） */

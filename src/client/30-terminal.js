@@ -521,8 +521,15 @@ function IdeTerminalTab(props) {
       'aria-selected': props.active ? 'true' : 'false',
       className: 'ide-tab',
       'data-active': props.active ? 'true' : undefined,
+      tabIndex: 0,
       title: session.title,
       onClick: props.onSelect,
+      onKeyDown: (event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        props.onSelect()
+      },
       style: { flex: '0 0 auto', height: 30, maxWidth: 190, opacity: session.exited ? 0.62 : 1 },
     },
     h(G.Icon, { name: 'terminal', size: 12 }),

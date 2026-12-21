@@ -2027,6 +2027,7 @@ G.IdeApp = function IdeApp(props) {
       label: server?.label ?? capability.label ?? language,
       server: server?.server ?? capability.lsp ?? '',
       command: server?.command ?? '',
+      kind: server?.kind ?? 'system',
       configPath: status?.configPath ?? '',
       unsupported: capability.lsp === '',
       missing: server !== null && server.available !== true,
@@ -5222,9 +5223,16 @@ G.IdeApp = function IdeApp(props) {
                 'data-active': activePath === tab.path ? '' : undefined,
                 role: 'tab',
                 tabIndex: 0,
+                'aria-selected': activePath === tab.path ? 'true' : 'false',
                 title: tab.title !== undefined && tab.title !== null ? tab.title : tab.path,
                 'data-preview': tab.preview === true ? '' : undefined,
                 onClick: () => handleSelectTab(tab.path),
+                onKeyDown: (event) => {
+                  if (event.target !== event.currentTarget) return
+                  if (event.key !== 'Enter' && event.key !== ' ') return
+                  event.preventDefault()
+                  handleSelectTab(tab.path)
+                },
                 onDoubleClick: () => pinTab(tab.path),
                 onContextMenu: (event) => {
                   event.preventDefault()

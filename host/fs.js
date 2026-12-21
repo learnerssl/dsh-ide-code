@@ -80,7 +80,7 @@ export const LANG_BY_EXT = IDE_EXTENSION_LANGUAGE
 
 export function languageOf(path) {
   const base = String(path).split(/[\\/]/).pop() ?? ''
-  if (/^dockerfile$/i.test(base)) return 'dockerfile'
+  if (/^(?:dockerfile|containerfile)(?:$|[._-])/i.test(base)) return 'dockerfile'
   if (/^makefile$/i.test(base)) return 'makefile'
   if (/^\.?gitignore$/i.test(base) || /^\.?env(?:\.|$)/i.test(base)) return 'plaintext'
   if (/\.blade\.php$/i.test(base)) return 'blade'

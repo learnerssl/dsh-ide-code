@@ -163,6 +163,16 @@ await test('typescript 归一为 ts，按 .ts 补全', async () => {
   assert.ok(masked.includes('p.ag'))
 })
 
+await test('Astro frontmatter 切为 js，其余按 markup 切段', () => {
+  const content = ['---', 'const x: number = 1', '---', '<div>{x}</div>'].join('\n')
+  const segs = segments.segmentsOf(content, 'astro')
+  assert.equal(segs[0].kind, 'js')
+  assert.equal(content.slice(segs[0].start, segs[0].end).trim(), 'const x: number = 1')
+  assert.equal(segs[1].kind, 'html')
+  assert.equal(content.slice(segs[1].start, segs[1].end), '<div>{x}</div>')
+  assert.equal(segments.segmentsOf(content, 'astro').length, 2)
+})
+
 await test('tsx / jsx 保持各自后缀并按 .tsx / .jsx 补全', async () => {
   const tsxBody = [
     'interface Props { age: number }',

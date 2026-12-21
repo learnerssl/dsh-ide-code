@@ -441,6 +441,7 @@ const DICT_ZH = {
   'git.stage': '暂存',
   'git.unstage': '取消暂存',
   'git.commitPlaceholder': '提交信息（Ctrl+Enter 提交）',
+  'git.commitPlaceholderMac': '提交信息（⌘Enter 提交）',
   'git.commit': '提交',
   'git.stageAll': '全部暂存',
   'git.unstageAll': '全部取消暂存',
@@ -660,13 +661,16 @@ const DICT_ZH = {
   'lspGuide.titleUnsupported': '暂未接入语义语言服务',
   'lspGuide.current': '当前语言：{language}',
   'lspGuide.missing': '需要外部语言服务 {server}，但本机未找到。',
+  'lspGuide.missingBundled': '随包语言服务 {server} 尚未就绪；首次打开该语言文件会自动安装。',
   'lspGuide.install': '1. 安装语言服务',
   'lspGuide.installMac': '把 {command} 加入 PATH，或放进 /opt/homebrew/bin、/usr/local/bin、~/go/bin、~/.cargo/bin；也可以用下方配置指定命令。',
   'lspGuide.installWin': '把 {command}（.exe/.cmd/.bat）所在目录加入 PATH，或放进 %LOCALAPPDATA%\\Programs；也可以用下方配置指定命令。',
   'lspGuide.installOther': '把 {command} 加入 PATH；也可以用下方配置指定命令。',
   'lspGuide.config': '2. 或指定命令路径',
+  'lspGuide.configBundled': '安装失败时，可指定命令',
   'lspGuide.configPath': '配置文件：{path}',
   'lspGuide.configNote': '写入 command（可选 args）后，重新打开该语言文件或重启会话即可生效。插件不会自动下载语言服务。',
+  'lspGuide.configNoteBundled': '写入 command（可选 args）后，重新打开该语言文件或重启会话即可生效；node 入口需带参数。',
   'lspGuide.unsupported': '该语言目前只提供高亮/基础编辑。已支持外部语言服务的语言：Go、Java、Rust、C/C++、C#、Kotlin、Swift、Ruby、Lua、Dart、SQL；JS/TS、Python、PHP 使用内置或随包服务。',
   'lspGuide.copyPath': '复制配置路径',
   'lspGuide.copied': '配置路径已复制',
@@ -1018,6 +1022,7 @@ const DICT_EN = {
   'git.stage': 'Stage',
   'git.unstage': 'Unstage',
   'git.commitPlaceholder': 'Commit message (Ctrl+Enter to commit)',
+  'git.commitPlaceholderMac': 'Commit message (⌘Enter to commit)',
   'git.commit': 'Commit',
   'git.stageAll': 'Stage all changes',
   'git.unstageAll': 'Unstage all changes',
@@ -1237,13 +1242,16 @@ const DICT_EN = {
   'lspGuide.titleUnsupported': 'No semantic language server yet',
   'lspGuide.current': 'Current language: {language}',
   'lspGuide.missing': 'This language needs the external language server {server}, but it was not found on this machine.',
+  'lspGuide.missingBundled': 'The bundled language server {server} is not ready yet; it will be installed automatically the first time you open a file in this language.',
   'lspGuide.install': '1. Install a language server',
   'lspGuide.installMac': 'Add {command} to PATH or place it in /opt/homebrew/bin, /usr/local/bin, ~/go/bin or ~/.cargo/bin; you can also point to it in the config below.',
   'lspGuide.installWin': 'Add the directory containing {command} (.exe/.cmd/.bat) to PATH or place it in %LOCALAPPDATA%\\Programs; you can also point to it in the config below.',
   'lspGuide.installOther': 'Add {command} to PATH; you can also point to it in the config below.',
   'lspGuide.config': '2. Or set the command path',
+  'lspGuide.configBundled': 'If automatic installation fails, set the command path',
   'lspGuide.configPath': 'Config file: {path}',
   'lspGuide.configNote': 'After setting command (and optional args), reopen a file in this language or restart the session. The plugin never downloads language servers for you.',
+  'lspGuide.configNoteBundled': 'After setting command (and optional args), reopen a file in this language or restart the session; node entries need explicit args.',
   'lspGuide.unsupported': 'This language currently has highlighting/basic editing only. External language servers are supported for Go, Java, Rust, C/C++, C#, Kotlin, Swift, Ruby, Lua, Dart and SQL; JS/TS, Python and PHP use built-in or bundled servers.',
   'lspGuide.copyPath': 'Copy config path',
   'lspGuide.copied': 'Config path copied',
@@ -1704,7 +1712,7 @@ G.paletteStore = {
 G.languageOfPath = function languageOfPath(path) {
   const name = String(path ?? '').split(/[\\/]/).pop() ?? ''
   const lower = name.toLowerCase()
-  if (lower === 'dockerfile') return 'dockerfile'
+  if (/^(?:dockerfile|containerfile)(?:$|[._-])/.test(lower)) return 'dockerfile'
   if (lower === 'makefile') return 'makefile'
   if (lower.endsWith('.blade.php')) return 'blade'
   if (lower.endsWith('.html.liquid')) return 'liquid'
@@ -3450,6 +3458,7 @@ G.LspGuideDialog = function LspGuideDialog(props) {
   const command = String(info.command ?? '').trim() || server || 'language-server'
   const base = command.split(/[\\/]/).pop() || command
   const configPath = String(info.configPath ?? '')
+  const bundled = info.kind === 'bundled'
   /* 渲染进程拿不到 Node 的 process.arch；不猜 Homebrew 前缀，macOS 示例用 PATH 里的命令名，安装说明同时列出两种前缀。 */
   const exampleCommand = win ? `C:\\Tools\\${base}.exe` : mac ? base : `/usr/local/bin/${base}`
   const snippet = JSON.stringify({ [language || 'language']: { command: exampleCommand } }, null, 2)
@@ -3486,13 +3495,13 @@ G.LspGuideDialog = function LspGuideDialog(props) {
         info.unsupported === true
           ? h('div', { className: 'ide-lsp-guide-text' }, t('lspGuide.unsupported'))
           : [
-              h('div', { key: 'missing', className: 'ide-lsp-guide-text' }, t('lspGuide.missing', { server })),
-              h('div', { key: 'install-step', className: 'ide-lsp-guide-step' }, t('lspGuide.install')),
-              h('div', { key: 'install-text', className: 'ide-lsp-guide-text' }, t(mac ? 'lspGuide.installMac' : win ? 'lspGuide.installWin' : 'lspGuide.installOther', { command })),
-              h('div', { key: 'config-step', className: 'ide-lsp-guide-step' }, t('lspGuide.config')),
+              h('div', { key: 'missing', className: 'ide-lsp-guide-text' }, t(bundled ? 'lspGuide.missingBundled' : 'lspGuide.missing', { server })),
+              bundled ? null : h('div', { key: 'install-step', className: 'ide-lsp-guide-step' }, t('lspGuide.install')),
+              bundled ? null : h('div', { key: 'install-text', className: 'ide-lsp-guide-text' }, t(mac ? 'lspGuide.installMac' : win ? 'lspGuide.installWin' : 'lspGuide.installOther', { command })),
+              h('div', { key: 'config-step', className: 'ide-lsp-guide-step' }, t(bundled ? 'lspGuide.configBundled' : 'lspGuide.config')),
               h('div', { key: 'config-path', className: 'ide-lsp-guide-text' }, t('lspGuide.configPath', { path: configPath || t('lspGuide.noConfigPath') })),
               h('pre', { key: 'snippet', className: 'ide-lsp-guide-code' }, snippet),
-              h('div', { key: 'note', className: 'ide-lsp-guide-text' }, t('lspGuide.configNote')),
+              h('div', { key: 'note', className: 'ide-lsp-guide-text' }, t(bundled ? 'lspGuide.configNoteBundled' : 'lspGuide.configNote')),
             ],
       ),
       h(

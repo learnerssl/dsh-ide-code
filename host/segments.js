@@ -36,6 +36,35 @@ function langOfOpenTag(openTag) {
   return ''
 }
 
+/**
+ * Astro 文件的 frontmatter 边界：开头 `---` 行与下一行 `---`/`...` 之间是 TS。
+ * 返回 `{ bodyStart, bodyEnd, restStart }`；没有 frontmatter 返回 null。
+ *
+ * 只认整行分隔符，避免把 frontmatter 里字符串的 `---` 当成结束。
+ * ponytail: 多行模板字符串里独占一行的 `---` 仍会误判；需要时再上 JS 词法状态机。
+ */
+function astroFrontmatter(content) {
+  if (content.slice(0, 3) !== '---') return null
+  const firstLineEnd = content.indexOf('\n')
+  if (firstLineEnd === -1) return null
+  if (content.slice(0, firstLineEnd).replace(/\r$/, '') !== '---') return null
+  let lineStart = firstLineEnd + 1
+  while (lineStart <= content.length) {
+    let lineEnd = content.indexOf('\n', lineStart)
+    if (lineEnd === -1) lineEnd = content.length
+    const line = content.slice(lineStart, lineEnd).replace(/\r$/, '')
+    if (line === '---' || line === '...') {
+      return {
+        bodyStart: firstLineEnd + 1,
+        bodyEnd: lineStart,
+        restStart: lineEnd < content.length ? lineEnd + 1 : content.length,
+      }
+    }
+    lineStart = lineEnd + 1
+  }
+  return null
+}
+
 /** 模板 `<script lang>` 的别名归一：typescript→ts，tsx/jsx 保留给 TS 文件名后缀。 */
 export function normalizeScriptLang(lang) {
   const value = String(lang ?? '').toLowerCase()
@@ -396,6 +425,17 @@ function markupRangesOf(content, language) {
 export function segmentsOf(content, language) {
   const segments = []
   if (typeof content !== 'string' || content === '') return segments
+  if (language === 'astro') {
+    const frontmatter = astroFrontmatter(content)
+    if (frontmatter !== null) {
+      pushSegment(segments, 'js', frontmatter.bodyStart, frontmatter.bodyEnd)
+      for (const segment of segmentsOf(content.slice(frontmatter.restStart), language)) {
+        pushSegment(segments, segment.kind, segment.start + frontmatter.restStart, segment.end + frontmatter.restStart, segment.lang)
+      }
+      segments.sort((left, right) => left.start - right.start)
+      return segments
+    }
+  }
   const whole = WHOLE_FILE_KIND[language]
   if (whole !== undefined) {
     pushSegment(segments, whole, 0, content.length)

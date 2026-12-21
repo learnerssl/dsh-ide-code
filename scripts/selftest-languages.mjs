@@ -22,7 +22,7 @@ import {
 import { languageOf } from '../host/fs.js'
 import { resolvePath } from '../host/code.js'
 import { externalFormatterStatus, externalTargetOf, formatDocument, parserOf } from '../host/format.js'
-import { dropSessions, lspConfigPath, registerLsp } from '../host/lsp.js'
+import { dropSessions, lspConfigPath, missingServerHint, registerLsp } from '../host/lsp.js'
 import { resolveExecutable } from '../host/process-utils.js'
 
 let passed = 0
@@ -62,6 +62,20 @@ await test('方言扩展名显式映射，不再落到 html / ini', () => {
     assert.equal(languageOf(`demo.${ext}`), language)
     assert.equal(languageOf(`DEMO.${ext.toUpperCase()}`), language)
   }
+})
+await test('Dockerfile / Containerfile 后缀变体识别为 dockerfile', () => {
+  assert.equal(languageOf('Dockerfile.dev'), 'dockerfile')
+  assert.equal(languageOf('dockerfile-prod'), 'dockerfile')
+  assert.equal(languageOf('Containerfile'), 'dockerfile')
+  assert.equal(languageOf('DockerfileX'), 'plaintext')
+})
+await test('缺失语言服务提示按 kind 区分自动安装与 PATH', () => {
+  const bundled = missingServerHint('python', 'Pyright', 'bundled', '/tmp/language-servers.json')
+  assert.match(bundled, /自动安装/)
+  assert.doesNotMatch(bundled, /PATH/)
+  const external = missingServerHint('go', 'gopls', 'system', '/tmp/language-servers.json')
+  assert.match(external, /安装命令/)
+  assert.match(external, /command/)
 })
 await test('所有支持格式化的扩展名别名都路由到 parser 或对应外部工具', () => {
   const missing = []

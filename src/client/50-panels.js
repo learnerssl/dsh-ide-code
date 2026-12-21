@@ -2221,7 +2221,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                         ref: messageRef,
                         className: 'ide-textarea',
                         'data-ide-commit-message': '',
-                        placeholder: t('git.commitPlaceholder'),
+                        placeholder: t(typeof G.isMacPlatform === 'function' && G.isMacPlatform() === true ? 'git.commitPlaceholderMac' : 'git.commitPlaceholder'),
                         value: message,
                         rows: 2,
                         onChange: (event) => setMessage(event.target.value),
