@@ -295,6 +295,9 @@ class JsonRpcClient {
         result = [{ uri: pathToFileURL(this.root).href, name: this.root.split(sep).filter(Boolean).at(-1) ?? 'workspace' }]
       } else if (message.method === 'client/registerCapability' || message.method === 'window/workDoneProgress/create') {
         result = null
+      } else if (message.method === 'workspace/applyEdit') {
+        /* 协议要求 {applied:boolean}；编辑由客户端原地应用，服务端发来的编辑不执行。 */
+        result = { applied: false }
       }
       this.send({ jsonrpc: '2.0', id: message.id, result })
       return

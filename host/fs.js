@@ -82,7 +82,7 @@ export function languageOf(path) {
   const base = String(path).split(/[\\/]/).pop() ?? ''
   if (/^(?:dockerfile|containerfile)(?:$|[._-])/i.test(base)) return 'dockerfile'
   if (/^makefile$/i.test(base)) return 'makefile'
-  if (/^\.?gitignore$/i.test(base) || /^\.?env(?:\.|$)/i.test(base)) return 'plaintext'
+  if (/^\.?gitignore$/i.test(base) || /^\.env(?:\.|$)/i.test(base)) return 'plaintext'
   if (/\.blade\.php$/i.test(base)) return 'blade'
   if (/\.html\.liquid$/i.test(base)) return 'liquid'
   if (/\.j2\.html$/i.test(base)) return 'jinja'
@@ -948,7 +948,14 @@ export function register(router, env) {
       throw new ApiError('read-failed', `读取外部文件失败：${String(error?.message ?? error).slice(0, 200)}`, 500)
     }
     if (buffer.includes(0)) throw new ApiError('external-binary', '外部文件是二进制文件，无法以只读标签打开', 400)
-    return { content: buffer.toString('utf8'), absolutePath: target, name: basename(target), size: buffer.length }
+    const notUtf8 = isUtf8(buffer) !== true
+    return {
+      content: notUtf8 ? '' : buffer.toString('utf8'),
+      absolutePath: target,
+      name: basename(target),
+      size: buffer.length,
+      notUtf8,
+    }
   })
 
   async function writeProjectFile(root, body) {
@@ -1012,7 +1019,10 @@ export function register(router, env) {
     /* 新建与保存/重命名/上传共用目标路径锁：否则 open wx 可抢在 rename 的 lstat 判空与 rename 之间写入。 */
     return withPathLock(absolute, async () => {
       if (body.kind === 'dir') {
-        await mkdir(absolute)
+        await mkdir(absolute).catch((error) => {
+          if (error !== null && typeof error === 'object' && error.code === 'EEXIST') throw new ApiError('exists', '同名目录已存在', 409)
+          throw error
+        })
         return { path: relativePath(root, absolute), kind: 'dir' }
       }
       const handle = await open(absolute, 'wx').catch((error) => {

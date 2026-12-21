@@ -186,6 +186,13 @@ try {
 
   console.log('fs.create / fs.list / fs.read / fs.write')
   await call(router, 'fs.create', { root, path: 'src', kind: 'dir' })
+  let duplicateDir = null
+  try {
+    await call(router, 'fs.create', { root, path: 'src', kind: 'dir' })
+  } catch (error) {
+    duplicateDir = error.code
+  }
+  check('重复新建目录返回 exists 而不是 500', duplicateDir === 'exists', String(duplicateDir))
   await call(router, 'fs.create', { root, path: 'src/main.ts', kind: 'file' })
   const listing = await call(router, 'fs.list', { root, path: '' })
   check('root lists src dir', listing.entries.some((entry) => entry.name === 'src' && entry.kind === 'dir'))
@@ -270,6 +277,11 @@ try {
   writeFileSync(join(root, 'gbk.txt'), gbkBytes)
   const gbkDoc = await call(router, 'fs.read', { root, path: 'gbk.txt' })
   check('GBK 识别为 notUtf8 且不加载内容', gbkDoc.notUtf8 === true && gbkDoc.content === '')
+  const externalGbk = join(sandbox, 'external-gbk.txt')
+  writeFileSync(externalGbk, gbkBytes)
+  const externalGbkDoc = await call(router, 'fs.readExternal', { root, path: externalGbk })
+  check('项目外 GBK 同样识别为 notUtf8 且不加载内容', externalGbkDoc.notUtf8 === true && externalGbkDoc.content === '')
+  check('env.js / env.php 按扩展名识别，不误判为 .env', fs.languageOf('env.js') === 'javascript' && fs.languageOf('env.php') === 'php' && fs.languageOf('.env.local') === 'plaintext')
   let gbkSaveBlocked = false
   try {
     await call(router, 'fs.write', { root, path: 'gbk.txt', content: 'hello\n', expectedRevision: gbkDoc.revision })
@@ -2470,12 +2482,28 @@ try {
     check('ssh win32 无 SystemRoot 时使用 windir', JSON.stringify(windirCandidates) === JSON.stringify(['ssh', 'E:\\OtherWindows\\System32\\OpenSSH\\ssh.exe']), JSON.stringify(windirCandidates))
     const posixCandidates = await captureSshCandidates('darwin')
     check('ssh 非 win32 只探测 PATH 中的 ssh', JSON.stringify(posixCandidates) === JSON.stringify(['ssh']), JSON.stringify(posixCandidates))
+    const accessError = new Error('permission denied')
+    accessError.code = 'EACCES'
+    const fallback = await ssh.findSshBinary({
+      candidates: ['blocked', 'usable'],
+      exec: async (file) => {
+        if (file === 'blocked') throw accessError
+        return ''
+      },
+    })
+    check('ssh 不可执行时继续探测下一个候选', fallback === 'usable', fallback)
   } finally {
     if (savedSshEnv.SystemRoot === undefined) delete process.env.SystemRoot
     else process.env.SystemRoot = savedSshEnv.SystemRoot
     if (savedSshEnv.windir === undefined) delete process.env.windir
     else process.env.windir = savedSshEnv.windir
   }
+  const sshIncludeDir = join(sandbox, 'ssh-include')
+  mkdirSync(join(sshIncludeDir, 'config.d'), { recursive: true })
+  writeFileSync(join(sshIncludeDir, 'config.d', 'work.conf'), 'Host work\n  HostName work.example.com\n')
+  const expandedSsh = await ssh.expandSshConfig('Include config.d/*.conf\nHost direct\n  HostName direct.example.com\n', sshIncludeDir)
+  const expandedHosts = ssh.parseSshConfig(expandedSsh)
+  check('ssh_config Include 通配分片被展开', expandedHosts.some((host) => host.alias === 'work') && expandedHosts.some((host) => host.alias === 'direct'), JSON.stringify(expandedHosts))
   /* Windows 文件关联打开：命令行必须带 %1 与带引号的脚本路径 */
   const winCommand = openWith.windowsOpenCommand('C:\\Users\\x\\IdeCodeOpen\\open.ps1')
   check('windows open-with 命令行含 %1 与脚本', winCommand.includes('"%1"') && winCommand.includes('-File "C:\\Users\\x\\IdeCodeOpen\\open.ps1"'), winCommand)
@@ -2493,6 +2521,15 @@ try {
     writeFileSync(pendingFile, `${trailingFile}\r\n`, 'utf8')
     const pendingRead = await openWith.readPending(pendingFile)
     check('readPending 保留文件名尾部空格并解析为 file 条目', pendingRead.entries.length === 1 && pendingRead.entries[0].path === realpathSync(trailingFile) && pendingRead.entries[0].kind === 'file', JSON.stringify(pendingRead.entries))
+    const manyFiles = []
+    for (let index = 0; index < 21; index += 1) {
+      const file = join(pendingDir, `many-${index}.txt`)
+      writeFileSync(file, `${index}\n`)
+      manyFiles.push(file)
+    }
+    writeFileSync(pendingFile, `${manyFiles.join('\n')}\n`, 'utf8')
+    const manyRead = await openWith.readPending(pendingFile)
+    check('readPending 不截断 20 个以上的多选文件', manyRead.entries.length === 21, String(manyRead.entries.length))
     rmSync(pendingDir, { recursive: true, force: true })
   }
   check('windows open-with 注册表路径带冒号', openWith.WIN_VERB_KEY.startsWith('HKCU:\\'))

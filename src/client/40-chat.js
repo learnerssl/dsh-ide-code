@@ -989,9 +989,7 @@ G.ChatPanel = function ChatPanel(props) {
   const onChangeInput = useCallback((event) => setInput(event.target.value), [])
 
   const onInputKeyDown = useCallback((event) => {
-    const composing = event.nativeEvent !== undefined && event.nativeEvent !== null
-      ? event.nativeEvent.isComposing === true
-      : event.isComposing === true
+    const composing = G.isImeEnter(event)
     if (event.key !== 'Enter' || event.shiftKey || composing) return
     event.preventDefault()
     if (streamRef.current !== null) return

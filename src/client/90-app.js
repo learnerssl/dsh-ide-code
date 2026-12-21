@@ -3649,6 +3649,7 @@ G.IdeApp = function IdeApp(props) {
       size: content.length,
       language: externalLanguage,
       external: true,
+      notUtf8: doc?.notUtf8 === true,
       absolutePath,
       name: doc?.name === 'string' && doc.name !== '' ? doc.name : pseudoPath,
     }

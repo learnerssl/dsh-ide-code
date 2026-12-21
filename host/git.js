@@ -10,6 +10,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
 import { moveToTrash } from './fs.js'
+import { killProcessTree } from './process-utils.js'
 
 const run = promisify(execFile)
 const MAX_BUFFER = 32 * 1024 * 1024
@@ -164,7 +165,8 @@ function gitSpawn(root, args, input, timeout = 30_000) {
       else resolvePromise(value)
     }
     const timer = setTimeout(() => {
-      try { child.kill() } catch { /* ignore */ }
+      /* Windows 上 git 会派生 ssh/凭据 helper；只杀直接子进程会留下孤儿。 */
+      killProcessTree(child)
       finish(new ApiError('git-failed', 'git 操作超时，请重试', 400))
     }, timeout)
     child.stdout.on('data', (chunk) => out.push(chunk))

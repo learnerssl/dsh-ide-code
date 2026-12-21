@@ -416,7 +416,8 @@ export async function readPending(file = PENDING_FILE) {
   }
   const paths = parsePendingPaths(text)
   const entries = []
-  for (const path of paths.slice(0, 20)) {
+  /* 不截断：Finder 一次多选可能超过 20 个，截断会静默丢掉后面的文件。 */
+  for (const path of paths) {
     /* 打开器拿到的路径可能含 symlink/大小写差异；项目根是 realpath，
        这里统一 canonical 化，客户端才能算出正确的相对路径。 */
     const canonical = await realpath(path).catch(() => path)

@@ -467,6 +467,11 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
         documentStub.querySelector = (selector) => selector === '.ide-overlay-root' ? {} : null
         windowStub.__ideIdeShortcutDispatch = (action) => { dispatched.push(action) }
         G0.installShortcutIntegration(fakeService)
+        const savedActive = documentStub.activeElement
+        documentStub.activeElement = { closest: (selector) => selector === '.monaco-editor' ? {} : null }
+        const monacoPass = fakeService.registry.dispatch({ meta: true, control: false, shift: false, alt: false, key: 'k', code: 'KeyK', repeat: false }, {}, () => {})
+        check('Monaco 聚焦时 Cmd/Ctrl+K 不被 IDE 改派为 clearTerminal', monacoPass?.status === 'pass' && dispatched.length === 0, JSON.stringify(monacoPass))
+        documentStub.activeElement = savedActive
         const expected = {
           'session.search': 'clearTerminal',
           'workspace.files': 'quickOpen',

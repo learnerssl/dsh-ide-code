@@ -2,9 +2,9 @@
  * SSH：读取 ~/.ssh/config 主机列表，供左侧 SSH 面板一键连接（连接在终端里执行 ssh <alias>）。
  */
 import { execFile } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { glob, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, win32 } from 'node:path'
+import { dirname, isAbsolute, join, win32 } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -30,8 +30,8 @@ export async function findSshBinary(options = {}) {
       await exec(candidate)
       return candidate
     } catch (error) {
-      /* ENOENT = 该路径没有；其它错误（比如非零退出码）说明文件存在，仍算可用 */
-      if (error?.code === 'ENOENT') continue
+      /* ENOENT = 该路径没有；EACCES/超时说明不可用，也继续探测。非零退出码仍算文件存在。 */
+      if (error?.code === 'ENOENT' || error?.code === 'EACCES' || error?.killed === true) continue
       return candidate
     }
   }
@@ -80,6 +80,40 @@ export function parseSshConfig(text) {
   })
 }
 
+/**
+ * 展开 ssh_config 的 Include：相对路径按 ~/.ssh 解析，支持 glob，限制递归深度并跳过重复文件。
+ * 放在解析前拼接，保证 Include 分片里的 Host 也能进入面板。
+ */
+export async function expandSshConfig(text, baseDir, depth = 0, seen = new Set()) {
+  if (depth > 8) return text
+  const out = []
+  for (const line of String(text).split('\n')) {
+    const match = /^\s*Include\s*(?:=\s*)?([^\s#]+)/i.exec(line)
+    if (match === null) {
+      out.push(line)
+      continue
+    }
+    const patterns = line.replace(/^\s*Include\s*(?:=\s*)?/i, '').split('#')[0].trim().split(/\s+/)
+    for (const pattern of patterns) {
+      if (pattern === '') continue
+      const expanded = pattern.startsWith('~')
+        ? join(homedir(), pattern.slice(1))
+        : isAbsolute(pattern) ? pattern : join(baseDir, pattern)
+      try {
+        for await (const file of glob(expanded)) {
+          if (seen.has(file)) continue
+          seen.add(file)
+          const included = await readFile(file, 'utf8').catch(() => null)
+          if (included !== null) out.push(await expandSshConfig(included, dirname(file), depth + 1, seen))
+        }
+      } catch {
+        continue
+      }
+    }
+  }
+  return out.join('\n')
+}
+
 export function register(router) {
   router.method('ssh.hosts', async () => {
     const configPath = join(homedir(), '.ssh', 'config')
@@ -89,6 +123,7 @@ export function register(router) {
     } catch {
       text = ''
     }
+    text = await expandSshConfig(text, join(homedir(), '.ssh'))
     const binary = await findSshBinary()
     return { hosts: parseSshConfig(text), configPath, available: binary !== '', binary }
   })

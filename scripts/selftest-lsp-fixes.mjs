@@ -449,6 +449,27 @@ await test('超时后向 stdin 发送 $/cancelRequest，清理 pending 并保留
   assert.equal(rpc.pending.has(request.id), false, '超时后 pending 不应残留原 id')
 })
 
+await test('workspace/applyEdit 返回 {applied:false} 而不是 null', async () => {
+  const writes = []
+  const child = new EventEmitter()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.stdin = new Writable({
+    write(chunk, _encoding, callback) {
+      writes.push(Buffer.from(chunk))
+      callback()
+    },
+  })
+  child.kill = () => {}
+  const rpc = new lsp.JsonRpcClient(child, lspRoot, 'stub')
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'workspace/applyEdit', params: { edit: {} } })
+  child.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const raw = Buffer.concat(writes).toString('utf8')
+  const reply = JSON.parse(raw.slice(raw.indexOf('\r\n\r\n') + 4))
+  assert.deepEqual(reply.result, { applied: false })
+})
+
 await test('超时取消写入同步失败不掩盖原 timeout 错误', async () => {
   let writes = 0
   const unhandled = []

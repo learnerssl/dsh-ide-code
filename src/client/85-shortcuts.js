@@ -205,6 +205,11 @@ G.installShortcutBridge = function installShortcutBridge() {
       const active = document.activeElement
       if (active === null || active === undefined || typeof active.closest !== 'function' || active.closest('.monaco-editor') === null) return
     }
+    /* ⌘K 是 Monaco 组合键前缀（如 ⌘K ⌘C 注释行）；编辑器聚焦时放行给 Monaco，不能吞成清终端。 */
+    if (action === 'clearTerminal') {
+      const active = document.activeElement
+      if (active !== null && active !== undefined && typeof active.closest === 'function' && active.closest('.monaco-editor') !== null) return
+    }
     if (action === 'commit' && G.isGitCommitInputFocused() !== true) return
     const handler = handlers[action]
     if (typeof handler !== 'function') return
@@ -626,6 +631,10 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
                 }
               }
               if (plainPrimary && gesture?.code === 'KeyK' && G.ideShortcutsBlocked('clearTerminal') !== true) {
+                const active = document.activeElement
+                if (active !== null && active !== undefined && typeof active.closest === 'function' && active.closest('.monaco-editor') !== null) {
+                  return { status: 'pass' }
+                }
                 try {
                   if ((window.__ideDispatchRemapLogs ?? 0) < 20) {
                     window.__ideDispatchRemapLogs = (window.__ideDispatchRemapLogs ?? 0) + 1

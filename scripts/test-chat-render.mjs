@@ -364,6 +364,10 @@ const G = {
     }
   },
   basename: (path) => String(path ?? '').split(/[\\/]/).filter(Boolean).at(-1) ?? '',
+  isImeEnter: (event) => {
+    const native = event?.nativeEvent ?? event
+    return native?.isComposing === true || native?.keyCode === 229
+  },
   errorText: (error) => (error !== null && typeof error === 'object' && typeof error.message === 'string' ? error.message : String(error ?? '')),
   Icon: (props) => createElement('svg', { 'data-icon': props.name }),
   IconButton: (props) => createElement('button', { className: 'ide-iconbtn', 'data-title': props.title, onClick: props.onClick }, props.children),
@@ -735,6 +739,17 @@ test('Shift+Enter 不发送；空输入 Enter 不发送', () => {
     })
     harness.root.flush()
     assert.equal(streamCalls.length, 0, '空输入不应发送')
+    // Windows 中文/日文 IME 确认候选时部分 Chromium 给 keyCode=229 而不是 isComposing
+    firstNode(harness.root.flush().nodes, 'ide-chat-input').props.onChange({ target: { value: '候选' } })
+    harness.root.flush()
+    firstNode(harness.root.flush().nodes, 'ide-chat-input').props.onKeyDown({
+      key: 'Enter',
+      shiftKey: false,
+      nativeEvent: { isComposing: false, keyCode: 229 },
+      preventDefault() {},
+    })
+    harness.root.flush()
+    assert.equal(streamCalls.length, 0, 'IME keyCode=229 的 Enter 不应发送')
   } finally {
     harness.root.unmount()
   }
