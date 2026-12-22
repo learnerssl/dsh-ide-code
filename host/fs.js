@@ -6,8 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { createReadStream } from 'node:fs'
 import { access, chmod, cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { execFile, spawn } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -18,9 +17,9 @@ import { dropAllSessions, registerLsp } from './lsp.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 import { canonicalProjectPath } from './path-identity.js'
 import { withPathLock, withPathLocks, withWriteLock } from './write-lock.js'
+import { runCommand } from './process-utils.js'
 
 const TEXT_LIMIT = 4 * 1024 * 1024
-const runCommand = promisify(execFile)
 const LIST_LIMIT = 4000
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
 
@@ -422,6 +421,9 @@ async function writeTextAtomic(root, target, text) {
   const actual = await realpath(target).catch(() => undefined)
   if (actual === undefined || !withinRoot(root, actual)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const existing = await stat(actual)
+  /* 只读目标在 Windows 上 rename 报 EPERM（MoveFileEx 不能覆盖只读文件），macOS 却会用
+     原子替换默默改掉只读文件；两端统一在这里拒绝，给出人话而不是裸 errno */
+  if ((existing.mode & 0o200) === 0) throw new ApiError('path-readonly', '目标文件是只读的，请先解除只读属性后再修改', 409)
   const temp = join(dirname(actual), `.${randomUUID()}.ide.tmp`)
   const mode = existing.mode & 0o7777
   let created = false
@@ -955,6 +957,9 @@ export function register(router, env) {
        会把软链换成普通文件、把 755 的可执行脚本降级成 644 */
     const target = await realpath(absolute).catch(() => absolute)
     const existing = await stat(target).catch(() => undefined)
+    /* 只读文件在 Windows 上 rename 覆盖会报 ACCESS_DENIED，macOS 会静默写入成功；
+       统一提前拒绝，见 writeTextAtomic 处的同一判断 */
+    if (existing !== undefined && (existing.mode & 0o200) === 0) throw new ApiError('path-readonly', '文件是只读的，请先解除只读属性后再保存', 409)
     const temp = join(dirname(target), `.${randomUUID()}.ide.tmp`)
     /* 临时文件从创建瞬间就沿用原权限位，避免先默认权限写再 chmod 的敏感窗口 */
     const mode = existing === undefined ? 0o600 : existing.mode & 0o7777

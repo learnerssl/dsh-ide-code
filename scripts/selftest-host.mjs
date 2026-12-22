@@ -328,6 +328,20 @@ try {
   check('软链保存后仍是软链', lstatSync(join(root, 'link.txt')).isSymbolicLink())
   check('软链保存写进真实文件', readFileSync(join(root, 'real.txt'), 'utf8') === 'two\n')
 
+  const roPath = join(root, 'readonly.txt')
+  writeFileSync(roPath, 'locked\n')
+  chmodSync(roPath, 0o444)
+  const roDoc = await call(router, 'fs.read', { root, path: 'readonly.txt' })
+  let roBlocked = false
+  try {
+    await call(router, 'fs.write', { root, path: 'readonly.txt', content: 'changed\n', expectedRevision: roDoc.revision })
+  } catch (error) {
+    roBlocked = error.code === 'path-readonly'
+  }
+  check('只读文件拒绝保存并保持原内容', roBlocked && readFileSync(roPath, 'utf8') === 'locked\n')
+  chmodSync(roPath, 0o644)
+  rmSync(roPath, { force: true })
+
   let trashRootRejected = false
   try {
     await call(router, 'fs.trash', { root, path: '' })
