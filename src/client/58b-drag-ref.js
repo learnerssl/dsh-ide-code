@@ -92,6 +92,8 @@ function activeSessionId() {
 
 		/** Insert a file/folder reference (optionally with a line range). */
 		function insertRef(ctx, info) {
+			/* 会话 cwd 与 IDE 工作区不一致时，@ 相对路径会被 AI 按会话 cwd 解析到错文件 */
+			if (G.ideRefWorkspaceMismatch === true) return { ok: false, reason: G.t('ref.workspaceMismatch') };
 			const isDir = info.isDir === true;
 			const path = refPath(info.path);
 			const lines = refLines(info.startLine, info.endLine);

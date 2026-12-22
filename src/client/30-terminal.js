@@ -664,8 +664,9 @@ function IdeTerminalView(props) {
         .then(() => G.api('terminal.input', body))
         .catch((error) => {
           ideTermDebug('terminal-io', `input-failed ${G.errorText(error)}`)
-          /* 输入失败回填父级队列（带发起 root / 代次），ready 后由 drainPending 重发；成功项不入队，避免重复发送 */
-          if (typeof props.onInputFailed === 'function') props.onInputFailed(data, body.root)
+          /* 失败输入不重发：Host 可能已收到只是响应丢失，重发会重复；且后续按键可能已成功，
+             重发会打乱同一 shell 的字符顺序。明确提示用户重新输入。 */
+          setNoticeSafe('终端输入未送达，请重新输入')
           scheduleReconnect()
         })
     }
@@ -849,11 +850,16 @@ function IdeTerminalView(props) {
       if (event.type === 'ready') {
         attempts = 0
         setConnected(true)
-        /* ready 后由父级 drainPending 重发失败回填的输入 */
+        /* ready 后由父级 drainPending 补发尚未创建成功终端的任务命令 */
         if (typeof props.onReady === 'function') props.onReady()
         fitNow()
         if (term !== null) postResize(term.cols, term.rows)
-        if (activeRef.current === true && term !== null) {
+        /* 重连 ready 不抢焦点：active 只代表当前标签，焦点可能正在聊天框/查找框；
+           只有焦点本来就在这个终端里时才恢复。 */
+        const focusHost = hostRef.current
+        const focusInside = typeof document !== 'undefined' && focusHost !== null && typeof focusHost.contains === 'function'
+          && document.activeElement !== null && focusHost.contains(document.activeElement)
+        if (activeRef.current === true && term !== null && focusInside) {
           try {
             term.focus()
           } catch {
@@ -2043,9 +2049,6 @@ G.TerminalPane = function TerminalPane(props) {
           onExit: handleExit,
           onTitle: handleTitle,
           onSelectionChange: handleSelectionChange,
-          onInputFailed: (text, originRoot) => {
-            pendingInputRef.current.push({ text, root: originRoot, generation: bootRef.current })
-          },
           onReady: drainPending,
         }),
       )

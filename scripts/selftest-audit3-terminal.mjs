@@ -289,8 +289,8 @@ console.log('Bug1: ideTermLinkProvider 的 bufferLineNumber 为 0 基')
   }
 }
 
-/* ═══════════════ Bug 2：postInput 失败回填 + ready 重发 ════════════════ */
-console.log('Bug2: postInput 失败回填父级 pendingInputRef，ready 后 drainPending 重发')
+/* ═══════════════ Bug 2：postInput 失败不重发（防错终端/乱序） ════════════════ */
+console.log('Bug2: postInput 失败只提示，不回填父级队列')
 {
   if (typeof View !== 'function') {
     check('Bug2 测试环境可用', false, 'IdeTerminalView 未暴露')
@@ -300,7 +300,7 @@ console.log('Bug2: postInput 失败回填父级 pendingInputRef，ready 后 drai
     const timers = installFakeTimers()
     const tickets = []
     let failInput = false
-    const failedInputs = []
+    let replayAttempts = 0
     let readyDrains = 0
     try {
       G.api = (method) => {
@@ -330,7 +330,7 @@ console.log('Bug2: postInput 失败回填父级 pendingInputRef，ready 后 drai
         assets: failedAssets,
         register(_id, ch) { channel = ch },
         unregister() {}, onExit() {}, onTitle() {},
-        onInputFailed: (text, root) => { failedInputs.push({ text, root }) },
+        onInputFailed: () => { replayAttempts += 1 },
         onReady: () => { readyDrains += 1 },
       }
       mountView(props)
@@ -339,15 +339,17 @@ console.log('Bug2: postInput 失败回填父级 pendingInputRef，ready 后 drai
       // 成功项不得回填（不重复发送）
       channel.send('OK-ONE')
       await settle()
-      check('Bug2 成功输入不回填队列', failedInputs.length === 0, `failed=${JSON.stringify(failedInputs)}`)
+      check('Bug2 成功输入不回填队列', replayAttempts === 0, `replay=${replayAttempts}`)
 
       // 失败项必须回填（含 root）
       failInput = true
       channel.send('LOST-ONE')
       await settle()
-      check('Bug2 失败输入回填父级队列（data + root）',
-        failedInputs.length === 1 && failedInputs[0].text === 'LOST-ONE' && failedInputs[0].root === '/tmp/ide-b2',
-        `failed=${JSON.stringify(failedInputs)}`)
+      check('Bug2 失败输入不交给父级跨终端重发', replayAttempts === 0, `replay=${replayAttempts}`)
+      failInput = false
+      channel.send('OK-AFTER-FAIL')
+      await settle()
+      check('Bug2 失败后的新输入仍按原顺序直接发送', replayAttempts === 0, `replay=${replayAttempts}`)
 
       // ready 后触发父级 drainPending 重发
       tickets[0]?.resolve({ ticket: 'b2' })

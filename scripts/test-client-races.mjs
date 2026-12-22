@@ -658,6 +658,29 @@ function check(name, condition, detail) {
   check('无外部 LSP 语言时不发送 language 字段并透传截断提示', lastCall.body.root === '/proj' && lastCall.body.query === 'abc' && !('language' in lastCall.body) && picker.loading === false && picker.truncated === true, JSON.stringify({ lastCall, picker }));
 }
 
+// 10b. ⌘P 文件列表请求：关闭/切项目后晚到的结果不得把 picker 重新弹出来
+{
+  const code = extractCallback(appSrc, 'const openPickerFiles = useCallback(')
+  const pickers = []
+  let resolveFiles = null
+  const ctx = vm.createContext({
+    project: { root: '/proj' },
+    t: (key) => key,
+    cancelSymbolSearch: () => {},
+    pickerFilesSeqRef: { current: 0 },
+    pickerFilesRef: { current: { at: 0, root: '', files: null } },
+    setBanner: (value) => pickers.push({ banner: value }),
+    setPicker: (value) => pickers.push({ picker: value }),
+    G: { api: () => new Promise((resolve) => { resolveFiles = resolve }) },
+  })
+  const open = vm.runInNewContext(`(${code})`, ctx)
+  const pending = open()
+  ctx.pickerFilesSeqRef.current += 1 // 等价于 Esc / 切项目使旧请求失效
+  resolveFiles({ files: ['a.js'] })
+  await pending
+  check('失效的文件列表响应不写回 picker', !pickers.some((item) => item.picker?.items?.length === 1), JSON.stringify(pickers))
+}
+
 // 11. IdeApp boot: sessionCwd 变化不得取消首次 boot，按 ref 读取当前会话工作区
 {
   const marker = 'useEffect(() => {\n    if (bootedRef.current) return';
@@ -699,6 +722,42 @@ function check(name, condition, detail) {
   cleanup();
   check('boot 只启动一次且从 ref 读 sessionCwd', openPaths.length === 1 && openPaths[0] === '/sessionB' && applied.length === 1 && errors.length === 0, JSON.stringify({ openPaths, applied, errors }));
   check('boot effect 依赖不随 sessionCwd 重跑', !depsCode.includes('sessionCwd') && depsCode.includes('applyProject'), depsCode);
+}
+
+// 11b. boot 按入口打开后立即消费 pendingEntryWorkspace，entry-sync 不会再二次 apply
+{
+  const marker = 'useEffect(() => {\n    if (bootedRef.current) return'
+  const at = appSrc.indexOf(marker)
+  if (at < 0) throw new Error('missing boot effect')
+  const effectCode = extractBracedFunction(appSrc, at + 'useEffect('.length)
+  const applied = []
+  const ctx = vm.createContext({
+    bootedRef: { current: false },
+    sessionCwd: '',
+    sessionCwdRef: { current: '' },
+    setBootStage: () => {},
+    setBootError: () => {},
+    applyProject: async (value) => { applied.push(value) },
+    readJson: () => null,
+    writeJson: () => {},
+    IDE_LS: { project: 'ide-code:project' },
+    G: {
+      pendingOpenEntries: [],
+      pendingSessionEntry: false,
+      pendingEntryWorkspace: { key: 'w1' },
+      api: (method) => {
+        if (method === 'workspaces.list') return Promise.resolve({ workspaces: [{ id: 'w1', path: '/projEntry' }] })
+        if (method === 'project.open') return Promise.resolve({ root: '/projEntry' })
+        return Promise.resolve({})
+      },
+      errorText: (error) => String(error?.message ?? error),
+    },
+  })
+  const boot = vm.runInNewContext(`(${effectCode})`, ctx)
+  boot()
+  await tick()
+  await tick()
+  check('boot 打开入口工作区后清空 pending 且只 apply 一次', ctx.G.pendingEntryWorkspace === null && applied.length === 1 && applied[0].root === '/projEntry', JSON.stringify({ pending: ctx.G.pendingEntryWorkspace, applied }))
 }
 
 // 12. open-with: 失败、异常、stopped 都必须复位 active 标记，后续入口同步才不会被永久跳过

@@ -237,6 +237,7 @@ const DICT_ZH = {
   'ref.copied': '引用已复制到剪贴板（会话输入框未打开）',
   'ref.copyFailed': '复制引用失败',
   'ref.noSelection': '先在编辑器里选中一段代码',
+  'ref.virtualTab': '对比/历史视图是只读的，选区不能作为引用插入',
   'ref.workspaceMismatch': '右侧会话与当前项目工作区不一致，未插入相对路径引用；请先切换会话。',
   'git.conflictBadge': '冲突',
   'git.resolveConflict': '解决冲突',
@@ -938,6 +939,7 @@ const DICT_EN = {
   'ref.copied': 'Reference copied to clipboard (composer not open)',
   'ref.copyFailed': 'Failed to copy reference',
   'ref.noSelection': 'Select some code in the editor first',
+  'ref.virtualTab': 'Diff/history views are read-only; their selection cannot be inserted as a reference',
   'ref.workspaceMismatch': 'The chat session belongs to a different workspace; no relative reference was inserted. Switch the session first.',
   'git.conflictBadge': 'conflict',
   'git.resolveConflict': 'Resolve conflict',
@@ -2315,6 +2317,9 @@ G.savePipeline = {
     let unchecked = false
     const collect = async (text) => {
       const found = []
+      /* 每次 collect 自己记录通道是否不可信；只有「当前内容」那次结果影响保存提示，
+         拿磁盘基线做对比那次失败不能把当前内容的结论改成未检查。 */
+      let channelUnchecked = false
       const severityErrors = (list, source) => {
         if (!Array.isArray(list)) return
         for (const item of list) {
@@ -2350,7 +2355,7 @@ G.savePipeline = {
       if (IDE_PIPELINE_LSP_LANGUAGES.has(language)) {
         try {
           const result = await G.api('lsp.diagnostics', { root, path, language, content: text })
-          if (result?.checked === false) unchecked = true
+          if (result?.checked === false) channelUnchecked = true
           const list = Array.isArray(result?.diagnostics) ? result.diagnostics : []
           /* php -l 通过时，intelephense 的「纯语法错」一律不可信：它解析整篇时会把
              `<script>` 里的 JS 一起读，遇到 `{list:"<?php … ?>"}` 这种对象字面量就报
@@ -2362,7 +2367,7 @@ G.savePipeline = {
           severityErrors(usable, 'lsp')
         } catch {
           /* 通道不可用（缺服务 / 索引中 503）：没有结论，标未检查 */
-          unchecked = true
+          channelUnchecked = true
         }
       }
       if (IDE_PIPELINE_EMBEDDED_LANGUAGES.has(language)) {
@@ -2373,20 +2378,22 @@ G.savePipeline = {
           /* ignore */
         }
       }
-      return found
+      return { found, unchecked: channelUnchecked }
     }
     let errors = []
     let existing = 0
     /* skipLint 只给「用户点了仍然保存」用：这一次不要因为自检再拦一遍 */
     if (input?.skipLint !== true && this.lintEnabled() && IDE_PIPELINE_LINT_LANGUAGES.has(language) && idePipelineSkips(path) !== true) {
-      const current = await collect(content)
+      const currentResult = await collect(content)
+      const current = currentResult.found
+      unchecked = currentResult.unchecked
       if (current.length > 0) {
         /* 只有真的查出东西才多跑一遍基线：干净文件不该为了对比白付一次 intelephense */
         const dockerOn = (await this.dockerHint()) === null
         const cacheKey = ideBaselineKey(root, path, language, baseline, true, dockerOn)
         let baselineErrors = ideBaselineGet(cacheKey)
         if (baselineErrors === undefined) {
-          baselineErrors = await collect(baseline)
+          baselineErrors = (await collect(baseline)).found
           ideBaselineSet(cacheKey, baselineErrors)
         }
         errors = ideFreshErrors(current, baselineErrors)

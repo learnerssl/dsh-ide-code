@@ -130,6 +130,7 @@ function extractBody(src, startMarker) {
     buildWorkspaceSession: () => ({}),
     sessionGenerationRef: { current: 0 },
     restoringRootRef: { current: null },
+    pickerFilesSeqRef: { current: 0 },
     restoreTaskRef: { current: null },
     navPendingRef: { current: null },
     syncNavAvailability: noop,

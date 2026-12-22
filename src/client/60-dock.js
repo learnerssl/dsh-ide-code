@@ -539,6 +539,9 @@ G.ChatDock = function ChatDock(props) {
   const t = G.useT()
   const theme = props.theme === 'light' ? 'light' : 'dark'
   const hostRef = useRef(null)
+  /* 渲染时同步，点击处理函数读实时值：mismatchRef 不依赖 root 变更时重建 handler */
+  const mismatchRef = useRef(false)
+  mismatchRef.current = props.workspaceMismatch === true
   const dockRef = useRef({ root: null, saved: null })
   const followRef = useRef(null)
   if (followRef.current === null) followRef.current = ideCreateChatFollowKeeper()
@@ -578,6 +581,10 @@ G.ChatDock = function ChatDock(props) {
         if (mention === null) return
         event.preventDefault()
         event.stopPropagation()
+        if (mismatchRef.current) {
+          G.refToast(t('ref.workspaceMismatch'), 'err')
+          return
+        }
         void ideOpenMention(mention)
       } catch {
         /* ignore */

@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
@@ -569,7 +569,8 @@ function parsePhpLint(text) {
  * 不因为常驻就放松隔离。容器名按 Host 实例唯一，只在模块初始化生成一次；
  * 启动、重建、停止都只操作本实例容器，不再按共享 label 清理其他实例的容器。
  */
-const PHP_CONTAINER = process.env.IDE_PHP_CONTAINER ?? `ide-php-lint-${process.pid}-${randomBytes(4).toString('hex')}`
+/* 只按 Host PID 命名：开发期热重载 lint.js 时新旧模块实例复用同一容器，避免遗留空闲容器 */
+const PHP_CONTAINER = process.env.IDE_PHP_CONTAINER ?? `ide-php-lint-${process.pid}`
 const PHP_CONTAINER_LABEL = 'ide=php-lint'
 let phpContainerState = 'unknown' // unknown | starting | ready
 let phpContainerStartedAt = 0

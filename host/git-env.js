@@ -9,11 +9,18 @@
 const GIT_REDIRECT_KEYS = [
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
   'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  /* 命名空间会把 refs 写进 GIT_NAMESPACE，提交看似成功却脱离当前分支。 */
+  'GIT_NAMESPACE', 'GIT_PREFIX',
+  /* GIT_CONFIG* 可注入 core.worktree/index 配置；GIT_ASKPASS 会绕过 GIT_TERMINAL_PROMPT=0 拉弹窗。 */
+  'GIT_CONFIG', 'GIT_CONFIG_COUNT', 'GIT_ASKPASS',
 ]
 
 export function gitEnv() {
   const env = { ...process.env }
   for (const key of GIT_REDIRECT_KEYS) delete env[key]
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_CONFIG_KEY_') || key.startsWith('GIT_CONFIG_VALUE_')) delete env[key]
+  }
   env.GIT_TERMINAL_PROMPT = '0'
   env.GIT_OPTIONAL_LOCKS = '1'
   env.LC_ALL = 'C'

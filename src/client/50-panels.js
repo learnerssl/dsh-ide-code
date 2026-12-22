@@ -161,7 +161,8 @@ G.useExplorerMenuFocus = function useExplorerMenuFocus(menu, menuRef, triggerRef
     return () => {
       if (timer !== null) window.clearTimeout(timer)
       if (node !== null && typeof node.removeEventListener === 'function') node.removeEventListener('keydown', onKey)
-      if (previous !== null && previous !== undefined && typeof previous.focus === 'function'
+      /* 因失焦（⌘Tab / 点其他应用）关闭菜单时不要把焦点抢回 IDE；document.hasFocus 缺失的测试环境保持旧行为 */
+      if (doc?.hasFocus?.() !== false && previous !== null && previous !== undefined && typeof previous.focus === 'function'
         && (typeof doc?.contains !== 'function' || doc.contains(previous))) previous.focus()
     }
   }, [menu])
@@ -1287,7 +1288,7 @@ G.SearchPanel = function SearchPanel(props) {
       query: query.trim(),
       replacement,
       options: { caseSensitive, regex, wholeWord, preserveCase },
-      target: { path, line: match.line, column: match.column },
+      target: { path, line: match.line, column: match.column, text: typeof match.text === 'string' ? match.text : undefined },
       dismissed: [...ignored],
     })
   }

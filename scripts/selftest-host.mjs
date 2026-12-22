@@ -5,7 +5,7 @@
  * 用法：node scripts/selftest-host.mjs
  */
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -381,6 +381,19 @@ try {
   check('fs.rename 真正不同且已存在的目标仍返回 target-exists', renameExistingRejected && readFileSync(join(root, 'rename-existing-src.txt'), 'utf8') === 'src\n' && readFileSync(join(root, 'rename-existing-dst.txt'), 'utf8') === 'dst\n')
   rmSync(join(root, 'rename-existing-src.txt'), { force: true })
   rmSync(join(root, 'rename-existing-dst.txt'), { force: true })
+  if (process.platform !== 'win32') {
+    writeFileSync(join(root, 'hardlink-src.txt'), 'same inode\n')
+    linkSync(join(root, 'hardlink-src.txt'), join(root, 'hardlink-dst.txt'))
+    let hardlinkRejected = false
+    try {
+      await call(router, 'fs.rename', { root, path: 'hardlink-src.txt', nextPath: 'hardlink-dst.txt' })
+    } catch (error) {
+      hardlinkRejected = error.code === 'target-exists'
+    }
+    check('fs.rename 拒绝把同一 inode 的硬链接当大小写改名', hardlinkRejected && existsSync(join(root, 'hardlink-src.txt')) && existsSync(join(root, 'hardlink-dst.txt')), JSON.stringify({ rejected: hardlinkRejected }))
+    rmSync(join(root, 'hardlink-src.txt'), { force: true })
+    rmSync(join(root, 'hardlink-dst.txt'), { force: true })
+  }
 
   console.log('fs.languageOf (Monaco 语言映射)')
   const languageCases = [
@@ -1275,6 +1288,10 @@ try {
   check('replace single match by line/column', single.replacedCount === 1 && singleDoc.content === 'one X two\n', JSON.stringify(singleDoc.content))
   const stale = await call(router, 'fs.replace', { root, query: 'two', replacement: 'Y', target: { path: 'replace.txt', line: 1, column: 50 } })
   check('replace single stale target', stale.replacedCount === 0 && stale.stale === true)
+  /* 文件在搜索与点替换之间被外部改过：同 line:column 已换成另一段正则命中，必须按匹配原文判过期，不能盲替换 */
+  writeFileSync(join(root, 'replace.txt'), 'one three\n')
+  const staleText = await call(router, 'fs.replace', { root, query: '\\w+', options: { regex: true }, replacement: 'Q', target: { path: 'replace.txt', line: 1, column: 5, text: 'two' } })
+  check('replace single stale match text is rejected', staleText.replacedCount === 0 && staleText.stale === true && readFileSync(join(root, 'replace.txt'), 'utf8') === 'one three\n', JSON.stringify(staleText))
   await call(router, 'fs.create', { root, path: 'anchor.txt', kind: 'file' })
   await call(router, 'fs.write', { root, path: 'anchor.txt', content: 'const a = 1;\r\nconst b = 2;\r\n' })
   const anchorOptions = { regex: true }

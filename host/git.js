@@ -760,7 +760,10 @@ export function register(router, env) {
     const tracked = []
     const toTrash = []
     for (const { gitPath, path } of requested) {
-      const isTracked = (await git(ctx.root, ['ls-files', '--error-unmatch', '--', literal(gitPath)]).catch(() => '')).trim() !== ''
+      /* 用不带 --error-unmatch 的陈列：未跟踪路径只返回空输出（成功），
+         而索引损坏、超时等真实 git 失败会抛出，不能把它们都当成「未跟踪」移进回收站。 */
+      const listed = await git(ctx.root, ['ls-files', '-z', '--', literal(gitPath)])
+      const isTracked = listed !== ''
       if (isTracked) {
         tracked.push(gitPath)
         continue

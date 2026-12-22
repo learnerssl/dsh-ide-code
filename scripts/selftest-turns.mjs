@@ -248,6 +248,20 @@ try {
     staleHunkError = error
   }
   check('stale hunk id is rejected without touching the file', staleHunkError?.code === 'hunk-stale' && readFileSync(join(hunkRepo, 'hunk.txt'), 'utf8') === afterHunk)
+  const remainingDiff = await call(router, 'ai.turnDiff', { root: hunkRepo, turnId: hunkEnd.turn.turnId, path: 'hunk.txt' })
+  check('turnDiff reflects the hunk already reverted', remainingDiff.hunks.length === 1 && !remainingDiff.right.includes('line 2 changed by ai') && remainingDiff.right.includes('line 28 changed by ai'), JSON.stringify(remainingDiff.hunks))
+  const lastHunk = remainingDiff.hunks[0]
+  const lastRestore = await call(router, 'ai.turnRestoreHunk', {
+    root: hunkRepo,
+    turnId: hunkEnd.turn.turnId,
+    path: 'hunk.txt',
+    index: lastHunk.index,
+    header: lastHunk.header,
+    id: lastHunk.id,
+  })
+  const afterAllHunks = readFileSync(join(hunkRepo, 'hunk.txt'), 'utf8')
+  const emptyDiff = await call(router, 'ai.turnDiff', { root: hunkRepo, turnId: hunkEnd.turn.turnId, path: 'hunk.txt' })
+  check('restoring the last hunk on the same file works', lastRestore.ok === true && lastRestore.remaining === 0 && afterAllHunks === `${originalLines.join('\n')}\n` && emptyDiff.hunks.length === 0, JSON.stringify({ remaining: lastRestore.remaining, afterAllHunks, hunks: emptyDiff.hunks.length }))
 
   const guardedBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-guard' })
   const staleGuardEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-guard', turnId: 'stale-turn-id-0001' })

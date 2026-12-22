@@ -444,11 +444,14 @@ async function writeTextAtomic(root, target, text) {
 async function sameDirectoryEntry(left, right) {
   const [a, b] = await Promise.all([lstat(left).catch(() => undefined), lstat(right).catch(() => undefined)])
   if (a === undefined || b === undefined) return false
-  if (a.ino !== 0 && a.ino === b.ino && a.dev === b.dev) return true
-  /* inode 不可用（部分 Windows 文件系统）时退回 realpath；软链不参与比较，
-     避免把「链接 + 被指向文件」误判成同一目录项而让 rename 覆盖真身 */
+  /* 软链不参与比较，避免把「链接 + 被指向文件」误判成同一目录项而让 rename 覆盖真身 */
   if (a.isSymbolicLink() || b.isSymbolicLink()) return false
+  const sameInode = a.ino !== 0 && a.ino === b.ino && a.dev === b.dev
   const [realLeft, realRight] = await Promise.all([realpath(left).catch(() => undefined), realpath(right).catch(() => undefined)])
+  /* 仅大小写不同的改名在 APFS/NTFS 上 inode 相同；大小写不敏感比较 realpath 才能放行。
+     同一 inode 但名字不同的硬链接 realpath 不同，不能当同一目录项（POSIX rename 会 no-op，旧名残留）。 */
+  const fold = (value) => process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value
+  if (sameInode) return realLeft !== undefined && realRight !== undefined && fold(realLeft.trimEnd()) === fold(realRight.trimEnd())
   return realLeft !== undefined && realLeft === realRight
 }
 const SEARCH_EXCLUDE_PREFIXES = ['.venv', '.npm-cache', '.pip-cache', '.electron-cache', '.pnpm', '.yarn', '.cache', '.next-cache']
@@ -1462,6 +1465,9 @@ export function register(router, env) {
     const target = body.target !== null && typeof body.target === 'object' ? body.target : null
     if (target !== null) {
       const rawPath = typeof target.path === 'string' ? target.path : ''
+      /* 客户端搜索时看到的匹配原文；锁内重读后若该位置已不是这段文本，说明结果过期，
+         不能按行/列盲替换，否则会改掉同位置上的另一处命中。 */
+      const targetText = typeof target.text === 'string' ? target.text : null
       const targetLine = Number(target.line)
       const targetColumn = Number(target.column)
       if (rawPath === '' || !Number.isInteger(targetLine) || targetLine < 1 || !Number.isInteger(targetColumn) || targetColumn < 1) {
@@ -1507,7 +1513,7 @@ export function register(router, env) {
             break
           }
         }
-        if (found === null) {
+        if (found === null || (targetText !== null && found.value !== targetText)) {
           return { replacedFiles: [], replacedCount: 0, failed: [], scanned: 1, truncated: false, stale: true }
         }
         const replacedValue = expandReplacement(found.value, found.groups)

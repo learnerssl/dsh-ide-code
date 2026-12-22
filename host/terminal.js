@@ -555,6 +555,7 @@ export function register(router, env) {
   /* ── 自检探针：直接走 Live Host 的 subprocess.spawnTerminal，验证真实 PTY ── */
   router.method('terminal.probe', async (body) => {
     const result = { at: new Date().toISOString(), env: null, spawn: 'skipped', pid: null, firstOutput: '', afterWriteOutput: '', writeOk: false, exit: null, error: null }
+    let handle
     try {
       const subprocess = requireSubprocess(env)
       try {
@@ -571,7 +572,6 @@ export function register(router, env) {
         }
       }
       const shellPath = await resolveShellPath({ preferred: undefined, env: process.env }).catch(() => defaultShellPath(process.platform, process.env))
-      let handle
       try {
         handle = await subprocess.spawnTerminal({
           argv: [shellPath, ...terminalShellArgs(process.platform, shellPath)],
@@ -600,21 +600,29 @@ export function register(router, env) {
       await new Promise((resolve) => setTimeout(resolve, 1500))
       result.firstOutput = output.slice(0, 2000)
       try {
-        await handle.write('echo IDE_PROBE_WRITE_OK\r')
+        /* 写探针也不能无限悬挂：PTY 不响应时 5 秒后继续清理 */
+        await Promise.race([
+          handle.write('echo IDE_PROBE_WRITE_OK\r'),
+          new Promise((resolve) => setTimeout(resolve, 5000)),
+        ])
         result.writeOk = true
       } catch (error) {
         result.writeError = String(error)
       }
       await new Promise((resolve) => setTimeout(resolve, 1000))
       result.afterWriteOutput = output.slice(0, 4000)
-      try {
-        await settleWithTimeout(handle.terminate(), 3000)
-        result.exit = 'terminated'
-      } catch (error) {
-        result.exitError = String(error)
-      }
     } catch (error) {
       result.error = String(error)
+    } finally {
+      /* 探针无论成功、写失败还是中途抛错都必须回收 PTY，否则异常路径会泄漏子 shell */
+      if (handle !== undefined && handle !== null) {
+        try {
+          await settleWithTimeout(handle.terminate(), 3000)
+          result.exit = 'terminated'
+        } catch (error) {
+          result.exitError = String(error)
+        }
+      }
     }
     debugLog('terminal-probe', result)
     return result

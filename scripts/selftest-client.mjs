@@ -1365,7 +1365,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     const appSourceForPath = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
     const workspaceChecks = [
       ['入口会话归属', "G.sameWorkspacePath(sessionCwd, targetPath)"],
-      ['入口项目根对齐', "if (!G.sameWorkspacePath(currentRoot, targetPath)) await openProjectPath(targetPath)"],
+      ['入口项目根对齐', "if (!G.sameWorkspacePath(liveRoot, targetPath)) await openProjectPath(targetPath)"],
       ['会话 cwd 跟随', "project !== null && G.sameWorkspacePath(project.root, sessionCwd)"],
       ['新建会话匹配工作区', "G.sameWorkspacePath(item.path, project.root)"],
       ['会话弹窗匹配工作区', "G.sameWorkspacePath(item.path, path)"],

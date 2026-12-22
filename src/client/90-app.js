@@ -8,6 +8,12 @@ const IDE_LS = {
   ui: 'ide-code:ui:v1',
 }
 
+/* 对比 / 历史 / AI 回合标签是只读虚拟文档，没有工作区相对路径可被 AI 解析，
+   不能把它们的选区当 @ 引用插入。 */
+G.isVirtualEditorPath = function isVirtualEditorPath(path) {
+  return typeof path === 'string' && /^(?:ide-diff|ide-commit|ai-turn):/.test(path)
+}
+
 G.ideNoLspHint = function ideNoLspHint(t, capability, formatterText) {
   const features = []
   if (capability?.emmet === true) features.push(t('status.cap.emmet'))
@@ -735,6 +741,8 @@ G.IdeApp = function IdeApp(props) {
   }, [project?.root, sessionCwd])
   const sessionWorkspaceMismatchRef = useRef(sessionWorkspaceMismatch)
   sessionWorkspaceMismatchRef.current = sessionWorkspaceMismatch
+  /* 拖拽/粘贴模块没有 React 状态可读，用单向只读桥接同一判定，避免绕过 workspaceMismatch 守卫 */
+  G.ideRefWorkspaceMismatch = sessionWorkspaceMismatch === true
   /* 只列出「当前工作区」的会话：经典模式里会话归属工作区，切换工作区后历史应隔离 */
   const recentSessions = useMemo(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
@@ -905,6 +913,7 @@ G.IdeApp = function IdeApp(props) {
   /* ⌘P / ⌘⇧P / ⌥⇧T 共用的选择器状态：{ kind, items, loading } */
   const [picker, setPicker] = useState(null)
   const taskPickerSeqRef = useRef(0)
+  const pickerFilesSeqRef = useRef(0)
   const pickerFilesRef = useRef({ at: 0, root: '', files: null })
   /* ⌘T 工作区符号：输入时防抖重新查询；用 ref 维护序号/定时器，旧请求晚到不能覆盖新查询结果。 */
   const symbolSearchRef = useRef(null)
@@ -1199,6 +1208,8 @@ G.IdeApp = function IdeApp(props) {
     G.cursorStore.set(null)
     setGitStatus(null)
     cancelSymbolSearch()
+    /* 旧项目的 fs.files 晚到不能把列表重新弹出来 */
+    pickerFilesSeqRef.current += 1
     setPicker(null)
     setRefreshToken((token) => token + 1)
     setGitRefreshToken((token) => token + 1)
@@ -1253,7 +1264,11 @@ G.IdeApp = function IdeApp(props) {
           const matched = list.find((item) => item !== null && item.id === pendingEntry.key)
           if (matched !== undefined && typeof matched.path === 'string' && matched.path !== '') {
             const value = await G.api('project.open', { path: matched.path })
-            if (!cancelled) applyProject(value)
+            /* entry-sync 可能已经先一步消费了入口：谁先打开谁负责 apply，避免同一 root 二次清空标签并覆盖记录 */
+            if (!cancelled && G.pendingEntryWorkspace === pendingEntry) {
+              G.pendingEntryWorkspace = null
+              applyProject(value)
+            }
             return
           }
         } catch {
@@ -2008,6 +2023,9 @@ G.IdeApp = function IdeApp(props) {
     let status = null
     try {
       status = await G.api('lsp.status', { root })
+      /* 响应晚到时项目已切走：旧项目的语言状态不能写进新项目状态栏 */
+      const liveRoot = typeof projectRef.current?.root === 'string' ? projectRef.current.root : ''
+      if (!G.sameWorkspacePath(liveRoot, root)) return
       setLanguageStatus(status ?? null)
     } catch (error) {
       G.refToast(G.errorText(error), 'err')
@@ -3850,6 +3868,9 @@ G.IdeApp = function IdeApp(props) {
       } catch {
         sessions = []
       }
+      /* 异步期间项目已切走：旧工作区的会话/工作区不能再落到新主视图 */
+      const liveRoot = typeof projectRef.current?.root === 'string' ? projectRef.current.root : ''
+      if (!G.sameWorkspacePath(liveRoot, root)) return false
       if (sessions.length > 0 && typeof sessions[0].id === 'string' && typeof ui.openSession === 'function') {
         ui.openSession(sessions[0].id)
       } else if (typeof ui.openWorkspace === 'function') {
@@ -3917,11 +3938,14 @@ G.IdeApp = function IdeApp(props) {
         } catch {
           targetPath = ''
         }
+        /* boot 已经按入口打开并消费了 pending：不要再用挂载时捕获的旧 root 二次 apply */
+        if (G.pendingEntryWorkspace === null) return
         G.pendingEntryWorkspace = null
+        const liveRoot = projectRef.current !== null && typeof projectRef.current?.root === 'string' ? projectRef.current.root : ''
         const sameWorkspace = typeof sessionCwd === 'string' && sessionCwd !== '' && targetPath !== '' && G.sameWorkspacePath(sessionCwd, targetPath)
         if (sameWorkspace) {
           /* 当前正在聊的会话就在这个工作区：直接用它，只把项目根对齐 */
-          if (!G.sameWorkspacePath(currentRoot, targetPath)) await openProjectPath(targetPath)
+          if (!G.sameWorkspacePath(liveRoot, targetPath)) await openProjectPath(targetPath)
           return
         }
         /* 会话属于别的工作区：切到目标工作区最近的会话，再对齐项目根 */
@@ -4489,6 +4513,10 @@ G.IdeApp = function IdeApp(props) {
       } catch {
         workspaceId = null
       }
+      /* 列表返回前项目已切走：不要把新会话建到旧工作区 */
+      const root = typeof project?.root === 'string' ? project.root : ''
+      const liveRoot = typeof projectRef.current?.root === 'string' ? projectRef.current.root : ''
+      if (root !== '' && !G.sameWorkspacePath(liveRoot, root)) return
       try {
         if (workspaceId !== null) workspace.startSession(workspaceId)
         else workspace.startSession()
@@ -4644,6 +4672,8 @@ G.IdeApp = function IdeApp(props) {
   /** ⌘P：文件清单（Host 侧 30 秒缓存；这里再缓存一层，连按不重复请求）。 */
   const openPickerFiles = useCallback(async () => {
     cancelSymbolSearch()
+    const seq = pickerFilesSeqRef.current + 1
+    pickerFilesSeqRef.current = seq
     const root = project === null ? '' : project.root
     if (root === '') {
       setBanner(t('app.noProject'))
@@ -4664,8 +4694,10 @@ G.IdeApp = function IdeApp(props) {
         detail: G.dirname(path) === '.' ? '' : G.dirname(path),
       }))
       pickerFilesRef.current = { at: Date.now(), root, files: items }
-      setPicker({ kind: 'files', items, loading: false })
+      if (pickerFilesSeqRef.current !== seq) return
+      setPicker({ kind: 'files', seq, items, loading: false })
     } catch (error) {
+      if (pickerFilesSeqRef.current !== seq) return
       setPicker(null)
       setBanner(G.errorText(error))
     }
@@ -4674,6 +4706,7 @@ G.IdeApp = function IdeApp(props) {
   /** ⌘⇧P：命令面板（条目来自 G.COMMAND_ENTRIES，与快捷键表同源）。 */
   const openCommandPalette = useCallback(() => {
     cancelSymbolSearch()
+    pickerFilesSeqRef.current += 1
     const entries = Array.isArray(G.COMMAND_ENTRIES) ? G.COMMAND_ENTRIES : []
     const shortcuts = Array.isArray(G.SHORTCUTS) ? G.SHORTCUTS : []
     const hintOf = (action) => {
@@ -4744,6 +4777,7 @@ G.IdeApp = function IdeApp(props) {
     }
     const seq = ++taskPickerSeqRef.current
     const generation = sessionGenerationRef.current
+    pickerFilesSeqRef.current += 1
     setPicker({ kind: 'tasks', seq, items: [], loading: true })
     const alive = () => G.projectRoot === root && sessionGenerationRef.current === generation
     const setTaskPicker = (next) => {
@@ -4886,6 +4920,7 @@ G.IdeApp = function IdeApp(props) {
     const language = typeof G.ideWorkspaceSymbolLanguage === 'function' ? G.ideWorkspaceSymbolLanguage(activeTab) : ''
     const state = { root, language, seq: 1, timer: null, query: '' }
     symbolSearchRef.current = state
+    pickerFilesSeqRef.current += 1
     setPicker({ kind: 'symbols', items: [], loading: true })
     void runWorkspaceSymbolSearch('', state, state.seq)
   }, [project, activeTab, t, cancelSymbolSearch, runWorkspaceSymbolSearch])
@@ -5001,6 +5036,10 @@ G.IdeApp = function IdeApp(props) {
     insertSelectionRef: () => {
       if (sessionWorkspaceMismatch) {
         setBanner(t('ref.workspaceMismatch'))
+        return
+      }
+      if (G.isVirtualEditorPath(activePath)) {
+        setBanner(t('ref.virtualTab'))
         return
       }
       const controller = G.__ideEditorController
@@ -5406,6 +5445,10 @@ G.IdeApp = function IdeApp(props) {
     if (typeof activePath !== 'string' || activePath === '') {
       setBanner(t('onboarding.aiNeedFile', { key }))
       void openPickerFiles()
+      return
+    }
+    if (G.isVirtualEditorPath(activePath)) {
+      setBanner(t('ref.virtualTab'))
       return
     }
     const controller = G.__ideEditorController
@@ -5923,6 +5966,7 @@ G.IdeApp = function IdeApp(props) {
           loading: picker.loading === true,
           onClose: () => {
             cancelSymbolSearch()
+            pickerFilesSeqRef.current += 1
             setPicker(null)
           },
           onPick: onPickerPick,

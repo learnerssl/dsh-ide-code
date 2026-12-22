@@ -626,7 +626,7 @@ async function garbageCollectOldBlobsLocked() {
   const referenced = new Set()
   for (const rootName of rootNames) {
     for (const manifest of await listManifestsByDir(join(roots, rootName))) {
-      for (const side of [manifest.baseline, manifest.final]) {
+      for (const side of [manifest.baseline, manifest.final, manifest.hunkAdjusted]) {
         if (side === null || typeof side !== 'object') continue
         for (const entry of Object.values(side)) if (typeof entry?.hash === 'string') referenced.add(entry.hash)
       }
@@ -802,7 +802,8 @@ async function restoreLocked(root, turnId, rawPath) {
       throw new ApiError('turn-restore-failed', `该文件在回合开始时不可读或不是常规文件，无法安全恢复：${path}`, 500)
     }
     const current = await currentSnapshotEntry(abs)
-    const expected = manifest.final?.[path]
+    const adjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted[path] : undefined
+    const expected = adjusted ?? manifest.final?.[path]
     const currentEntry = current ?? undefined
     if (sameSnapshotEntry(currentEntry, expected ?? undefined)) continue
     /* 内容已写回但 manifest 还没落盘（崩溃/写失败）时，磁盘已是基线；重试按已恢复处理，不能判冲突。 */
@@ -823,6 +824,8 @@ async function restoreLocked(root, turnId, rawPath) {
         await assertRestorePath(abs, realRoot)
         const current = await currentSnapshotEntry(abs)
         const currentEntry = current ?? undefined
+        const adjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted[path] : undefined
+        const expected = adjusted ?? manifest.final?.[path]
         const base = manifest.baseline?.[path]
         const matchesBaseline = sameSnapshotEntry(currentEntry, base ?? undefined)
         if (!sameSnapshotEntry(currentEntry, expected ?? undefined)) {
@@ -972,14 +975,18 @@ export function register(router, env) {
     }
     const baseline = manifest.baseline !== null && typeof manifest.baseline === 'object' ? manifest.baseline[path] : undefined
     const final = manifest.final !== null && typeof manifest.final === 'object' ? manifest.final[path] : undefined
-    const [left, right] = await Promise.all([readSide(baseline), readSide(final)])
+    /* 已按块撤销的文件以 hunkAdjusted 快照为准；整文件已恢复的显示为空 diff。 */
+    const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
+    const adjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted[path] : undefined
+    const effectiveRight = restoredPaths.has(path) ? undefined : adjusted ?? final
+    const [left, right] = await Promise.all([readSide(baseline), readSide(effectiveRight)])
     /* 文件在回合结束时已被删除、或快照不是文本时，没有可反向应用的块。 */
-    const hunks = final === undefined || final === null ? [] : turnHunks(left, right)
-    return { ok: true, path, status: entry.status, left, right, hunks, hunkRestorable: final !== undefined && final !== null && hunks.length > 0 }
+    const hunks = effectiveRight === undefined || effectiveRight === null ? [] : turnHunks(left, right)
+    return { ok: true, path, status: entry.status, left, right, hunks, hunkRestorable: effectiveRight !== undefined && effectiveRight !== null && hunks.length > 0 }
   })
 
   /**
-   * 回退回合 diff 中的单块：文件当前内容必须仍等于回合结束快照，
+   * 回退回合 diff 中的单块：文件当前内容必须仍等于回合结束快照（或上一次按块撤销后的内容），
    * 只把这一块反向应用，其余 AI 改动不动。块头与 id 由服务端重新计算后比对。
    */
   router.method('ai.turnRestoreHunk', async (body) => {
@@ -990,6 +997,9 @@ export function register(router, env) {
     if (!validTurnId(turnId)) throw badRequest('turnId is invalid')
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
     safeJoin(root, path)
+    /* 按块撤销会改写 manifest 的 hunkAdjusted，必须与 begin/end/整文件恢复共用根锁，
+       否则两个文件同时撤块会互相覆盖对方的快照记录。 */
+    return await withLock(root, async () => {
     const manifest = await readManifest(root, turnId)
     if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
     if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
@@ -1018,7 +1028,9 @@ export function register(router, env) {
     const baseline = manifest.baseline?.[path]
     const finalEntry = manifest.final?.[path]
     if (finalEntry === undefined || finalEntry === null) throw new ApiError('turn-diff-unavailable', '该文件在回合结束时不存在，无法按块撤销', 422)
-    const [left, right] = await Promise.all([readSide(baseline), readSide(finalEntry)])
+    const adjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted[path] : undefined
+    const expected = adjusted ?? finalEntry
+    const [left, right] = await Promise.all([readSide(baseline), readSide(expected)])
     const hunks = turnHunks(left, right)
     const hunk = hunks[index]
     if (hunk === undefined) throw new ApiError('hunk-not-found', '该块已不存在，请刷新 diff 后重试', 404)
@@ -1030,8 +1042,9 @@ export function register(router, env) {
     const remaining = await withWriteLock(root, path, async () => {
       await assertRestorePath(abs, realRoot)
       const currentEntry = await currentSnapshotEntry(abs)
-      /* 回合结束后又被用户（或另一个回合）改过：不猜、不覆盖，整块拒绝。 */
-      if (!sameSnapshotEntry(currentEntry ?? undefined, finalEntry)) {
+      /* 回合结束后又被用户（或另一个回合）改过：不猜、不覆盖，整块拒绝。
+         已按块撤销的文件与 adjusted 快照比对，从而允许同一文件连续撤多块。 */
+      if (!sameSnapshotEntry(currentEntry ?? undefined, expected)) {
         throw new ApiError('turn-conflict', `该文件在回合结束后又被修改，未按块撤销：${path}`, 409)
       }
       if (currentEntry === null || currentEntry.link !== undefined) throw new ApiError('turn-restore-failed', '该文件不是常规文件，无法按块撤销', 500)
@@ -1051,9 +1064,21 @@ export function register(router, env) {
       } finally {
         if (tempReady) await unlink(temp).catch(() => {})
       }
-      return applied.remaining
+      /* 把撤销后的内容存为 hunkAdjusted 快照：后续 diff 与再次撤块都按它计算，
+         不再要求整个文件等于回合结束快照。 */
+      const bytes = await readFile(abs)
+      const hash = sha256(bytes)
+      await withBlobLock(() => ensureBlob(hash, bytes))
+      const adjustedEntry = { hash, size: bytes.length, mode: currentEntry.mode }
+      const hunkAdjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted : {}
+      hunkAdjusted[path] = adjustedEntry
+      manifest.hunkAdjusted = hunkAdjusted
+      await writeManifest(root, manifest)
+      const remainingHunks = turnHunks(left, applied.text)
+      return Math.max(0, remainingHunks.length)
     })
     return { ok: true, path, index, remaining }
+    })
   })
 
   router.method('ai.turnRestore', async (body) => {

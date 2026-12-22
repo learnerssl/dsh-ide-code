@@ -65,6 +65,15 @@ export class ApiError extends Error {
   }
 }
 
+/** 路由里的百分号解码失败必须落回本插件的 JSON 400，而不是抛 URIError 给宿主。 */
+function decodeUriPath(value) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    throw badRequest('path is invalid')
+  }
+}
+
 export function badRequest(message) {
   return new ApiError('bad-request', message, 400)
 }
@@ -382,7 +391,7 @@ export function createRouter(ctx) {
           if (!authorize(req, res, ctx.connection)) return
           if (req.method !== 'POST') return send(res, 405, { ok: false, error: { code: 'method', message: '此接口只接受 POST 请求' } })
           const url = new URL(req.url ?? '/', 'http://dsh.local')
-          const name = decodeURIComponent(url.pathname.slice('/ide-code/api/'.length))
+          const name = decodeUriPath(url.pathname.slice('/ide-code/api/'.length))
           const controller = new AbortController()
           req.once('aborted', () => controller.abort())
           // 流式响应（终端 SSE / open.watch）里客户端断开只有 res 的 'close'，req 的 'aborted'
@@ -429,7 +438,7 @@ export function createRouter(ctx) {
           if (!authorize(req, res, ctx.connection)) return
           if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ok: false, error: { code: 'method', message: '此接口只接受 GET 请求' } })
           const url = new URL(req.url ?? '/', 'http://dsh.local')
-          const rest = decodeURIComponent(url.pathname.slice('/ide-code/asset/'.length))
+          const rest = decodeUriPath(url.pathname.slice('/ide-code/asset/'.length))
           try {
             await ensureFresh()
             for (const { prefix, resolver } of scope.assets) {

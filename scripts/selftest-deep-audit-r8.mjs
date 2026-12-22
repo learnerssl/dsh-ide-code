@@ -150,15 +150,15 @@ attempt('FooterAction active 无障碍状态', () => {
       && /fsWin \? path\.replace/.test(body), body)
 }
 
-/* ── 9) gitEnv 剔除六个 GIT_* 定位变量 ───────────────────────────────── */
+/* ── 9) gitEnv 剔除 GIT_* 定位、配置注入与 askpass 变量 ───────────────── */
 attempt('gitEnv 剔除 GIT_* 定位变量', () => {
-  const GIT_REDIRECT_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']
+  const GIT_REDIRECT_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_CONFIG', 'GIT_CONFIG_COUNT', 'GIT_ASKPASS', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']
   const env = run(extractFn(gitEnvSrc, 'function gitEnv('), {
     GIT_REDIRECT_KEYS,
-    process: { env: { HOME: '/h', GIT_DIR: '/b/.git', GIT_WORK_TREE: '/b', GIT_INDEX_FILE: '/b/id', GIT_OBJECT_DIRECTORY: '/b/o', GIT_COMMON_DIR: '/b/c', GIT_ALTERNATE_OBJECT_DIRECTORIES: '/b/a', PATH: '/usr/bin' } },
+    process: { env: { HOME: '/h', GIT_DIR: '/b/.git', GIT_WORK_TREE: '/b', GIT_INDEX_FILE: '/b/id', GIT_OBJECT_DIRECTORY: '/b/o', GIT_COMMON_DIR: '/b/c', GIT_ALTERNATE_OBJECT_DIRECTORIES: '/b/a', GIT_NAMESPACE: 'ns', GIT_PREFIX: 'p', GIT_CONFIG: '/b/cfg', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.worktree', GIT_CONFIG_VALUE_0: '/tmp', GIT_ASKPASS: '/ask', PATH: '/usr/bin' } },
   })()
   const bad = GIT_REDIRECT_KEYS
-  check('gitEnv 删除六个 git 定位变量', bad.every((k) => !(k in env)), JSON.stringify(env))
+  check('gitEnv 删除 git 定位与配置注入变量', bad.every((k) => !(k in env)), JSON.stringify(env))
   check('gitEnv 保留普通变量并注入安全键', env.HOME === '/h' && env.PATH === '/usr/bin' && env.GIT_TERMINAL_PROMPT === '0' && env.GIT_OPTIONAL_LOCKS === '1' && env.LC_ALL === 'C')
 })
 
