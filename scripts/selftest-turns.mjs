@@ -191,6 +191,64 @@ try {
   await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-d' })
   const afterD = await call(router, 'ai.turnState', { root: repo })
   check('history exposes recent finished turns newest first', afterD.active.length === 0 && afterD.history.length >= 3 && afterD.history[0].turnId !== afterD.history[1].turnId && afterD.history.some((item) => item.turnId === staleEnd.turn.turnId), JSON.stringify(afterD.history.map((item) => item.turnId)))
+  /* ── 回归：并行会话重叠时禁止整轮撤销；单块撤销只回退选中块 ── */
+  const overlapRepo = join(temp, 'overlap repo')
+  mkdirSync(overlapRepo)
+  await projects.open(overlapRepo)
+  writeFileSync(join(overlapRepo, 'shared.txt'), 'base\n')
+  const overlapA = await call(router, 'ai.turnBegin', { root: overlapRepo, sessionId: 'session-overlap-a' })
+  writeFileSync(join(overlapRepo, 'shared.txt'), 'changed by a\n')
+  const overlapB = await call(router, 'ai.turnBegin', { root: overlapRepo, sessionId: 'session-overlap-b' })
+  writeFileSync(join(overlapRepo, 'b.txt'), 'b\n')
+  const overlapEndA = await call(router, 'ai.turnEnd', { root: overlapRepo, sessionId: 'session-overlap-a' })
+  const overlapEndB = await call(router, 'ai.turnEnd', { root: overlapRepo, sessionId: 'session-overlap-b' })
+  let overlapError = null
+  try {
+    await call(router, 'ai.turnRestore', { root: overlapRepo, turnId: overlapEndA.turn.turnId })
+  } catch (error) {
+    overlapError = error
+  }
+  check('overlapping turns are marked and refuse whole-turn restore', overlapEndA.turn.turnId !== overlapB.turn.turnId && overlapEndB.turn?.overlap === true && overlapError?.code === 'turn-overlap' && readFileSync(join(overlapRepo, 'shared.txt'), 'utf8') === 'changed by a\n', JSON.stringify({ a: overlapEndA.turn?.overlap, b: overlapEndB.turn?.overlap, code: overlapError?.code }))
+
+  const hunkRepo = join(temp, 'hunk repo')
+  mkdirSync(hunkRepo)
+  await projects.open(hunkRepo)
+  const originalLines = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`)
+  writeFileSync(join(hunkRepo, 'hunk.txt'), `${originalLines.join('\n')}\n`)
+  await call(router, 'ai.turnBegin', { root: hunkRepo, sessionId: 'session-hunk' })
+  const changedLines = originalLines.slice()
+  changedLines[1] = 'line 2 changed by ai'
+  changedLines[27] = 'line 28 changed by ai'
+  writeFileSync(join(hunkRepo, 'hunk.txt'), `${changedLines.join('\n')}\n`)
+  const hunkEnd = await call(router, 'ai.turnEnd', { root: hunkRepo, sessionId: 'session-hunk' })
+  const hunkDiff = await call(router, 'ai.turnDiff', { root: hunkRepo, turnId: hunkEnd.turn.turnId, path: 'hunk.txt' })
+  check('turnDiff exposes reverse-applicable hunk headers and ids', hunkDiff.hunkRestorable === true && hunkDiff.hunks.length === 2 && hunkDiff.hunks.every((item) => typeof item.header === 'string' && typeof item.id === 'string' && Number.isInteger(item.index)), JSON.stringify(hunkDiff.hunks))
+  const firstHunk = hunkDiff.hunks[0]
+  const restoredHunk = await call(router, 'ai.turnRestoreHunk', {
+    root: hunkRepo,
+    turnId: hunkEnd.turn.turnId,
+    path: 'hunk.txt',
+    index: firstHunk.index,
+    header: firstHunk.header,
+    id: firstHunk.id,
+  })
+  const afterHunk = readFileSync(join(hunkRepo, 'hunk.txt'), 'utf8')
+  check('restoring one hunk reverts only that block and keeps the other AI change', restoredHunk.ok === true && restoredHunk.remaining === 1 && afterHunk.includes('line 2\n') && afterHunk.includes('line 28 changed by ai\n'), JSON.stringify({ remaining: restoredHunk.remaining, afterHunk }))
+  let staleHunkError = null
+  try {
+    await call(router, 'ai.turnRestoreHunk', {
+      root: hunkRepo,
+      turnId: hunkEnd.turn.turnId,
+      path: 'hunk.txt',
+      index: firstHunk.index,
+      header: firstHunk.header,
+      id: 'stale-hunk-id',
+    })
+  } catch (error) {
+    staleHunkError = error
+  }
+  check('stale hunk id is rejected without touching the file', staleHunkError?.code === 'hunk-stale' && readFileSync(join(hunkRepo, 'hunk.txt'), 'utf8') === afterHunk)
+
   const guardedBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-guard' })
   const staleGuardEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-guard', turnId: 'stale-turn-id-0001' })
   const afterStaleGuard = await call(router, 'ai.turnState', { root: repo })

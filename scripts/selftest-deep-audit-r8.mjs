@@ -29,6 +29,8 @@ const iconsSrc = read('src/client/10-icons.js')
 const appSrc = read('src/client/90-app.js')
 const workbenchSrc = read('src/client/62-workbench.js')
 const gitSrc = read('host/git.js')
+const gitEnvSrc = read('host/git-env.js')
+const coreSrc = read('src/client/00-core.js')
 const lspSrc = read('host/lsp.js')
 
 let passed = 0
@@ -120,7 +122,8 @@ attempt('FooterAction active 无障碍状态', () => {
 {
   const body = seg(appSrc, 'const openDir = firstOpen.kind', 200, 120)
   check('open-with 反斜杠归一按平台守卫',
-    /isWindowsPlatform/.test(body) && /replace\(\/\\\\\/g/.test(body), body)
+    /isWindowsPlatform/.test(body) && /G\.parentDirOf\(openPath, win\)/.test(body)
+      && /G\.parentDirOf = \(value, win = false\)/.test(coreSrc) && /win \? text\.replace\(\/\\\\\/g, '\//.test(coreSrc), body)
 }
 
 /* ── 6) manifestPaths 反斜杠平台守卫 ─────────────────────────────────── */
@@ -150,7 +153,7 @@ attempt('FooterAction active 无障碍状态', () => {
 /* ── 9) gitEnv 剔除六个 GIT_* 定位变量 ───────────────────────────────── */
 attempt('gitEnv 剔除 GIT_* 定位变量', () => {
   const GIT_REDIRECT_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']
-  const env = run(extractFn(gitSrc, 'function gitEnv('), {
+  const env = run(extractFn(gitEnvSrc, 'function gitEnv('), {
     GIT_REDIRECT_KEYS,
     process: { env: { HOME: '/h', GIT_DIR: '/b/.git', GIT_WORK_TREE: '/b', GIT_INDEX_FILE: '/b/id', GIT_OBJECT_DIRECTORY: '/b/o', GIT_COMMON_DIR: '/b/c', GIT_ALTERNATE_OBJECT_DIRECTORIES: '/b/a', PATH: '/usr/bin' } },
   })()

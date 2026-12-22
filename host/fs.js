@@ -15,6 +15,7 @@ import trash from 'trash'
 import { ApiError, badRequest, mimeOf } from './context.js'
 import { dropAllSessions, registerLsp } from './lsp.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
+import { gitEnv } from './git-env.js'
 import { canonicalProjectPath } from './path-identity.js'
 import { withPathLock, withPathLocks, withWriteLock } from './write-lock.js'
 import { runCommand } from './process-utils.js'
@@ -626,6 +627,7 @@ async function listProjectCandidates(root, project, maxScanned, keepPreview = fa
     try {
       const { stdout } = await runCommand('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
         cwd: root,
+        env: gitEnv(),
         maxBuffer: 64 * 1024 * 1024,
         timeout: 15000,
       })
@@ -1322,6 +1324,7 @@ export function register(router, env) {
       try {
         const { stdout } = await runCommand('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
           cwd: root,
+          env: gitEnv(),
           maxBuffer: 64 * 1024 * 1024,
           timeout: 15000,
         })

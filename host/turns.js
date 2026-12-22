@@ -7,7 +7,9 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { applyPatch, formatPatch, structuredPatch } from 'diff'
 import { ApiError, badRequest } from './context.js'
+import { gitEnv } from './git-env.js'
 import { withWriteLock } from './write-lock.js'
 import { runCommand as run } from './process-utils.js'
 
@@ -142,15 +144,13 @@ function withLock(root, fn) {
 }
 
 async function gitOut(root, args) {
-  /* 与 git.js 的 gitEnv 同口径：宿主从带 GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE 的 git 上下文启动时，
+  /* 与 git.js 共用 gitEnv：宿主从带 GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE 的 git 上下文启动时，
      若不剔除，快照会指向另一个仓库或外部 index，撤销时写错目标。 */
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '1', LC_ALL: 'C' }
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key]
   const { stdout } = await run('git', ['-C', root, ...args], {
     maxBuffer: MAX_BUFFER,
     timeout: 30_000,
     encoding: 'utf8',
-    env,
+    env: gitEnv(),
   })
   return stdout
 }
@@ -457,10 +457,27 @@ function publicSummary(manifest, active = false) {
     startedAt: manifest.startedAt,
     finishedAt: manifest.finishedAt ?? null,
     restoredAt: manifest.restoredAt ?? null,
+    overlap: manifest.overlap === true,
     files: active
       ? []
       : (Array.isArray(manifest.changed) ? manifest.changed : []).map((item) => ({ ...item, restored: restored.has(item.path) })),
   }
+}
+
+/**
+ * 这个回合的时间段是否与同工作区其它回合重叠。
+ * 快照按整个工作区做差，重叠期间的文件变化无法归到具体会话；
+ * 一旦重叠，撤销就可能连带撤掉另一个会话的成果，因此必须标记为不可安全撤销。
+ */
+async function overlapsOtherTurn(root, manifest, finishedAt) {
+  const start = Number(manifest.startedAt) || 0
+  for (const other of await listManifests(root)) {
+    if (other.turnId === manifest.turnId) continue
+    const otherStart = Number(other.startedAt) || 0
+    const otherEnd = Number(other.finishedAt) || Number.MAX_SAFE_INTEGER
+    if (otherStart <= finishedAt && otherEnd >= start) return true
+  }
+  return false
 }
 
 function diffSnapshots(baseline, final, restoredPaths) {
@@ -489,13 +506,66 @@ function diffSnapshots(baseline, final, restoredPaths) {
   return changed
 }
 
+/** 回合快照只用于只读 diff；按块撤销时用同一份原文重新切块，绝不信任客户端传来的行号。 */
+function turnHunks(left, right) {
+  let patch
+  try {
+    patch = structuredPatch('a', 'b', left, right, '', '', { context: 3 })
+  } catch {
+    return []
+  }
+  return (patch.hunks ?? []).map((hunk, index) => {
+    const header = `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`
+    const id = sha256(Buffer.from(`${header}\n${hunk.lines.join('\n')}`)).slice(0, 16)
+    return {
+      index,
+      header,
+      oldStart: hunk.oldStart,
+      oldLines: hunk.oldLines,
+      newStart: hunk.newStart,
+      newLines: hunk.newLines,
+      id,
+      lines: hunk.lines,
+    }
+  })
+}
+
+/** 把选中的块反向应用：只回退这一块，其余 AI 改动保留。 */
+function reverseHunkContent(left, right, current, index) {
+  const hunks = turnHunks(left, right)
+  const hunk = hunks[index]
+  if (hunk === undefined) return { text: null, remaining: 0 }
+  const invert = (line) => {
+    if (line.startsWith('+')) return `-${line.slice(1)}`
+    if (line.startsWith('-')) return `+${line.slice(1)}`
+    return line
+  }
+  const reversed = formatPatch({
+    oldFileName: 'a',
+    newFileName: 'b',
+    oldHeader: '',
+    newHeader: '',
+    hunks: [{
+      oldStart: hunk.newStart,
+      oldLines: hunk.newLines,
+      newStart: hunk.oldStart,
+      newLines: hunk.oldLines,
+      lines: hunk.lines.map(invert),
+    }],
+  })
+  const text = applyPatch(current, reversed, { fuzzFactor: 0 })
+  return { text: typeof text === 'string' ? text : null, remaining: hunks.length - 1 }
+}
+
 async function finalizeLocked(root, manifest) {
   const final = await snapshotWorkspace(root)
   const restoredPaths = Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : []
+  const finishedAt = Date.now()
   const finished = {
     ...manifest,
     status: 'done',
-    finishedAt: Date.now(),
+    finishedAt,
+    overlap: await overlapsOtherTurn(root, manifest, finishedAt),
     final,
     changed: diffSnapshots(manifest.baseline ?? {}, final, restoredPaths),
   }
@@ -695,11 +765,19 @@ async function restoreLocked(root, turnId, rawPath) {
   const manifest = await readManifest(root, turnId)
   if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
   if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
+  /* 与其它会话并行时，整工作区快照的 changed 不能代表本会话的改动；
+     撤销会把另一个会话的成果一并撤掉，宁可拒绝也不假装可精确回退。 */
   for (const item of await readActivePointers(root)) {
     if (await readActive(root, item.sessionId) !== null) {
       throw new ApiError('turn-active', '有 AI 会话仍在修改这个工作区，等结束后再撤销', 409)
     }
     await clearActive(root, item.sessionId)
+  }
+  /* 先报「还有会话在改」，再报重叠归属：并行期间用户最该看到的是等待，而不是历史重叠。 */
+  if (manifest.overlap === true) throw new ApiError('turn-overlap', '这个 AI 回合与另一个会话在时间上重叠，改动无法归属，已禁止撤销；请按文件手工核对后再处理', 409)
+  /* 兼容旧 manifest：收尾时没写过 overlap 的历史回合，按当时的其它回合时间段重新判断。 */
+  if (manifest.overlap === undefined && await overlapsOtherTurn(root, manifest, Number(manifest.finishedAt) || Date.now())) {
+    throw new ApiError('turn-overlap', '这个 AI 回合与另一个会话在时间上重叠，改动无法归属，已禁止撤销；请按文件手工核对后再处理', 409)
   }
   const changed = Array.isArray(manifest.changed) ? manifest.changed : []
   const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
@@ -895,7 +973,87 @@ export function register(router, env) {
     const baseline = manifest.baseline !== null && typeof manifest.baseline === 'object' ? manifest.baseline[path] : undefined
     const final = manifest.final !== null && typeof manifest.final === 'object' ? manifest.final[path] : undefined
     const [left, right] = await Promise.all([readSide(baseline), readSide(final)])
-    return { ok: true, path, status: entry.status, left, right }
+    /* 文件在回合结束时已被删除、或快照不是文本时，没有可反向应用的块。 */
+    const hunks = final === undefined || final === null ? [] : turnHunks(left, right)
+    return { ok: true, path, status: entry.status, left, right, hunks, hunkRestorable: final !== undefined && final !== null && hunks.length > 0 }
+  })
+
+  /**
+   * 回退回合 diff 中的单块：文件当前内容必须仍等于回合结束快照，
+   * 只把这一块反向应用，其余 AI 改动不动。块头与 id 由服务端重新计算后比对。
+   */
+  router.method('ai.turnRestoreHunk', async (body) => {
+    const root = projectRoot(body)
+    const turnId = typeof body.turnId === 'string' ? body.turnId : ''
+    const path = typeof body.path === 'string' ? body.path : ''
+    const index = body.index
+    if (!validTurnId(turnId)) throw badRequest('turnId is invalid')
+    if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
+    safeJoin(root, path)
+    const manifest = await readManifest(root, turnId)
+    if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
+    if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
+    if (manifest.overlap === true) throw new ApiError('turn-overlap', '这个 AI 回合与另一个会话在时间上重叠，改动无法归属，已禁止撤销；请按文件手工核对后再处理', 409)
+    const entry = Array.isArray(manifest.changed) ? manifest.changed.find((item) => item.path === path) : null
+    if (entry === undefined || entry === null) throw new ApiError('turn-path-not-found', '这个文件不在该回合的改动里', 404)
+    const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
+    if (restoredPaths.has(path)) throw new ApiError('turn-path-restored', '这个文件已整文件撤销，没有可回退的块', 409)
+    const readSide = async (side) => {
+      if (side === undefined || side === null) return ''
+      if (side.link !== undefined) throw new ApiError('turn-diff-unavailable', '该文件是软链接，无法按块撤销', 422)
+      if (typeof side.hash !== 'string' || !/^[a-f0-9]{64}$/.test(side.hash)) throw new ApiError('turn-diff-unavailable', 'AI 改动快照已损坏，无法按块撤销', 422)
+      let buffer
+      try {
+        buffer = await readFile(join(blobsDir(), side.hash))
+      } catch {
+        throw new ApiError('turn-diff-unavailable', 'AI 改动快照已损坏，无法按块撤销', 422)
+      }
+      if (buffer.length > MAX_DIFF_BYTES || buffer.includes(0)) throw new ApiError('turn-diff-unavailable', '该文件是二进制或超过 512KB，无法按块撤销', 422)
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+      } catch {
+        throw new ApiError('turn-diff-unavailable', '该文件无法按 UTF-8 解码，不能按块撤销', 422)
+      }
+    }
+    const baseline = manifest.baseline?.[path]
+    const finalEntry = manifest.final?.[path]
+    if (finalEntry === undefined || finalEntry === null) throw new ApiError('turn-diff-unavailable', '该文件在回合结束时不存在，无法按块撤销', 422)
+    const [left, right] = await Promise.all([readSide(baseline), readSide(finalEntry)])
+    const hunks = turnHunks(left, right)
+    const hunk = hunks[index]
+    if (hunk === undefined) throw new ApiError('hunk-not-found', '该块已不存在，请刷新 diff 后重试', 404)
+    if (typeof body.header !== 'string' || typeof body.id !== 'string' || body.header !== hunk.header || body.id !== hunk.id) {
+      throw new ApiError('hunk-stale', '改动已变化，请刷新 diff 后重试', 409)
+    }
+    const abs = safeJoin(root, path)
+    const realRoot = await realpath(root)
+    const remaining = await withWriteLock(root, path, async () => {
+      await assertRestorePath(abs, realRoot)
+      const currentEntry = await currentSnapshotEntry(abs)
+      /* 回合结束后又被用户（或另一个回合）改过：不猜、不覆盖，整块拒绝。 */
+      if (!sameSnapshotEntry(currentEntry ?? undefined, finalEntry)) {
+        throw new ApiError('turn-conflict', `该文件在回合结束后又被修改，未按块撤销：${path}`, 409)
+      }
+      if (currentEntry === null || currentEntry.link !== undefined) throw new ApiError('turn-restore-failed', '该文件不是常规文件，无法按块撤销', 500)
+      const current = await readFile(abs, 'utf8')
+      const applied = reverseHunkContent(left, right, current, index)
+      if (applied.text === null) throw new ApiError('hunk-stale', '这一块已无法精确应用，请刷新 diff 后重试', 409)
+      const dir = dirname(abs)
+      const temp = join(dir, `.ide-ai-hunk-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
+      let tempReady = false
+      try {
+        await writeFile(temp, applied.text)
+        /* 按块撤销保留当前文件的权限（例如可执行脚本的 +x），不因临时文件默认 mode 而丢失。 */
+        if (process.platform !== 'win32' && typeof currentEntry.mode === 'number') await chmod(temp, currentEntry.mode).catch(() => {})
+        tempReady = true
+        await rename(temp, abs)
+        tempReady = false
+      } finally {
+        if (tempReady) await unlink(temp).catch(() => {})
+      }
+      return applied.remaining
+    })
+    return { ok: true, path, index, remaining }
   })
 
   router.method('ai.turnRestore', async (body) => {

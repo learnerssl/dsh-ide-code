@@ -9,6 +9,7 @@
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
+import { gitEnv } from './git-env.js'
 import { runCommand } from './process-utils.js'
 
 const MAX_FILE_SIZE = 512 * 1024
@@ -271,6 +272,7 @@ async function listCandidates(root, textBudgets) {
     try {
       const { stdout } = await runCommand('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
         cwd: root,
+        env: gitEnv(),
         maxBuffer: 64 * 1024 * 1024,
         timeout: 12000,
       })

@@ -9,29 +9,11 @@ import { mkdir, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
+import { gitEnv } from './git-env.js'
 import { isUtf8, moveToTrash } from './fs.js'
 import { killProcessTree } from './process-utils.js'
 
 const MAX_BUFFER = 32 * 1024 * 1024
-
-/**
- * 构造 git 子进程环境：剔除会重定向仓库/index/对象的继承变量。
- * 宿主从 GUI 启动，process.env 可能带入 GIT_DIR / GIT_WORK_TREE 等（例如从别的 git 上下文启动），
- * 若不剔除，UI 里的 commit/add 会静默写到另一个仓库或外部 index，造成数据错乱。
- * 所有 git 调用统一走这里，保证 -C root 真正决定目标仓库。
- */
-const GIT_REDIRECT_KEYS = [
-  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
-  'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-]
-function gitEnv() {
-  const env = { ...process.env }
-  for (const key of GIT_REDIRECT_KEYS) delete env[key]
-  env.GIT_TERMINAL_PROMPT = '0'
-  env.GIT_OPTIONAL_LOCKS = '1'
-  env.LC_ALL = 'C'
-  return env
-}
 
 /** 路径是否位于 root 内（Windows 盘符/斜杠/大小写可能不一致，统一 resolve 后比较）。 */
 function within(root, target) {

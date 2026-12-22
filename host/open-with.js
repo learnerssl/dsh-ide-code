@@ -233,6 +233,9 @@ export async function ensureMacOpener(deps = defaultDeps) {
  * Windows 打开器脚本：Explorer 把被点文件的路径作为参数传进来，写进 pending 并唤起 DSH。
  * 用 [IO.File]::WriteAllLines 而不是 Set-Content -Encoding UTF8 —— 后者（PowerShell 5）会写 BOM，
  * readPending 里 isAbsolute 会因首行带 BOM 而判为无效。
+ *
+ * 多选时 Explorer 会对每个文件各起一次命令，多个 PowerShell 进程共用同一个 pending 文件。
+ * 所以写入必须拿跨进程独占锁、读出旧行、追加本次路径再整体写回；只用追加仍会丢并发写入。
  */
 export function windowsOpenScript() {
   return [
@@ -240,8 +243,27 @@ export function windowsOpenScript() {
     "$dir = Join-Path $env:USERPROFILE '.dsh'",
     'New-Item -ItemType Directory -Force -Path $dir | Out-Null',
     "$file = Join-Path $dir 'ide-open-pending.txt'",
+    "$lockFile = Join-Path $dir 'ide-open-pending.lock'",
     'if ([string]::IsNullOrWhiteSpace($Path)) { exit 0 }',
-    '[IO.File]::WriteAllLines($file, @($Path))',
+    '$lock = $null',
+    'for ($i = 0; $i -lt 100; $i++) {',
+    '  try {',
+    '    $lock = [IO.File]::Open($lockFile, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)',
+    '    break',
+    '  } catch {',
+    '    Start-Sleep -Milliseconds 50',
+    '  }',
+    '}',
+    'if ($lock -eq $null) { exit 1 }',
+    'try {',
+    '  $lines = @()',
+    '  if (Test-Path -LiteralPath $file) { $lines = @([IO.File]::ReadAllLines($file)) }',
+    '  $lines = @($lines | Where-Object { -not [string]::IsNullOrEmpty($_) })',
+    '  if (-not ($lines -ccontains $Path)) { $lines += $Path }',
+    '  [IO.File]::WriteAllLines($file, $lines)',
+    '} finally {',
+    '  if ($lock -ne $null) { $lock.Dispose() }',
+    '}',
     "Start-Process 'dsh://open'",
   ].join('\r\n')
 }
