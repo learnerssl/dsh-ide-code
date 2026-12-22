@@ -559,7 +559,7 @@ const stubG = {
 const client = clientFactory(
   stubG,
   () => null,
-  { Fragment: Symbol('fragment') },
+  { Fragment: Symbol('fragment'), memo: (component) => component },
   () => undefined,
   () => undefined,
   () => ({ current: null }),

@@ -396,7 +396,8 @@ const factory = new Function(
     IdeChatAssistantBody,
   }\n`,
 )
-const client = factory(G, createElement, { Fragment: FRAGMENT }, useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect)
+/* memo 在桩里就是恒等包装：真实 React 的缓存行为不参与断言，只要求组件可被识别 */
+const client = factory(G, createElement, { Fragment: FRAGMENT, memo: (component) => component }, useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect)
 
 /* ── 用例 ───────────────────────────────────────────────────────────── */
 
