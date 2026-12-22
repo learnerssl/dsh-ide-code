@@ -475,7 +475,7 @@ async function overlapsOtherTurn(root, manifest, finishedAt) {
     if (other.turnId === manifest.turnId) continue
     const otherStart = Number(other.startedAt) || 0
     const otherEnd = Number(other.finishedAt) || Number.MAX_SAFE_INTEGER
-    if (otherStart <= finishedAt && otherEnd >= start) return true
+    if (otherStart < finishedAt && otherEnd > start) return true
   }
   return false
 }
