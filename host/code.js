@@ -259,7 +259,8 @@ async function phpClassPaths(root, fqcn) {
   return paths
 }
 
-/** 解析当前文件的 import/require，得到 标识符 → 模块 spec 的映射。 */async function listCandidates(root, textBudgets) {
+/** 解析当前文件的 import/require，得到 标识符 → 模块 spec 的映射。 */
+async function listCandidates(root, textBudgets) {
   /* Git 项目用 git ls-files（尊重 .gitignore、含未跟踪文件），否则 BFS 遍历。 */
   let isGit = false
   try {
