@@ -5,10 +5,11 @@
  * 下不能直接 spawn；这里按 PATHEXT 找到文件，再通过 cmd.exe 调它。macOS 保持
  * 直接 spawn，不经过 shell。
  */
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 function isFile(file) {
@@ -117,24 +118,35 @@ export function spawnExternal(exe, args, options = {}) {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(exe)) {
     const line = [exe, ...args].map(quoteCmdToken).join(' ')
     /* cmd /s /c 要求整条命令再包一层引号，否则 exe 路径带空格时会被拆成两段。 */
-    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/e:on', '/v:off', '/s', '/c', `"${line}"`], { ...options, shell: false, windowsVerbatimArguments: true })
+    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/e:on', '/v:off', '/s', '/c', `"${line}"`], { ...options, shell: false, windowsVerbatimArguments: true, windowsHide: true })
   }
   if (process.platform === 'win32' && /\.ps1$/i.test(exe)) {
     /* CreateProcess 不能直接执行 .ps1；交给 PowerShell，参数仍走 argv 不拼命令行。 */
-    return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', exe, ...args], { ...options, shell: false })
+    return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', exe, ...args], { ...options, shell: false, windowsHide: true })
   }
-  return spawn(exe, args, { ...options, shell: false, detached: process.platform !== 'win32' })
+  return spawn(exe, args, { ...options, shell: false, detached: process.platform !== 'win32', windowsHide: true })
 }
 
 export function spawnSyncExternal(exe, args, options = {}) {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(exe)) {
     const line = [exe, ...args].map(quoteCmdToken).join(' ')
-    return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/e:on', '/v:off', '/s', '/c', `"${line}"`], { ...options, shell: false, windowsVerbatimArguments: true })
+    return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/e:on', '/v:off', '/s', '/c', `"${line}"`], { ...options, shell: false, windowsVerbatimArguments: true, windowsHide: true })
   }
   if (process.platform === 'win32' && /\.ps1$/i.test(exe)) {
-    return spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', exe, ...args], { ...options, shell: false })
+    return spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', exe, ...args], { ...options, shell: false, windowsHide: true })
   }
-  return spawnSync(exe, args, { ...options, shell: false })
+  return spawnSync(exe, args, { ...options, shell: false, windowsHide: true })
+}
+
+const execFileAsync = promisify(execFile)
+
+/**
+ * 一次性子进程（git / ssh / 打开外部程序等）统一入口。
+ * Windows 上 GUI 宿主派发控制台程序会弹可见控制台窗，逐次闪黑框；所有调用都从这里走，
+ * 默认 windowsHide 隐藏窗口。调用方显式传 windowsHide 时以调用方为准。
+ */
+export function runCommand(exe, args, options = {}) {
+  return execFileAsync(exe, args, { windowsHide: true, ...options })
 }
 
 /** Windows 超时兜底：构造 taskkill 的参数数组，不经过 shell，避免命令注入。 */

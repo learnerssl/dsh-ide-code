@@ -1,13 +1,11 @@
 /**
  * SSH：读取 ~/.ssh/config 主机列表，供左侧 SSH 面板一键连接（连接在终端里执行 ssh <alias>）。
  */
-import { execFile } from 'node:child_process'
 import { glob, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, win32 } from 'node:path'
-import { promisify } from 'node:util'
+import { runCommand as run } from './process-utils.js'
 
-const run = promisify(execFile)
 
 /** Windows 的 OpenSSH 是可选功能，装在 System32\OpenSSH 但未必进 PATH；系统根目录可能被重定向。 */
 function windowsSshFallback() {

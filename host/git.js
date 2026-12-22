@@ -169,6 +169,7 @@ async function git(root, args, timeout = 30_000, signal) {
       env: gitEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
+      windowsHide: true,
     })
     const out = []
     const err = []
@@ -238,6 +239,7 @@ function gitSpawn(root, args, input, timeout = 30_000, signal) {
       stdio: ['pipe', 'pipe', 'pipe'],
       // detached 让 POSIX 上超时 killProcessTree 能对进程组发信号，连带 git 派生的 ssh/凭据 helper
       detached: process.platform !== 'win32',
+      windowsHide: true,
     })
     const out = []
     const err = []

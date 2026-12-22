@@ -3,16 +3,14 @@
  * 快照是插件自己的，内容按 SHA-256 存在 ~/.dsh/ide-code/turns/blobs，不写进项目，不依赖 Git 或平台命令。
  * 恢复前逐文件核对当前内容仍等于回合结束快照，回合结束后用户又改过的文件绝不覆盖。
  */
-import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
 import { ApiError, badRequest } from './context.js'
 import { withWriteLock } from './write-lock.js'
+import { runCommand as run } from './process-utils.js'
 
-const run = promisify(execFile)
 const MAX_BUFFER = 32 * 1024 * 1024
 const MAX_DIFF_BYTES = 512 * 1024
 const MAX_TURNS = 10

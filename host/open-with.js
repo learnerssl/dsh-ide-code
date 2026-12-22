@@ -10,17 +10,15 @@
  * HKCU\Software\Classes\*\shell 写一个右键菜单项（用户级注册表，不需要管理员权限，
  * 不抢默认打开方式）；Linux 仍返回 supported:false。
  */
-import { execFile } from 'node:child_process'
 import { access, cp, mkdir, readFile, realpath, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { constants, readFileSync, watch } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 import { ApiError, badRequest } from './context.js'
 import { debugLog } from './dev.js'
+import { runCommand as run } from './process-utils.js'
 
-const run = promisify(execFile)
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const PLUGIN_VERSION = (() => {
   try {

@@ -6,14 +6,11 @@
  * 项目级的轻量定义搜索：只匹配声明形态（function/class/const/def/func/fn/method/type…），
  * 优先当前文件，其次同类语言文件，返回带行列号的结果供客户端跳转或列表选择。
  */
-import { execFile } from 'node:child_process'
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
-
 import { ApiError, badRequest } from './context.js'
+import { runCommand } from './process-utils.js'
 
-const runCommand = promisify(execFile)
 const MAX_FILE_SIZE = 512 * 1024
 const MAX_SCANNED = 3000
 const TIME_BUDGET = 7000
