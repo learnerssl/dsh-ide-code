@@ -563,8 +563,30 @@ const IMPLIED_END_TAGS = new Set([
  * 拿它跑编译只会产生「语法错误」的假阳性（实测 `var u = "<?php … ?>";` 掩码后
  * 只剩 `var u = "`）。这类块的 JS 诊断本来也该由 PHP 段之外的整段判断来兜底。
  */
-function tsDiagnostics(fileName, content, segments) {
-  const masked = maskOf(content, segments, 'js')
+/* 段内文本的起始行列。等价于 maskOf(content,[segment],kind) 里唯一保留的那一段内容：
+   段内字符原样不变，段外是等长空白，所以只把服务报的相对位置按 base 平移就能还原。
+   为什么不再逐段 maskOf：1MB 模板 800 段时每次都要 new Array(content.length) 逐字符再 join，
+   实测 816ms（见 embeddedCache 注释）。 */
+function lineStartsOf(content) {
+  const starts = [0]
+  for (let index = 0; index < content.length; index += 1) {
+    if (content.charCodeAt(index) === 10) starts.push(index + 1)
+  }
+  return starts
+}
+
+function positionOf(lineStarts, offset) {
+  let low = 0
+  let high = lineStarts.length - 1
+  while (low < high) {
+    const mid = (low + high + 1) >> 1
+    if (lineStarts[mid] <= offset) low = mid
+    else high = mid - 1
+  }
+  return { line: low + 1, column: offset - lineStarts[low] + 1 }
+}
+
+function tsDiagnostics(fileName, masked, base) {
   if (masked.trim() === '') return []
   const entry = tsEntryOf(fileName, masked)
   let raw = []
@@ -577,8 +599,9 @@ function tsDiagnostics(fileName, content, segments) {
   for (const item of raw.slice(0, 100)) {
     const start = item.start ?? 0
     const before = masked.slice(0, start)
-    const line = before.split('\n').length
-    const column = start - before.lastIndexOf('\n')
+    const relative = before.split('\n').length
+    const line = relative + base.line - 1
+    const column = start - before.lastIndexOf('\n') + (relative === 1 ? base.column - 1 : 0)
     out.push({
       kind: 'js',
       severity: 1,
@@ -625,9 +648,8 @@ function insideBlocks(blocks, segment) {
   return blocks.some((block) => segment.start >= block[0] && segment.end <= block[1])
 }
 
-function cssDiagnostics(content, segments, lang) {
+function cssDiagnostics(masked, lang, base) {
   const languageId = lang === 'scss' || lang === 'less' ? lang : 'css'
-  const masked = maskOf(content, segments, 'css')
   if (masked.trim() === '') return []
   const service = cssServiceOf(languageId)
   const document = TextDocument.create(`inmemory://ide-embedded/style.${languageId}`, languageId, 1, masked)
@@ -637,16 +659,20 @@ function cssDiagnostics(content, segments, lang) {
   } catch {
     return []
   }
-  return raw.map((item) => ({
-    kind: 'css',
-    severity: CSS_SEVERITY_TO_LINT[item.severity] ?? 2,
-    message: String(item.message ?? ''),
-    line: (item.range?.start?.line ?? 0) + 1,
-    column: (item.range?.start?.character ?? 0) + 1,
-    endLine: (item.range?.end?.line ?? item.range?.start?.line ?? 0) + 1,
-    endColumn: (item.range?.end?.character ?? item.range?.start?.character ?? 0) + 1,
-    code: typeof item.code === 'string' || typeof item.code === 'number' ? String(item.code) : '',
-  }))
+  return raw.map((item) => {
+    const startLine = item.range?.start?.line ?? 0
+    const endLine = item.range?.end?.line ?? startLine
+    return {
+      kind: 'css',
+      severity: CSS_SEVERITY_TO_LINT[item.severity] ?? 2,
+      message: String(item.message ?? ''),
+      line: startLine + base.line,
+      column: (item.range?.start?.character ?? 0) + 1 + (startLine === 0 ? base.column - 1 : 0),
+      endLine: endLine + base.line,
+      endColumn: (item.range?.end?.character ?? item.range?.start?.character ?? 0) + 1 + (endLine === 0 ? base.column - 1 : 0),
+      code: typeof item.code === 'string' || typeof item.code === 'number' ? String(item.code) : '',
+    }
+  })
 }
 
 /**
@@ -751,16 +777,16 @@ export function diagnostics(body, env) {
     const htmlSegments = info.segments.filter((item) => item.kind === 'html')
     if (htmlSegments.length > 0) list.push(...htmlDiagnostics(info.content, htmlSegments, htmlServiceOf()))
     const mixed = phpMixedBlocks(info.content, info.language, info.segments)
+    const lineStarts = lineStartsOf(info.content)
     for (const segment of info.segments) {
-      if (segment.kind === 'css') {
-        /* 块内混了 PHP 就跳过：掩码后的残片会让 CSS 校验报一堆 `{` 缺左花括号的假阳性 */
-        if (insideBlocks(mixed, segment)) continue
-        list.push(...cssDiagnostics(info.content, [segment], segment.lang))
-      } else if (segment.kind === 'js') {
-        /* 同理，混了 PHP 的 script 段不跑编译（掩码后可能剩 `var u = "` 报未终止字符串） */
-        if (insideBlocks(mixed, segment)) continue
-        list.push(...tsDiagnostics(tsFileNameOf(info.absolute, segment.lang), info.content, [segment]))
-      }
+      if (segment.kind !== 'css' && segment.kind !== 'js') continue
+      /* 块内混了 PHP 就跳过：掩码后的残片会让校验报 `{` 缺左花括号、字符串未终止之类的假阳性 */
+      if (insideBlocks(mixed, segment)) continue
+      /* 只把本段文本交给服务，位置按段首平移：段外内容本来就该是空白，没必要为每段重建整篇掩码。 */
+      const text = info.content.slice(segment.start, segment.end)
+      const base = positionOf(lineStarts, segment.start)
+      if (segment.kind === 'css') list.push(...cssDiagnostics(text, segment.lang, base))
+      else list.push(...tsDiagnostics(tsFileNameOf(info.absolute, segment.lang), text, base))
     }
   } catch (error) {
     throw new ApiError('embedded-failed', `内嵌语言服务失败：${String(error?.message ?? error)}`, 500)

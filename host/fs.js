@@ -271,7 +271,7 @@ function normalizePathInput(raw, platform = process.platform) {
   return platform === 'win32' ? raw.replace(/\\/g, '/') : raw
 }
 
-export async function resolveProjectPath(root, raw, { create = false } = {}) {
+export async function resolveProjectPath(root, raw, { create = false, canonical = true } = {}) {
   if (typeof raw !== 'string') throw badRequest('path must be a string')
   const normalized = normalizePathInput(raw)
   for (const candidate of raw === normalized ? [raw] : [raw, normalized]) {
@@ -290,6 +290,8 @@ export async function resolveProjectPath(root, raw, { create = false } = {}) {
     const actual = await realpath(absolute).catch(() => undefined)
     if (actual === undefined) return undefined
     if (!withinRoot(root, actual)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+    /* canonical=false：只要 stat 结果的调用方（如 fs.mtimes）不需要大小写身份，跳过逐段 readdir 还原。 */
+    if (!canonical) return absolute
     /* 大小写不敏感文件系统上按请求大小写返回会让同一文件得到不同 tab 身份；统一回磁盘真实大小写。 */
     return canonicalProjectPath(root, absolute)
   }
@@ -684,65 +686,54 @@ export function register(router, env) {
     dropAllSessions()
   })
 
+  /* 懒加载 host 子模块：Host 热重载只按 host/*.js 的 mtime 触发，子模块改动靠 query 里的
+     mtime 版本号生效。每个请求都 stat 一次没必要（连续请求的模块文件秒级内不会变），
+     这里按路径缓存 1 秒；改动仍在 1 秒内生效。 */
+  const moduleStampAt = new Map()
+  const loadFresh = (file, queryKey) => {
+    const absolute = new URL(file, import.meta.url)
+    const hit = moduleStampAt.get(absolute.href)
+    const now = Date.now()
+    let stamp = '0'
+    if (hit !== undefined && now - hit.at < 1000) stamp = hit.stamp
+    else {
+      try {
+        stamp = String(statSync(absolute).mtimeMs)
+      } catch {
+        stamp = '0'
+      }
+      moduleStampAt.set(absolute.href, { at: now, stamp })
+    }
+    return import(new URL(`${file}?${queryKey}=${stamp}`, import.meta.url).href)
+  }
+
   /* JS/TS 定义解析（Monaco DefinitionProvider 用）：LanguageService 比正则项目搜索准确 */
   router.method('code.tsDefinition', async (body) => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./ts-definition.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    const module = await import(new URL(`./ts-definition.js?ide-tsdef=${stamp}`, import.meta.url).href)
+    const module = await loadFresh('./ts-definition.js', 'ide-tsdef')
     return module.tsDefinition(body, env)
   })
 
   /* 只读读取 TypeScript 内置 lib（parseInt/Promise 等系统 API 定义） */
   router.method('code.readTsLib', async (body) => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./ts-definition.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    const module = await import(new URL(`./ts-definition.js?ide-tsdef=${stamp}`, import.meta.url).href)
+    const module = await loadFresh('./ts-definition.js', 'ide-tsdef')
     return module.readTsLib(body)
   })
 
   /* JS/TS 诊断：TypeScript 编译器在 Host 侧跑，返回 Monaco marker 需要的位置 */
   router.method('lint.javascript', async (body) => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./lint.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    const module = await import(new URL(`./lint.js?ide-lint=${stamp}`, import.meta.url).href)
+    const module = await loadFresh('./lint.js', 'ide-lint')
     return module.diagnose(body, env)
   })
 
   /* ESLint 自动修复（--fix）：返回修复后的整篇文本，不落盘（保留编辑器撤销栈） */
   router.method('lint.javascriptFix', async (body) => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./lint.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    const module = await import(new URL(`./lint.js?ide-lint=${stamp}`, import.meta.url).href)
+    const module = await loadFresh('./lint.js', 'ide-lint')
     return module.fix(body, env)
   })
 
   /* 格式化：Prettier 在 Host 侧跑（Node ESM 直接 import，不必往浏览器塞 1.1MB 打包产物）。
      同样用带 mtime 的 query 动态 import，改 format.js 不必重启 Host。 */
-  const loadFormat = async () => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./format.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    return import(new URL(`./format.js?ide-fmt=${stamp}`, import.meta.url).href)
-  }
+  const loadFormat = () => loadFresh('./format.js', 'ide-fmt')
   router.method('format.document', async (body) => {
     const module = await loadFormat()
     return module.formatDocument(body, env)
@@ -754,15 +745,7 @@ export function register(router, env) {
 
   /* 内嵌语言块（.php/.html 里的 <style>/<script>）：CSS/HTML 语言服务 + TS 补全与悬停。
      懒加载，CSS 数据表与 TypeScript 都在首次调用时才载入。 */
-  const loadEmbedded = async () => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./embedded.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    return import(new URL(`./embedded.js?ide-emb=${stamp}`, import.meta.url).href)
-  }
+  const loadEmbedded = () => loadFresh('./embedded.js', 'ide-emb')
   router.method('embedded.context', async (body) => {
     const module = await loadEmbedded()
     return module.context(body, env)
@@ -790,10 +773,7 @@ export function register(router, env) {
   })
 
   /* 快速修复 / 代码折叠：纯文本分析，不依赖语言服务（intelephense 的这两项都在付费墙后） */
-  const loadAssist = async () => {
-    const stamp = statSync(new URL('./assist.js', import.meta.url)).mtimeMs
-    return import(`./assist.js?ide-assist=${stamp}`)
-  }
+  const loadAssist = () => loadFresh('./assist.js', 'ide-assist')
   router.method('assist.actions', async (body) => {
     const module = await loadAssist()
     return module.actions(body, env)
@@ -804,15 +784,7 @@ export function register(router, env) {
   })
 
   /* Emmet 缩写展开：emmet 包 173 KB，同样懒加载，不在 Host 启动时 import。 */
-  const loadEmmet = async () => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./emmet.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    return import(new URL(`./emmet.js?ide-emmet=${stamp}`, import.meta.url).href)
-  }
+  const loadEmmet = () => loadFresh('./emmet.js', 'ide-emmet')
   router.method('emmet.expand', async (body) => {
     const module = await loadEmmet()
     return module.expand(body)
@@ -825,24 +797,12 @@ export function register(router, env) {
   /* 代码导航（Cmd+点击跳定义）：实现放在 code.js，但 Host 热重载只按 host/*.js 的 mtime
      触发，因此这里用带 mtime 的 query 动态 import，code.js 改动后下一次请求就能热生效。 */
   router.method('code.resolvePath', async (body) => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./code.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    const module = await import(new URL(`./code.js?ide-code-resolve=${stamp}`, import.meta.url).href)
+    const module = await loadFresh('./code.js', 'ide-code-resolve')
     return module.resolvePath(body, env)
   })
 
   router.method('code.definition', async (body) => {
-    let stamp = '0'
-    try {
-      stamp = String(statSync(new URL('./code.js', import.meta.url)).mtimeMs)
-    } catch {
-      stamp = '0'
-    }
-    const module = await import(new URL(`./code.js?ide-code-def=${stamp}`, import.meta.url).href)
+    const module = await loadFresh('./code.js', 'ide-code-def')
     return module.definition(body, env)
   })
 
@@ -882,7 +842,7 @@ export function register(router, env) {
     const paths = Array.isArray(body.paths) ? body.paths.filter((value) => typeof value === 'string' && value !== '').slice(0, 100) : []
     const results = await mapBounded(paths, 8, async (path) => {
       try {
-        const absolute = await resolveProjectPath(root, path)
+        const absolute = await resolveProjectPath(root, path, { canonical: false })
         const info = await stat(absolute)
         return { mtimeMs: info.mtimeMs, size: info.size, missing: false }
       } catch {

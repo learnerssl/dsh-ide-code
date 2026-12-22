@@ -67,6 +67,30 @@ function severityOf(category) {
   return 2
 }
 
+const TSC_CACHE_LIMIT = 50
+const tscDiagnosticsCache = new Map()
+
+function depsFresh(deps) {
+  for (const dep of deps) {
+    let info
+    try {
+      info = statSync(dep.path)
+    } catch {
+      return false
+    }
+    if (info.mtimeMs !== dep.mtimeMs) return false
+  }
+  return true
+}
+
+function rememberTscDiagnostics(key, diagnostics, deps) {
+  if (tscDiagnosticsCache.size >= TSC_CACHE_LIMIT) {
+    const oldest = tscDiagnosticsCache.keys().next()
+    if (oldest.done !== true) tscDiagnosticsCache.delete(oldest.value)
+  }
+  tscDiagnosticsCache.set(key, { diagnostics, deps })
+}
+
 async function diagnoseWithTsc(body, env, content) {
   if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
   const project = env.projects.ensure(body.root)
@@ -81,6 +105,13 @@ async function diagnoseWithTsc(body, env, content) {
   if (realAbsolute !== undefined && !inside(realRoot, realAbsolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''
   if (!['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].includes(extension)) return { diagnostics: [] }
+  /* 每次 createProgram 要几十毫秒；敲字时根文件在变、被 import 的兄弟文件基本不变，
+     所以按「入口内容 + 依赖 mtime」缓存，命中就跳过建 Program 和 import 解析。
+     ponytail: 只盯已解析出文件的 mtime；「import 指向的文件刚被创建」这类变化不触发失效，
+     那类诊断（2307）本来就在 IGNORED_CODES 里。 */
+  const cacheKey = `${root}\u0000${canonical(absolute)}\u0000${createHash('sha1').update(content).digest('hex')}`
+  const cached = tscDiagnosticsCache.get(cacheKey)
+  if (cached !== undefined && depsFresh(cached.deps)) return { diagnostics: cached.diagnostics }
   const virtual = new Map([
     [canonical(absolute), content],
     [GLOBALS_FILE, GLOBALS_TEXT],
@@ -166,7 +197,16 @@ async function diagnoseWithTsc(body, env, content) {
 
   const program = ts.createProgram(rootNames, options, host)
   const sourceFile = program.getSourceFile(canonical(absolute))
-  if (sourceFile === undefined || sourceFile === null) return { diagnostics: [] }
+  const deps = []
+  for (const file of seen) {
+    if (virtual.has(file)) continue
+    const info = statSync(file, { throwIfNoEntry: false })
+    if (info !== null && info !== undefined) deps.push({ path: file, mtimeMs: info.mtimeMs })
+  }
+  if (sourceFile === undefined || sourceFile === null) {
+    rememberTscDiagnostics(cacheKey, [], deps)
+    return { diagnostics: [] }
+  }
   /* 语法错误全保留；语义只保留「未定义变量」这类，避免动态 JS 项目的类型误报 */
   const syntactic = program.getSyntacticDiagnostics(sourceFile)
   const semantic = program.getSemanticDiagnostics(sourceFile).filter((diagnostic) => SEMANTIC_CODES.has(Number(diagnostic.code)))
@@ -195,6 +235,7 @@ async function diagnoseWithTsc(body, env, content) {
     })
     if (diagnostics.length >= 200) break
   }
+  rememberTscDiagnostics(cacheKey, diagnostics, deps)
   return { diagnostics }
 }
 

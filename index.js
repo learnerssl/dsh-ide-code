@@ -16,26 +16,27 @@ import { createRouter, ProjectRegistry } from './host/context.js'
 const HOST_DIR = join(dirname(fileURLToPath(import.meta.url)), 'host')
 const MODULE_FILES = ['assets.js', 'dev.js', 'project.js', 'fs.js', 'git.js', 'turns.js', 'ssh.js', 'terminal.js', 'chat.js', 'open-with.js']
 
-function existingModuleFiles() {
-  return MODULE_FILES.filter((name) => {
+/** 一次 stat 拿到「存在的入口文件 + mtime」。每个请求都会算签名，别为此 stat 两遍。 */
+function moduleStats() {
+  const stats = []
+  for (const name of MODULE_FILES) {
     try {
-      statSync(join(HOST_DIR, name))
-      return true
+      stats.push({ name, mtimeMs: statSync(join(HOST_DIR, name)).mtimeMs })
     } catch {
-      return false
+      /* 文件不存在：不参与签名 */
     }
-  })
+  }
+  return stats
+}
+
+function existingModuleFiles() {
+  return moduleStats().map((item) => item.name)
 }
 
 /** MODULE_FILES 入口文件签名：入口 mtimeMs 变化才触发重载（静态依赖不在此签名内）。 */
 function hostSignature() {
-  try {
-    return existingModuleFiles()
-      .map((name) => `${name}:${statSync(join(HOST_DIR, name)).mtimeMs}`)
-      .join('|')
-  } catch {
-    return 'unknown'
-  }
+  const stats = moduleStats()
+  return stats.length === 0 ? 'unknown' : stats.map((item) => `${item.name}:${item.mtimeMs}`).join('|')
 }
 
 export const name = 'dsh-ide-code'

@@ -25,6 +25,14 @@ const locks = new Map()
 /* 快照写块、撤销读块与跨根 GC 共享这一把全局锁：只锁单个根挡不住别的根触发 GC。 */
 let blobLock = Promise.resolve()
 
+/* 快照复用缓存：按根记「上一次快照的 (mtimeMs,size,mode) → hash」。
+   同一回合里基线快照与终局快照之间有大量文件没动，命中就跳过整文件读盘与 SHA-256。
+   ponytail: 只信任 2 秒以上未变的 mtime（mtime 粒度约 1 秒，刚写过的文件仍按老路全文重读），
+   根数上限 8，超出按插入顺序淘汰。 */
+const snapshotMeta = new Map()
+const SNAPSHOT_META_ROOTS = 8
+const SNAPSHOT_META_STABLE_MS = 2000
+
 function withBlobLock(fn) {
   const result = blobLock.catch(() => undefined).then(fn)
   blobLock = result.catch(() => undefined)
@@ -234,6 +242,9 @@ async function snapshotWorkspace(root) {
 
 async function snapshotWorkspaceLocked(root) {
   const { paths, blocked } = await listFiles(root)
+  const cached = snapshotMeta.get(root)
+  const reusable = cached === undefined || Date.now() - cached.at < SNAPSHOT_META_STABLE_MS ? null : cached.entries
+  const meta = new Map()
   /* null 原型：根级 __proto__ 文件不能触发原型赋值而丢出快照。 */
   const entries = Object.create(null)
   for (const item of blocked) entries[item.rel] = unsupportedSnapshotEntry('unreadable-dir', item.error)
@@ -275,6 +286,14 @@ async function snapshotWorkspaceLocked(root) {
         entries[rel] = unsupportedSnapshotEntry('special')
         continue
       }
+      const prior = reusable === null ? undefined : reusable.get(rel)
+      if (prior !== undefined && prior.size === info.size && prior.mtimeMs === info.mtimeMs && prior.mode === (info.mode & 0o777)) {
+        /* 内容按 (size,mtime) 判定未变：hash 直接沿用，不必重写 blob。
+           前提是上一次快照属于上一回合的 manifest（保留 MAX_TURNS 份），blob 才不会被 GC 清掉。 */
+        meta.set(rel, { mtimeMs: info.mtimeMs, size: info.size, mode: prior.mode, hash: prior.hash })
+        entries[rel] = { hash: prior.hash, size: prior.size, mode: prior.mode }
+        continue
+      }
       let buffer
       try {
         buffer = await readFile(abs)
@@ -284,10 +303,20 @@ async function snapshotWorkspaceLocked(root) {
       }
       const hash = sha256(buffer)
       await ensureBlob(hash, buffer)
+      meta.set(rel, { mtimeMs: info.mtimeMs, size: buffer.length, mode: info.mode & 0o777, hash })
       entries[rel] = { hash, size: buffer.length, mode: info.mode & 0o777 }
     }
   }
   await Promise.all(Array.from({ length: Math.min(8, Math.max(1, paths.length)) }, () => worker()))
+  /* ponytail: 超大工作区不存复用表，避免为省一次读盘多占几十 MB 常驻内存。 */
+  if (meta.size <= 50000) {
+    snapshotMeta.delete(root)
+    snapshotMeta.set(root, { at: Date.now(), entries: meta })
+    if (snapshotMeta.size > SNAPSHOT_META_ROOTS) {
+      const oldest = snapshotMeta.keys().next()
+      if (oldest.done !== true && oldest.value !== root) snapshotMeta.delete(oldest.value)
+    }
+  }
   return entries
 }
 

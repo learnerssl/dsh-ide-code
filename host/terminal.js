@@ -336,6 +336,7 @@ class TerminalSession {
     if (this.exited) return
     this.flushDecoder()
     this.exited = true
+    this.exitedAt = Date.now()
     this.exitCode = typeof exitCode === 'number' ? exitCode : null
     this.exitSignal = typeof signal === 'string' ? signal : null
     this.broadcast({ type: 'exit', code: this.exitCode, signal: this.exitSignal })
@@ -423,6 +424,24 @@ export function register(router, env) {
       group.delete(session.id)
       if (group.size === 0) groups.delete(session.root)
     }
+  }
+
+  /* 已退出的终端只为回放保留，但只有 terminal.close 才释放：长时间开着 IDE 时每个退出终端
+     各留一份 2MB 回放缓冲，还会占住 terminal.list 的条目。无订阅者的退出终端 30 分钟后回收。
+     ponytail: 固定 30 分钟 + 5 分钟轮询，不按订阅续期。 */
+  if (globalStore.sweepTimer === undefined) {
+    globalStore.sweepTimer = setInterval(() => {
+      const cutoff = Date.now() - 30 * 60 * 1000
+      for (const session of sessions) {
+        if (session.exited !== true || session.closed === true) continue
+        /* 还有人连着就留着：客户端仍能往回滚，摘掉只会让它收到一条「终端已关闭」。 */
+        if (session.subscribers.size > 0) continue
+        if (typeof session.exitedAt !== 'number' || session.exitedAt > cutoff) continue
+        removeSession(session)
+        void session.dispose().catch(() => {})
+      }
+    }, 5 * 60 * 1000)
+    globalStore.sweepTimer.unref?.()
   }
 
   router.method('terminal.list', async (body) => {

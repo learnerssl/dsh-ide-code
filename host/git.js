@@ -547,6 +547,20 @@ async function findGitRepos(root) {
 }
 
 /** 解析请求要操作的仓库：默认工作区根目录；body.repo 指向工作区内某个仓库（嵌套仓库）。 */
+/* 每个 git 路由都要跑一次 rev-parse --show-toplevel：按候选目录缓存 5 秒，状态轮询期间不必每次 fork。
+   ponytail: 5 秒内新建/删除 .git 不会被立刻看见，下一拍自愈。 */
+const toplevelCache = new Map()
+
+async function toplevelOf(candidate) {
+  const hit = toplevelCache.get(candidate)
+  const now = Date.now()
+  if (hit !== undefined && now - hit.at < 5000) return hit.value
+  const value = (await git(candidate, ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
+  if (toplevelCache.size > 64) toplevelCache.clear()
+  toplevelCache.set(candidate, { at: now, value })
+  return value
+}
+
 async function repoContext(env, body) {
   const project = await projectOf(env, body)
   const base = project.root
@@ -556,7 +570,7 @@ async function repoContext(env, body) {
     candidate = resolve(isAbsolute(requested) ? requested : join(base, requested))
     if (!within(base, candidate)) throw badRequest('repo 不在当前工作区内')
   }
-  const toplevel = (await git(candidate, ['rev-parse', '--show-toplevel']).catch(() => '')).trim()
+  const toplevel = await toplevelOf(candidate)
   const root = toplevel !== '' ? resolve(toplevel) : candidate
   /* --show-toplevel 只在工作树内成功；bare 仓库或非仓库已返回空，无需再跑一次 --is-inside-work-tree。 */
   const inside = toplevel !== ''

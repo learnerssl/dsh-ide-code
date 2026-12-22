@@ -29,7 +29,9 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const requireFromHere = createRequire(import.meta.url)
 
 /** `${server}\u0000${root}` → session */
-const sessions = new Map()
+/* 会话表挂在 globalThis：闲置回收的定时器只在首次加载时建一次，热重载后仍要扫到新一代的会话表。 */
+const idleStore = (globalThis.__ideLspIdleStore ??= { sessions: new Map(), timer: null })
+const sessions = idleStore.sessions
 /* 单条 LSP 消息体上限：超过即视为非法/损坏流，避免 Content-Length 伪造导致 buffer 无限膨胀 OOM */
 const MAX_LSP_MESSAGE = 64 * 1024 * 1024
 const installPromises = new Map()
@@ -473,6 +475,24 @@ function intelephenseStorage() {
 
 const terminating = new WeakMap()
 
+/* 闲置回收：只靠 project.forget 收尾不够——用户在 IDE 里反复切换临时工作区却没 forget 时，
+   intelephense 158MB / pyright 28MB 会一直挂着。15 分钟没有任何请求就摘掉并终止子进程。
+   ponytail: 固定 15 分钟 + 60 秒轮询，不做按需续期；单次请求跑满 15 分钟的极端情况会被误杀。 */
+const IDLE_SESSION_MS = 15 * 60 * 1000
+
+function startIdleSweep() {
+  if (idleStore.timer !== null) return
+  idleStore.timer = setInterval(() => {
+    const cutoff = Date.now() - IDLE_SESSION_MS
+    for (const [key, session] of sessions) {
+      if (typeof session.touchedAt === 'number' && session.touchedAt > cutoff) continue
+      sessions.delete(key)
+      void terminateSession(session)
+    }
+  }, 60 * 1000)
+  idleStore.timer.unref?.()
+}
+
 /** 终止会话并等子进程真正退出；重复调用复用同一个 Promise。 */
 function terminateSession(session) {
   const existing = terminating.get(session)
@@ -594,6 +614,7 @@ function cancelStaleSessions(root, language, server, keepKey) {
 async function getSession(root, language) {
   const server = serverOfLanguage(language)
   if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
+  startIdleSweep()
   /* 配置签名要读磁盘才能算，但占位必须同步登记：dropSessions 可能紧跟第一次请求调用。 */
   const pendingKey = `${server}\u0000${root}\u0000${language}`
   for (let attempt = 0; ; attempt += 1) {
@@ -621,6 +642,7 @@ async function getSession(root, language) {
         const existing = sessions.get(key)
         if (existing !== undefined && existing.rpc.closed !== true) {
           entry.session = existing
+          existing.touchedAt = Date.now()
           await existing.ready
           if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
           return existing
@@ -635,6 +657,7 @@ async function getSession(root, language) {
           throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
         }
         sessions.set(key, next)
+        next.touchedAt = Date.now()
         try {
           await next.ready
         } catch (error) {
