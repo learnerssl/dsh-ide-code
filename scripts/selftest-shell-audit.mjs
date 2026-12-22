@@ -616,5 +616,18 @@ function extractCallback(src, marker) {
   }
 }
 
+/* ── 易用性接线：活动栏提示与状态栏诊断入口（源码级；UI 渲染仍靠实机） ────── */
+check('活动栏 title 走 activityTip（名称 + 键位 + 徽章）',
+  appSrc.includes('title: activityTip(item)') && appSrc.includes('shortcutKeyOf(item.action)'))
+const problemsItem = appSrc.slice(
+  appSrc.indexOf("activeTab !== null && problems[activeTab.path] !== undefined"),
+  appSrc.indexOf('? null,', appSrc.indexOf("activeTab !== null && problems[activeTab.path] !== undefined")),
+)
+check('状态栏诊断计数是按钮（可点开问题面板）',
+  problemsItem.includes("h('button'") && problemsItem.includes("view: 'problems'"), problemsItem.slice(0, 120))
+check('活动栏键位字段覆盖七个入口',
+  ['panelExplorer', 'panelSearch', 'panelGit', 'panelSsh', 'panelProblems', 'toggleTerminal']
+    .every((action) => appSrc.includes(`action: '${action}'`)))
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

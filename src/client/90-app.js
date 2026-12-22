@@ -5167,20 +5167,33 @@ G.IdeApp = function IdeApp(props) {
   }, [activeFileForChat, selectionForChat, insertComposerContext])
 
   /* ── 渲染 ─────────────────────────────────────────────────────────── */
+  const shortcutKeyOf = (action) => {
+    const entry = Array.isArray(G.SHORTCUTS) ? G.SHORTCUTS.find((item) => item.action === action) : null
+    return entry === undefined || entry === null ? '' : G.shortcutKeyText(entry)
+  }
+  /** 活动栏按钮的悬浮提示：名称 + 绑定键位 + 徽章数量。键位读 G.SHORTCUTS，与快捷键清单同源，不会漂移。 */
+  const activityTip = (item) => {
+    const key = item.action === undefined ? '' : shortcutKeyOf(item.action)
+    const label = key === '' ? item.label : `${item.label} ${key}`
+    if (typeof item.badge !== 'number' || item.badge <= 0) return label
+    return `${label} · ${t(item.badgeKey ?? 'activity.badgeChanges', { n: item.badge })}`
+  }
   const activityItems = [
-    { id: 'explorer', icon: 'files', label: t('activity.explorer'), onClick: () => patchUi({ view: 'explorer', sidebarOpen: true }) },
-    { id: 'search', icon: 'search', label: t('activity.search'), onClick: () => { patchUi({ view: 'search', sidebarOpen: true }); G.bus.emit('search:focus') } },
-    { id: 'git', icon: 'git', label: t('activity.git'), badge: gitStatus?.changes?.length ?? 0, onClick: () => { patchUi({ view: 'git', sidebarOpen: true }); setGitRefreshToken((token) => token + 1) } },
+    { id: 'explorer', icon: 'files', action: 'panelExplorer', label: t('activity.explorer'), onClick: () => patchUi({ view: 'explorer', sidebarOpen: true }) },
+    { id: 'search', icon: 'search', action: 'panelSearch', label: t('activity.search'), onClick: () => { patchUi({ view: 'search', sidebarOpen: true }); G.bus.emit('search:focus') } },
+    { id: 'git', icon: 'git', action: 'panelGit', label: t('activity.git'), badge: gitStatus?.changes?.length ?? 0, badgeKey: 'activity.badgeChanges', onClick: () => { patchUi({ view: 'git', sidebarOpen: true }); setGitRefreshToken((token) => token + 1) } },
     { id: 'aiTurns', icon: 'sparkles', label: t('ai.turnsTitle'), onClick: () => { setAiTurnsOpen(true); setGitRefreshToken((token) => token + 1) } },
-    { id: 'ssh', icon: 'server', label: t('activity.ssh'), onClick: () => { patchUi({ view: 'ssh', sidebarOpen: true }); setSshRefreshToken((token) => token + 1) } },
+    { id: 'ssh', icon: 'server', action: 'panelSsh', label: t('activity.ssh'), onClick: () => { patchUi({ view: 'ssh', sidebarOpen: true }); setSshRefreshToken((token) => token + 1) } },
     {
       id: 'problems',
       icon: 'warn',
+      action: 'panelProblems',
       label: t('activity.problems'),
       badge: Object.values(problems ?? {}).reduce((sum, entry) => sum + (Number(entry?.errors) || 0), 0),
+      badgeKey: 'activity.badgeProblems',
       onClick: () => patchUi({ view: 'problems', sidebarOpen: true }),
     },
-    { id: 'terminal', icon: 'terminal', label: t('activity.terminal'), active: ui.terminalOpen, onClick: () => patchUi({ terminalOpen: !ui.terminalOpen }) },
+    { id: 'terminal', icon: 'terminal', action: 'toggleTerminal', label: t('activity.terminal'), active: ui.terminalOpen, onClick: () => patchUi({ terminalOpen: !ui.terminalOpen }) },
   ]
 
   const leftPanel = h(
@@ -5351,10 +5364,6 @@ G.IdeApp = function IdeApp(props) {
         )
       : null
 
-  const shortcutKeyOf = (action) => {
-    const entry = Array.isArray(G.SHORTCUTS) ? G.SHORTCUTS.find((item) => item.action === action) : null
-    return entry === undefined || entry === null ? '' : G.shortcutKeyText(entry)
-  }
   /** 首次引导「选中代码发给 AI」卡片：没有文件/选区就说明下一步，不偷偷失败。 */
   const onboardingAi = () => {
     const key = shortcutKeyOf('insertSelectionRef')
@@ -5545,7 +5554,7 @@ G.IdeApp = function IdeApp(props) {
               type: 'button',
               className: 'ide-activity-btn',
               'data-active': (item.active ?? (ui.view === item.id && item.id !== 'terminal' && item.id !== 'chat')) ? '' : undefined,
-              title: item.label,
+              title: activityTip(item),
               'aria-label': item.label,
               onClick: item.onClick,
               style: { position: 'relative' },
@@ -5744,7 +5753,14 @@ G.IdeApp = function IdeApp(props) {
       h('div', { className: 'ide-status-fill' }),
       activeTab !== null ? h('span', { className: 'ide-status-item' }, activeTab.title !== undefined && activeTab.title !== null ? activeTab.title : G.shortPath(activeTab.path, 56)) : null,
       activeTab !== null && problems[activeTab.path] !== undefined
-        ? h('span', { className: 'ide-status-item', style: { color: problems[activeTab.path].errors > 0 ? '#f85149' : '#e5c07b' } }, `${problems[activeTab.path].errors} ✕ ${problems[activeTab.path].warnings} ⚠`)
+        ? h('button', {
+            type: 'button',
+            className: 'ide-status-item',
+            title: t('status.problemsHint', { key: shortcutKeyOf('panelProblems') }),
+            'aria-label': t('status.problemsHint', { key: shortcutKeyOf('panelProblems') }),
+            style: { border: 0, background: 'transparent', color: problems[activeTab.path].errors > 0 ? '#f85149' : '#e5c07b', cursor: 'pointer', font: 'inherit', padding: '0 4px' },
+            onClick: () => patchUi({ view: 'problems', sidebarOpen: true }),
+          }, `${problems[activeTab.path].errors} ✕ ${problems[activeTab.path].warnings} ⚠`)
         : null,
       languageHint !== null
         ? h('button', {
