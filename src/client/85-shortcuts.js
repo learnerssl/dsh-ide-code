@@ -484,11 +484,14 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
       const rows = registry.catalog !== null && registry.catalog !== undefined && typeof registry.catalog.getSnapshot === 'function'
         ? registry.catalog.getSnapshot()
         : []
-      const wantedByKeys = new Map([[ideShortcutDisplay({ modifiers: ['primary'], code: 'KeyK' }), 'clearTerminal']])
-      for (const cmd of IDE_SHORTCUT_COMMANDS) wantedByKeys.set(ideShortcutDisplay(cmd), cmd.action)
+      /* 目录里的 keys 在 Windows 是 `Ctrl+Shift+P` 形式（含 +），mac 是字形直拼；
+         比对前两侧都去掉分隔符，免得 Windows 上改写/被插件抢占时永远匹配不上 */
+      const foldedKeys = (text) => text.replace(/\+/g, '')
+      const wantedByKeys = new Map([[foldedKeys(ideShortcutDisplay({ modifiers: ['primary'], code: 'KeyK' })), 'clearTerminal']])
+      for (const cmd of IDE_SHORTCUT_COMMANDS) wantedByKeys.set(foldedKeys(ideShortcutDisplay(cmd)), cmd.action)
       for (const row of Array.isArray(rows) ? rows : []) {
         const keys = Array.isArray(row?.keys) ? row.keys : []
-        const action = wantedByKeys.get(keys.join(''))
+        const action = wantedByKeys.get(foldedKeys(keys.join('')))
         if (action === undefined) continue
         if (typeof row?.id !== 'string' || row.id === '') continue
         if (typeof commandActions[row.id] !== 'string') commandActions[row.id] = action
