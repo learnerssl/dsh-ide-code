@@ -57,7 +57,10 @@ check('注册 G.TerminalPane', /G\.TerminalPane\s*=\s*function\s+TerminalPane/.t
 check('TerminalPane assets 携带 SearchAddon', /setAssets\(\{ status: 'ready', Terminal: value\.Terminal, FitAddon: value\.FitAddon, SearchAddon: value\.SearchAddon/.test(terminalSource))
 check('addon-search 失败只禁用查找', terminalSource.includes('SearchCtor = null')
   && !terminalSource.includes("throw new Error('addon-search.js 已加载，但 window.SearchAddon.SearchAddon 不可用')"))
-check('SSE 缓冲归一化 CRLF', terminalSource.includes("buffer = buffer.replace(/\\r\\n/g, '\\n')"))
+check('SSE 缓冲归一化 CRLF 且每轮只 slice 一次',
+  terminalSource.includes('let pendingCR = \'\'')
+    && terminalSource.includes("combined.replace(/\\r\\n/g, '\\n')")
+    && terminalSource.includes('if (consumed > 0) buffer = buffer.slice(consumed)'))
 
 const gitPanelSource = panelsSource.slice(panelsSource.indexOf('G.GitPanel = function GitPanel'))
 const summaryEffect = gitPanelSource.slice(

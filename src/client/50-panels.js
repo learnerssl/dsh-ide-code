@@ -1812,6 +1812,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const pendingRef = useRef(false)
   pendingRef.current = pending
   const [message, setMessage] = useState('')
+  const [amendMode, setAmendMode] = useState(false)
   const [discardArmed, setDiscardArmed] = useState(false)
   const [headMenu, setHeadMenu] = useState(null)
   const [rowMenu, setRowMenu] = useState(null)
@@ -1998,8 +1999,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const messageRef = useRef(null)
   const commit = () => {
     if (root === null || pending) return
+    const amending = amendMode === true
     const text = typeof message === 'string' ? message.trim() : ''
-    if (text === '') {
+    if (text === '' && !amending) {
       setError(t('git.commitNeedsMessage'))
       try {
         messageRef.current?.focus()
@@ -2008,11 +2010,18 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       }
       return
     }
-    if (changes.length === 0) {
+    if (changes.length === 0 && !amending) {
       setError(t('git.noChanges'))
       return
     }
     void act(async () => {
+      if (amending) {
+        /* amend 只重写 HEAD；message 留空表示沿用原信息，不自动把未暂存改动塞进旧提交。 */
+        await G.api('git.amendCommit', { root, repo: repoParam, message: text })
+        setAmendMode(false)
+        setMessage('')
+        return
+      }
       /* 有已暂存改动时只提交暂存内容；一个都没暂存时才自动全部暂存再提交（快捷模式） */
       if (staged.length === 0) {
         const toStage = changes.filter((item) => item.staged !== true).map((item) => item.path)
@@ -2262,14 +2271,14 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                 changes.length === 0
                   ? h(G.Empty, { icon: 'check', title: t('git.noChanges'), hint: '' })
                   : null,
-                changes.length > 0
+                changes.length > 0 || amendMode
                   ? h(
                       'textarea',
                       {
                         ref: messageRef,
                         className: 'ide-textarea',
                         'data-ide-commit-message': '',
-                        placeholder: t(typeof G.isMacPlatform === 'function' && G.isMacPlatform() === true ? 'git.commitPlaceholderMac' : 'git.commitPlaceholder'),
+                        placeholder: amendMode ? t('git.amendPlaceholder') : t(typeof G.isMacPlatform === 'function' && G.isMacPlatform() === true ? 'git.commitPlaceholderMac' : 'git.commitPlaceholder'),
                         value: message,
                         rows: 2,
                         onChange: (event) => setMessage(event.target.value),
@@ -2291,12 +2300,24 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                 changes.length > 0 && (staged.length === 0 || unstaged.length > 0)
                   ? h('div', { className: 'ide-hint' }, staged.length === 0 ? t('git.autoStageHint') : t('git.commitStagedOnlyHint'))
                   : null,
-                changes.length > 0
+                changes.length > 0 || amendMode
                   ? h(
                       'div',
                       { className: 'ide-row', style: { justifyContent: 'flex-end', alignItems: 'center', gap: 8 } },
                       staged.length > 0 ? h('span', { className: 'ide-hint' }, `${t('git.staged')} (${staged.length})`) : null,
-                      h(G.Button, { disabled: pending || changes.length === 0, primary: true, onClick: commit }, pending ? h(G.Spinner) : null, t('git.commit')),
+                      status?.branch
+                        ? h(G.Button, {
+                            disabled: pending,
+                            title: amendMode ? t('git.amendCancelHint') : t('git.amendHint'),
+                            onClick: () => setAmendMode((value) => value !== true),
+                          }, amendMode ? t('git.amendCancel') : t('git.amend'))
+                        : null,
+                      h(G.Button, {
+                        disabled: pending || (amendMode !== true && changes.length === 0),
+                        primary: true,
+                        title: `${t(amendMode ? 'git.amendCommit' : 'git.commit')}${G.shortcutKeyOf?.('commit') ? ` (${G.shortcutKeyOf('commit')})` : ''}`,
+                        onClick: commit,
+                      }, pending ? h(G.Spinner) : null, t(amendMode ? 'git.amendCommit' : 'git.commit')),
                     )
                   : null,
                 changes.length > 0

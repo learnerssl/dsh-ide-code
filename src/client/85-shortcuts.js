@@ -988,6 +988,12 @@ G.COMMAND_ENTRIES = [
   ['commit', 'palette.commit', 'git', ['提交', 'Git 提交', '提交改动', '提交暂存区']],
 ]
 
+/** 按动作名取展示键位；未绑定返回空串。供按钮 tooltip / 快捷键帮助共用。 */
+G.shortcutKeyOf = function shortcutKeyOf(action) {
+  const entry = (G.SHORTCUTS ?? []).find((item) => item.action === action)
+  return entry === undefined ? '' : G.shortcutKeyText(entry)
+}
+
 /** 渲染一个组合键文案，例如 macOS: ⌘⇧E / 其他: Ctrl+Shift+E。 */
 G.shortcutKeyText = function shortcutKeyText(entry) {
   if (entry === null || entry === undefined) return ''

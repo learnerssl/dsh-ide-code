@@ -801,11 +801,12 @@ G.ChatDock = function ChatDock(props) {
             G.IconButton,
             {
               key: action.key,
-              title: quickDisabled ? quickDisabledHint : t(action.labelKey),
+              title: t(action.labelKey),
               disabled: quickDisabled,
+              disabledReason: quickDisabled ? quickDisabledHint : '',
               onClick: () => props.onQuickPrompt?.(action.prompt),
             },
-            h(G.Icon, { name: { explain: 'sparkles', bug: 'warn', comment: 'pencil', refactor: 'code' }[action.key] ?? 'sparkles', size: 13 }),
+            h(G.Icon, { name: { explain: 'sparkles', bug: 'warn', comment: 'pencil', refactor: 'code', test: 'check' }[action.key] ?? 'sparkles', size: 13 }),
           ))
         : null,
       h(G.IconButton, { title: t('dock.sessions'), onClick: () => props.onOpenSessions?.() }, h(G.Icon, { name: 'history', size: 14 })),

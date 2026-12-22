@@ -104,7 +104,7 @@ const I18N_KEYS = [
   const prompts = vm.runInNewContext(`(${arr})`, { G: { t: enT } })
   const zhT = (key) => zhValues.get(key) ?? key
   const promptsZh = vm.runInNewContext(`(${arr})`, { G: { t: zhT } })
-  check('quick prompts 4 条均有 promptKey 且使用 G.t', prompts.length === 4 && prompts.every((a) => typeof a.prompt === 'string' && a.prompt !== '' && !/[\u4e00-\u9fff]/.test(a.prompt)), JSON.stringify(prompts.map((a) => a.prompt)))
+  check('quick prompts 至少 4 条均有 promptKey 且使用 G.t', prompts.length >= 4 && prompts.every((a) => typeof a.prompt === 'string' && a.prompt !== '' && !/[\u4e00-\u9fff]/.test(a.prompt)), JSON.stringify(prompts.map((a) => a.prompt)))
   check('quick prompts 中文回退仍为中文', promptsZh.every((a) => /[\u4e00-\u9fff]/.test(a.prompt)))
 }
 

@@ -1440,7 +1440,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const chatSource = readFileSync(new URL('../src/client/40-chat.js', import.meta.url), 'utf8')
   const insertSource = readFileSync(new URL('../src/client/58-insert-ref.js', import.meta.url), 'utf8')
   const editorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
-  check('快捷提问单一来源且停靠与内置面板共用', Array.isArray(G3?.IDE_CHAT_QUICK_PROMPTS) && G3.IDE_CHAT_QUICK_PROMPTS.length === 4 && G3.IDE_CHAT_QUICK_PROMPTS.every((a) => a.key && a.labelKey && a.prompt) && chatSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('onQuickPrompt') && appSource.includes('insertQuickPrompt') && appSource.includes('onQuickPrompt: insertQuickPrompt'))
+  check('快捷提问单一来源且停靠与内置面板共用', Array.isArray(G3?.IDE_CHAT_QUICK_PROMPTS) && G3.IDE_CHAT_QUICK_PROMPTS.length >= 4 && G3.IDE_CHAT_QUICK_PROMPTS.every((a) => a.key && a.labelKey && a.prompt) && chatSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('onQuickPrompt') && appSource.includes('insertQuickPrompt') && appSource.includes('onQuickPrompt: insertQuickPrompt'))
   check('停靠快捷提问只注入引用+模板不自动发送', appSource.includes('insertComposerContext(`${text}${prompt}`)') && appSource.includes('G.selectionContextText(reference, selectionForChat.text)') && dockSource.includes("props.activeFile == null") && dockSource.includes("props.workspaceMismatch === true"))
   if (typeof G3?.mentionOfPath === 'function') {
     const wins = G3.isWindowsPlatform

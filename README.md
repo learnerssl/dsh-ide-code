@@ -74,8 +74,9 @@ dsh plugin --profile web add dsh-ide-code@1.18.5
 | Svelte | — | ✓ | Prettier（随包） | ✓ | — |
 | Astro | — | ✓ | — | ✓ | — |
 | Markdown | — | — | Prettier（随包） | — | — |
-| YAML | — | — | Prettier（随包） | — | — |
-| TOML | — | — | — | — | — |
+| YAML | `yaml`（外部） | ✓ | Prettier（随包） | — | ✓ |
+| TOML | `taplo`（外部） | ✓ | `taplo`（外部） | — | ✓ |
+| Objective-C | `clangd`（外部） | ✓ | `clang-format`（外部） | — | ✓ |
 | Go | `gopls`（外部） | ✓ | `gofmt`（外部） | — | ✓ |
 | Java | `jdtls`（外部） | ✓ | `google-java-format`（外部） | — | ✓ |
 | Rust | `rust-analyzer`（外部） | ✓ | `rustfmt`（外部） | — | ✓ |

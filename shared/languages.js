@@ -21,8 +21,9 @@ export const IDE_LANGUAGE_CAPABILITIES = {
   svelte: { label: 'Svelte', highlight: true, lsp: '', format: 'prettier', lint: true, embedded: true, emmet: true, definition: false },
   astro: { label: 'Astro', highlight: true, lsp: '', format: '', lint: true, embedded: true, emmet: true, definition: false },
   markdown: { label: 'Markdown', highlight: true, lsp: '', format: 'prettier', lint: false, embedded: false, emmet: false, definition: false },
-  yaml: { label: 'YAML', highlight: true, lsp: '', format: 'prettier', lint: false, embedded: false, emmet: false, definition: false },
-  toml: { label: 'TOML', highlight: true, lsp: '', format: '', lint: false, embedded: false, emmet: false, definition: false },
+  yaml: { label: 'YAML', highlight: true, lsp: 'yaml', format: 'prettier', lint: true, embedded: false, emmet: false, definition: true },
+  toml: { label: 'TOML', highlight: true, lsp: 'taplo', format: 'taplo', lint: true, embedded: false, emmet: false, definition: true },
+  'objective-c': { label: 'Objective-C', highlight: true, lsp: 'clangd', format: 'clang-format', lint: true, embedded: false, emmet: false, definition: true },
   go: { label: 'Go', highlight: true, lsp: 'gopls', format: 'gofmt', lint: true, embedded: false, emmet: false, definition: true },
   java: { label: 'Java', highlight: true, lsp: 'jdtls', format: 'google-java-format', lint: true, embedded: false, emmet: false, definition: true },
   rust: { label: 'Rust', highlight: true, lsp: 'rust-analyzer', format: 'rustfmt', lint: true, embedded: false, emmet: false, definition: true },
@@ -35,6 +36,7 @@ export const IDE_LANGUAGE_CAPABILITIES = {
   lua: { label: 'Lua', highlight: true, lsp: 'lua-language-server', format: 'stylua', lint: true, embedded: false, emmet: false, definition: true },
   dart: { label: 'Dart', highlight: true, lsp: 'dart', format: '', lint: true, embedded: false, emmet: false, definition: true },
   sql: { label: 'SQL', highlight: true, lsp: 'sqls', format: '', lint: true, embedded: false, emmet: false, definition: true },
+  /* ObjC/ObjC++ 走 clangd；clang-format 同时覆盖两种扩展名。 */
   shell: { label: 'Shell', highlight: true, lsp: 'bash-language-server', format: 'shfmt', lint: true, embedded: false, emmet: false, definition: true },
 }
 
@@ -85,7 +87,7 @@ export const IDE_EXTENSION_LANGUAGE = {
   lex: 'lexon', m3: 'm3', i3: 'm3', mg: 'm3', ig: 'm3', s: 'mips',
   mligo: 'cameligo', aes: 'aes', pp: 'pascal',
   tcpou: 'st', tcdut: 'st', tcgvl: 'st', tcio: 'st',
-  dax: 'msdax', msdax: 'msdax', m: 'objective-c', pas: 'pascal', p: 'pascal',
+  dax: 'msdax', msdax: 'msdax', m: 'objective-c', mm: 'objective-c', pas: 'pascal', p: 'pascal',
   ligo: 'pascaligo', pl: 'perl', pm: 'perl', pla: 'pla', dats: 'postiats', sats: 'postiats', hats: 'postiats',
   pq: 'powerquery', pqm: 'powerquery', proto: 'proto', qs: 'qsharp',
   r: 'r', rhistory: 'r', rmd: 'r', rt: 'r', redis: 'redis', rst: 'restructuredtext',
@@ -125,6 +127,8 @@ export const IDE_LSP_SERVERS = {
   dart: { label: 'Dart Language Server', command: 'dart', args: ['language-server'] },
   sqls: { label: 'sqls', command: 'sqls', args: [] },
   'bash-language-server': { label: 'Bash Language Server', command: 'bash-language-server', args: ['start'] },
+  yaml: { label: 'YAML Language Server', command: 'yaml-language-server', args: ['--stdio'] },
+  taplo: { label: 'Taplo', command: 'taplo', args: ['lsp', 'stdio'] },
   ts: { label: 'TypeScript', builtin: true },
 }
 
@@ -142,6 +146,7 @@ export const IDE_FORMAT_TOOLS = {
   'google-java-format': { label: 'google-java-format', command: 'google-java-format', args: ['-'] },
   rustfmt: { label: 'rustfmt', command: 'rustfmt', args: ['--emit', 'stdout'] },
   'clang-format': { label: 'clang-format', command: 'clang-format', args: [] },
+  taplo: { label: 'Taplo', command: 'taplo', args: ['fmt', '-'] },
   ktlint: { label: 'ktlint', command: 'ktlint', args: ['-F', '--stdin'] },
   'swift-format': { label: 'swift-format', command: 'swift-format', args: [] },
   stylua: { label: 'StyLua', command: 'stylua', args: ['-'] },

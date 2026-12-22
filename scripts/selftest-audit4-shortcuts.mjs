@@ -91,4 +91,24 @@ function makeHarness({ action, focusEditor, handler, activeElement }) {
   }
 }
 
-console.log('PASS 4/4')
+// 快捷键清单与处理器一一对应：清单里新增动作却忘了挂 handler 时，帮助面板会显示但按键无反应
+{
+  const listStart = source.indexOf('G.SHORTCUTS = [')
+  const listEnd = source.indexOf('\n]', listStart)
+  assert.ok(listStart >= 0 && listEnd > listStart, '无法从 85-shortcuts.js 抽取 SHORTCUTS 清单')
+  const list = source.slice(listStart, listEnd)
+  const actions = [...list.matchAll(/\{ action: '([^']+)'/g)].map((match) => match[1])
+  assert.ok(actions.length > 0, 'SHORTCUTS 清单为空')
+
+  const help = fs.readFileSync(path.join(root, 'src/client/90-app.js'), 'utf8')
+  const handlersStart = help.indexOf('const ideShortcutHandlers = useMemo(() => ({')
+  const handlersEnd = help.indexOf('}), [', handlersStart)
+  assert.ok(handlersStart >= 0 && handlersEnd > handlersStart, '无法从 90-app.js 抽取 ideShortcutHandlers')
+  const handlers = help.slice(handlersStart, handlersEnd)
+  for (const action of actions) {
+    assert.ok(handlers.includes(`    ${action}: (`), `快捷键 ${action} 没有对应 handler`)
+    assert.ok(source.includes(`labelKey:`) && help.includes('t(entry.labelKey)'), '快捷键帮助面板未渲染 labelKey')
+  }
+}
+
+console.log('PASS 5/5')

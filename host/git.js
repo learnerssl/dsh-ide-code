@@ -657,23 +657,40 @@ export function register(router, env) {
     return { ok: true }
   })
 
+  /** 当前工作区可见的暂存路径；工作区是仓库子目录时拒绝越界暂存，避免提交混入外部改动。 */
+  async function stagedPathsInScope(ctx) {
+    const stagedRaw = await git(ctx.root, ['diff', '--cached', '--name-only', '--no-renames', '-z'])
+    const stagedPaths = stagedRaw.split('\0').filter((item) => item !== '')
+    if (ctx.prefix !== '') {
+      const outside = stagedPaths.filter((gitPath) => toApiPath(ctx, gitPath) === undefined)
+      if (outside.length > 0) throw badRequest('暂存区包含当前工作区之外的改动，请先取消暂存后再提交')
+    }
+    return stagedPaths
+  }
+
   router.method('git.commit', async (body) => {
     const ctx = await repoContext(env, body)
     if (typeof body.message !== 'string' || body.message.trim() === '') throw badRequest('提交信息不能为空')
     // 先检查暂存区：git commit 在没有暂存内容时只会把提示写到 stdout，直接透传会变成无意义的 "Command failed"
-    const stagedRaw = await git(ctx.root, ['diff', '--cached', '--name-only', '--no-renames', '-z'])
-    const stagedPaths = stagedRaw.split('\0').filter((item) => item !== '')
-    if (ctx.prefix !== '') {
-      /* 工作区只是仓库子目录：git commit 会提交整个 index，先拒绝混入工作区外的暂存改动，避免越界提交。 */
-      const outside = stagedPaths.filter((gitPath) => toApiPath(ctx, gitPath) === undefined)
-      if (outside.length > 0) throw badRequest('暂存区包含当前工作区之外的改动，请先取消暂存后再提交')
-    }
+    const stagedPaths = await stagedPathsInScope(ctx)
     if (stagedPaths.length === 0) {
       /* merge 进行中允许解决冲突后工作树/索引与第一父完全一致（暂存区 diff 为空）时完成 merge commit。 */
       const mergeHead = (await git(ctx.root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')).trim()
       if (mergeHead === '') throw new ApiError('nothing-staged', '没有已暂存的改动：请先在「未暂存」里点 + 暂存，或点击「全部暂存」后再提交', 400)
     }
     const stdout = await git(ctx.root, ['commit', '-m', body.message])
+    return { ok: true, output: stdout.trim().slice(0, 4000) }
+  })
+
+  /** 修改上一次提交：message 为空时沿用原提交信息，已有暂存改动会一并进入该提交。 */
+  router.method('git.amendCommit', async (body) => {
+    const ctx = await repoContext(env, body)
+    const hasHead = await git(ctx.root, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false)
+    if (!hasHead) throw new ApiError('no-commit', '当前分支还没有提交，无法修改上一次提交', 400)
+    await stagedPathsInScope(ctx)
+    const message = typeof body.message === 'string' ? body.message.trim() : ''
+    const args = message === '' ? ['commit', '--amend', '--no-edit'] : ['commit', '--amend', '-m', message]
+    const stdout = await git(ctx.root, args)
     return { ok: true, output: stdout.trim().slice(0, 4000) }
   })
 

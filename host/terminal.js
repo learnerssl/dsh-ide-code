@@ -280,6 +280,8 @@ class TerminalSession {
     if (this.broadcastCount <= 3) {
       debugLog('pty-broadcast', { id: this.id, n: this.broadcastCount, type: payload?.type, subscribers: this.subscribers.size, bytes: typeof payload?.data === 'string' ? payload.data.length : null })
     }
+    /* 每帧只序列化一次；数十个订阅者共享同一份 JSON，SSE 再免去 parse/stringify 往返。 */
+    const raw = JSON.stringify(payload)
     for (const connection of this.subscribers) {
       try {
         if (connection.readyState !== WS_OPEN) {
@@ -290,7 +292,7 @@ class TerminalSession {
           this.dropSubscriber(connection)
           continue
         }
-        wsJson(connection, payload)
+        connection.send(raw)
         if ((connection.bufferedAmount ?? 0) >= MAX_WS_BUFFERED_BYTES) this.dropSubscriber(connection)
       } catch {
         this.dropSubscriber(connection)
@@ -682,28 +684,31 @@ export function register(router, env) {
         else close()
       } catch {}
     }
+    const emitRaw = (raw) => {
+      if (stopped) return
+      if (res !== undefined && res !== null && typeof res.write === 'function') {
+        writeSseFrame(res, `data: ${raw}\n\n`, dropStream)
+        return
+      }
+      let event
+      try {
+        event = JSON.parse(String(raw))
+      } catch {
+        return
+      }
+      try {
+        send(event)
+      } catch {
+        dropStream()
+      }
+    }
     adapter = {
       readyState: WS_OPEN,
       get bufferedAmount() {
         return res?.writableLength ?? 0
       },
-      send(raw) {
-        if (stopped) return
-        let event
-        try {
-          event = JSON.parse(String(raw))
-        } catch {
-          return
-        }
-        if (res !== undefined && res !== null && typeof res.write === 'function') {
-          writeSseFrame(res, `data: ${JSON.stringify(event)}\n\n`, dropStream)
-          return
-        }
-        try {
-          send(event)
-        } catch {
-          dropStream()
-        }
+      send(value) {
+        emitRaw(typeof value === 'string' ? value : JSON.stringify(value))
       },
       close() {
         if (stopped) return

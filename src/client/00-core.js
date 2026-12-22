@@ -16,6 +16,7 @@ G.IDE_CHAT_QUICK_PROMPTS = [
   { key: 'bug', labelKey: 'chat.quickBug', get prompt() { return G.t('chat.quickBugPrompt') } },
   { key: 'comment', labelKey: 'chat.quickComment', get prompt() { return G.t('chat.quickCommentPrompt') } },
   { key: 'refactor', labelKey: 'chat.quickRefactor', get prompt() { return G.t('chat.quickRefactorPrompt') } },
+  { key: 'test', labelKey: 'chat.quickTest', get prompt() { return G.t('chat.quickTestPrompt') } },
 ]
 /** 从哪个工作区点进来的（工作区菜单/节点按钮写入，App 启动时消费）。 */
 G.pendingEntryWorkspace = null
@@ -462,6 +463,12 @@ const DICT_ZH = {
   'git.commitPlaceholder': '提交信息（Ctrl+Enter 提交）',
   'git.commitPlaceholderMac': '提交信息（⌘Enter 提交）',
   'git.commit': '提交',
+  'git.amend': '修订',
+  'git.amendCancel': '取消修订',
+  'git.amendCommit': '修订提交',
+  'git.amendHint': '把已暂存改动合入上一次提交',
+  'git.amendCancelHint': '退出修订，回到普通提交',
+  'git.amendPlaceholder': '修订提交信息（留空沿用原信息）',
   'git.stageAll': '全部暂存',
   'git.unstageAll': '全部取消暂存',
   'git.noStagedHint': '没有已暂存的改动：点改动行右侧的 + 暂存，或点标题栏的「全部暂存」后再提交',
@@ -662,6 +669,7 @@ const DICT_ZH = {
   'chat.quickBug': '查找潜在问题',
   'chat.quickComment': '补充注释',
   'chat.quickRefactor': '重构建议',
+  'chat.quickTest': '生成测试',
   'chat.contextLabel': '上下文',
   'chat.ctxFile': '当前文件',
   'chat.ctxSelection': '选中代码',
@@ -766,6 +774,7 @@ const DICT_ZH = {
   'chat.quickBugPrompt': '请检查我提供的这段代码可能存在的问题（bug、边界条件、性能、可读性），并给出修改建议。',
   'chat.quickCommentPrompt': '请为我提供的这段代码补充简洁清晰的中文注释，直接给出注释后的完整代码。',
   'chat.quickRefactorPrompt': '请给出我提供的这段代码的重构建议，并给出重构后的完整代码。',
+  'chat.quickTestPrompt': '请为我提供的这段代码编写测试：覆盖主要路径、边界条件和失败分支，给出可直接运行的完整测试代码。',
   'chat.notReady': '未就绪',
   'chat.emptyReply': '（模型没有返回内容）',
   'chat.stopped': '（已停止）',
@@ -1164,6 +1173,12 @@ const DICT_EN = {
   'git.commitPlaceholder': 'Commit message (Ctrl+Enter to commit)',
   'git.commitPlaceholderMac': 'Commit message (⌘Enter to commit)',
   'git.commit': 'Commit',
+  'git.amend': 'Amend',
+  'git.amendCancel': 'Cancel amend',
+  'git.amendCommit': 'Amend commit',
+  'git.amendHint': 'Fold staged changes into the previous commit',
+  'git.amendCancelHint': 'Leave amend mode and return to normal commit',
+  'git.amendPlaceholder': 'New commit message (leave empty to keep the original)',
   'git.stageAll': 'Stage all changes',
   'git.unstageAll': 'Unstage all changes',
   'git.noStagedHint': 'Nothing staged yet: click + on a change row, or use "Stage all" in the panel header before committing',
@@ -1364,6 +1379,7 @@ const DICT_EN = {
   'chat.quickBug': 'Find issues',
   'chat.quickComment': 'Add comments',
   'chat.quickRefactor': 'Refactor ideas',
+  'chat.quickTest': 'Generate tests',
   'chat.contextLabel': 'Context',
   'chat.ctxFile': 'Current file',
   'chat.ctxSelection': 'Selection',
@@ -1468,6 +1484,7 @@ const DICT_EN = {
   'chat.quickBugPrompt': 'Review the code I provided for potential issues (bugs, edge cases, performance, readability) and suggest fixes.',
   'chat.quickCommentPrompt': 'Add concise, clear comments to the code I provided and return the full commented code.',
   'chat.quickRefactorPrompt': 'Suggest a refactor for the code I provided and return the full refactored code.',
+  'chat.quickTestPrompt': 'Write tests for the code I provided: cover the main path, edge cases, and failure branches, and return complete runnable test code.',
   'chat.notReady': 'Not ready',
   'chat.emptyReply': '(The model returned no content)',
   'chat.stopped': '(Stopped)',
@@ -2766,9 +2783,9 @@ html[data-platform=darwin][data-fullscreen] .ide-titlebar{height:44px;padding-le
 .ide-panel-body{flex:1 1 auto;overflow:auto;min-height:0}
 .ide-iconbtn{width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:var(--ide-text-dim);
   display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto}
-.ide-iconbtn:hover{background:var(--ide-hover);color:var(--ide-text)}
+.ide-iconbtn:hover:not([aria-disabled="true"]){background:var(--ide-hover);color:var(--ide-text)}
 .ide-iconbtn[data-active]{background:var(--ide-active);color:var(--ide-text)}
-.ide-iconbtn:disabled{opacity:.4;cursor:default}
+.ide-iconbtn:disabled,.ide-iconbtn[aria-disabled="true"]{opacity:.4;cursor:default}
 .ide-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:7px;cursor:pointer;
   border:1px solid var(--ide-border-strong);background:var(--ide-layer2);color:var(--ide-text);font-size:12px;white-space:nowrap}
 .ide-btn:hover{border-color:var(--ide-accent);color:var(--ide-text)}
@@ -3451,15 +3468,21 @@ G.installHoverTips = function installHoverTips() {
 /* ── 基础控件（React 元素，无第三方依赖） ───────────────────────────────── */
 /** 小图标按钮。 */
 G.IconButton = function IconButton(props) {
+  /* 软禁用：需要让键盘/读屏用户知道「为什么不可用」时，不用原生 disabled（它不可聚焦、
+     读屏也不会读出原因），改为 aria-disabled + tabIndex，点击仍走守卫逻辑。 */
+  const softDisabled = props.disabled === true && typeof props.disabledReason === 'string' && props.disabledReason !== ''
+  const title = softDisabled ? props.disabledReason : props.title
   return h(
     'button',
     {
       type: 'button',
       className: G.cls('ide-iconbtn', props.className),
-      title: props.title,
-      'aria-label': props.title,
-      disabled: props.disabled,
-      onClick: props.onClick,
+      title,
+      'aria-label': title,
+      'aria-disabled': softDisabled ? 'true' : undefined,
+      disabled: softDisabled ? undefined : props.disabled,
+      tabIndex: softDisabled ? 0 : props.tabIndex,
+      onClick: softDisabled ? undefined : props.onClick,
       style: props.style,
     },
     props.children,

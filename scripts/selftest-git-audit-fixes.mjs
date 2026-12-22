@@ -197,7 +197,34 @@ try {
   const fv = await call(router, 'git.fileVersion', { root: fvRoot, hash: fvHash, path: 'gbk.txt' })
   check('git.fileVersion 非 UTF-8 内容返回 notUtf8 且不给乱码', fv.notUtf8 === true && fv.text === '' && fv.binary !== true, JSON.stringify(fv))
 
-  /* ── 6. abort signal 触发时杀掉 git 子进程树（git() / gitSpawn()） ── */
+  /* ── 6. amend 只重写 HEAD：message 为空沿用原信息，新 message 替换，提交数不变 ── */
+  console.log('git.amendCommit rewrites HEAD only')
+  const amendRoot = join(temp, 'amend-repo')
+  initRepo(amendRoot)
+  await projects.open(amendRoot)
+  writeFileSync(join(amendRoot, 'b.txt'), 'b\n')
+  runGit(amendRoot, ['add', 'b.txt'])
+  const amendCount = runGit(amendRoot, ['rev-list', '--count', 'HEAD'])
+  const amend1 = await tryCall(call(router, 'git.amendCommit', { root: amendRoot, message: 'revised subject' }))
+  const subject1 = runGit(amendRoot, ['log', '-1', '--format=%s'])
+  const files1 = runGit(amendRoot, ['show', '--name-only', '--format=', 'HEAD'])
+  check('amend 改写 HEAD 提交信息并保持提交数', amend1.error === null && subject1 === 'revised subject' && runGit(amendRoot, ['rev-list', '--count', 'HEAD']) === amendCount && files1.split('\n').includes('b.txt'), amend1.error?.message ?? JSON.stringify({ subject1, files1 }))
+
+  writeFileSync(join(amendRoot, 'c.txt'), 'c\n')
+  runGit(amendRoot, ['add', 'c.txt'])
+  const amend2 = await tryCall(call(router, 'git.amendCommit', { root: amendRoot, message: '' }))
+  const subject2 = runGit(amendRoot, ['log', '-1', '--format=%s'])
+  const files2 = runGit(amendRoot, ['show', '--name-only', '--format=', 'HEAD'])
+  check('amend 空 message 沿用原信息且带上新暂存', amend2.error === null && subject2 === 'revised subject' && files2.split('\n').includes('c.txt') && runGit(amendRoot, ['rev-list', '--count', 'HEAD']) === amendCount, amend2.error?.message ?? JSON.stringify({ subject2, files2 }))
+
+  const noHeadRoot = join(temp, 'amend-no-head')
+  mkdirSync(noHeadRoot, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: noHeadRoot })
+  await projects.open(noHeadRoot)
+  const amend3 = await caught(call(router, 'git.amendCommit', { root: noHeadRoot, message: 'x' }))
+  check('无 HEAD 时 amend 返回 no-commit', amend3 !== null && amend3.code === 'no-commit', amend3?.message)
+
+  /* ── 7. abort signal 触发时杀掉 git 子进程树（git() / gitSpawn()） ── */
   console.log('git abort signal kills process tree')
   const gitSource = readFileSync(new URL('../host/git.js', import.meta.url), 'utf8')
   function extractSource(marker) {

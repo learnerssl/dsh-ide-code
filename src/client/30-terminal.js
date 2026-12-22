@@ -897,17 +897,28 @@ function IdeTerminalView(props) {
             const reader = response.body.getReader()
             const decoder = new TextDecoder()
             let buffer = ''
+            let pendingCR = ''
+            /* 只追加已归一化文本、每轮最多一次 slice：长会话下避免整段 buffer 的反复替换与拷贝。 */
+            const append = (text) => {
+              const combined = pendingCR + text
+              pendingCR = ''
+              if (combined.endsWith('\r')) {
+                pendingCR = '\r'
+                buffer += combined.slice(0, -1).replace(/\r\n/g, '\n')
+                return
+              }
+              buffer += combined.replace(/\r\n/g, '\n')
+            }
             for (;;) {
               const { value, done } = await reader.read()
               if (!isCurrent()) return
               if (done) break
-              buffer += decoder.decode(value, { stream: true })
-              /* SSE 以 \n\n 分隔事件；标准 CRLF 行尾先归一，跨 chunk 残留的 \r 下次同样会被替换 */
-              buffer = buffer.replace(/\r\n/g, '\n')
+              append(decoder.decode(value, { stream: true }))
+              let consumed = 0
               let index
-              while ((index = buffer.indexOf('\n\n')) >= 0) {
-                const chunk = buffer.slice(0, index)
-                buffer = buffer.slice(index + 2)
+              while ((index = buffer.indexOf('\n\n', consumed)) >= 0) {
+                const chunk = buffer.slice(consumed, index)
+                consumed = index + 2
                 for (const line of chunk.split('\n')) {
                   if (!line.startsWith('data: ')) continue
                   let event
@@ -920,6 +931,7 @@ function IdeTerminalView(props) {
                   handleStreamEvent(event)
                 }
               }
+              if (consumed > 0) buffer = buffer.slice(consumed)
             }
             if (isCurrent()) {
               setConnected(false)

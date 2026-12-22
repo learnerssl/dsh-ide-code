@@ -1552,7 +1552,7 @@ test('编辑器内联诊断能力覆盖全部外部 LSP 语言与内嵌语言', 
   for (const language of ['html', 'vue', 'svelte', 'astro']) {
     assert.deepEqual(caps(language), { local: false, lsp: false, embedded: true, any: true }, language)
   }
-  for (const language of ['css', 'scss', 'json', 'markdown', 'yaml', 'toml']) {
+  for (const language of ['css', 'scss', 'json', 'markdown']) {
     assert.equal(caps(language).any, false, `${language} 没有诊断能力`)
   }
 })

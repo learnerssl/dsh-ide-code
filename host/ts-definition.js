@@ -21,7 +21,19 @@ function inside(root, target) {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
 }
 
-function realPathOf(target) {
+function realPathOf(target, memo) {
+  if (memo !== undefined) {
+    const key = String(target)
+    if (memo.real.has(key)) return memo.real.get(key)
+    let value
+    try {
+      value = realpathSync(target)
+    } catch {
+      value = undefined
+    }
+    memo.real.set(key, value)
+    return value
+  }
   try {
     return realpathSync(target)
   } catch {
@@ -29,8 +41,8 @@ function realPathOf(target) {
   }
 }
 
-function insideReal(rootReal, target) {
-  const real = realPathOf(target)
+function insideReal(rootReal, target, memo) {
+  const real = realPathOf(target, memo)
   return real !== undefined && inside(rootReal, real) ? real : undefined
 }
 
@@ -57,34 +69,38 @@ function compilerOptions(root) {
   }
 }
 
-function allowedReadPath(realRoot, realLibDir, fileName) {
-  const real = realPathOf(fileName)
+function allowedReadPath(realRoot, realLibDir, fileName, memo) {
+  const real = realPathOf(fileName, memo)
   if (real === undefined) return undefined
   return inside(realRoot, real) || inside(realLibDir, real) ? real : undefined
 }
 
-function readAllowed(realRoot, realLibDir, fileName) {
-  const real = allowedReadPath(realRoot, realLibDir, fileName)
+function readAllowed(realRoot, realLibDir, fileName, memo) {
+  const real = allowedReadPath(realRoot, realLibDir, fileName, memo)
   if (real === undefined) return undefined
+  if (memo !== undefined && memo.text.has(real)) return memo.text.get(real)
+  let text
   try {
-    return ts.sys.readFile(real)
+    text = ts.sys.readFile(real)
   } catch {
-    return undefined
+    text = undefined
   }
+  if (memo !== undefined) memo.text.set(real, text)
+  return text
 }
 
-function collectScriptFiles(realRoot, realLibDir, currentAbsolute, currentContent, options) {
+function collectScriptFiles(realRoot, realLibDir, currentAbsolute, currentContent, options, memo) {
   const virtual = new Map([[currentAbsolute, currentContent], [GLOBALS_FILE, GLOBALS_TEXT]])
   const scriptFiles = [currentAbsolute, GLOBALS_FILE]
   const seen = new Set(scriptFiles)
   const queue = [currentAbsolute]
   const resolutionHost = {
-    fileExists: (fileName) => virtual.has(resolve(fileName)) || allowedReadPath(realRoot, realLibDir, fileName) !== undefined,
-    readFile: (fileName) => virtual.get(resolve(fileName)) ?? readAllowed(realRoot, realLibDir, fileName),
+    fileExists: (fileName) => virtual.has(resolve(fileName)) || allowedReadPath(realRoot, realLibDir, fileName, memo) !== undefined,
+    readFile: (fileName) => virtual.get(resolve(fileName)) ?? readAllowed(realRoot, realLibDir, fileName, memo),
   }
   while (queue.length > 0 && seen.size <= 40) {
     const file = queue.shift()
-    const text = virtual.get(file) ?? readAllowed(realRoot, realLibDir, file)
+    const text = virtual.get(file) ?? readAllowed(realRoot, realLibDir, file, memo)
     if (typeof text !== 'string') continue
     let pre = null
     try {
@@ -99,7 +115,7 @@ function collectScriptFiles(realRoot, realLibDir, currentAbsolute, currentConten
         const resolved = resolution.resolvedModule?.resolvedFileName
         if (typeof resolved !== 'string' || resolved === '') continue
         /* 模块解析结果可能经根内软链指向根外：按 realpath 后再围栏。 */
-        const key = insideReal(realRoot, resolved)
+        const key = insideReal(realRoot, resolved, memo)
         if (key === undefined) continue
         if (seen.has(key)) continue
         seen.add(key)
@@ -117,12 +133,14 @@ export async function tsDefinition(body, env) {
   if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
   const project = env.projects.ensure(body.root)
   const root = project.root
-  const realRoot = realPathOf(root) ?? root
+  /* 单次定义请求内复用 realpath / 文件内容；同一文件会被 TS 语言服务反复读取。 */
+  const memo = { real: new Map(), text: new Map() }
+  const realRoot = realPathOf(root, memo) ?? root
   const rawPath = typeof body.path === 'string' ? body.path : ''
   if (rawPath === '') throw badRequest('path is required')
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
-  const realAbsolute = realPathOf(absolute)
+  const realAbsolute = realPathOf(absolute, memo)
   if (realAbsolute !== undefined && !inside(realRoot, realAbsolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const canonicalAbsolute = realAbsolute ?? absolute
   const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''
@@ -143,19 +161,19 @@ export async function tsDefinition(body, env) {
 
   const options = compilerOptions(realRoot)
   const libDir = dirname(ts.getDefaultLibFilePath(options))
-  const realLibDir = realPathOf(libDir) ?? libDir
-  const { scriptFiles, virtual } = collectScriptFiles(realRoot, realLibDir, canonicalAbsolute, content, options)
+  const realLibDir = realPathOf(libDir, memo) ?? libDir
+  const { scriptFiles, virtual } = collectScriptFiles(realRoot, realLibDir, canonicalAbsolute, content, options, memo)
   const canonicalize = (fileName) => {
     const resolved = resolve(fileName)
     if (virtual.has(resolved)) return resolved
-    return realPathOf(resolved) ?? resolved
+    return realPathOf(resolved, memo) ?? resolved
   }
   const host = {
     getScriptFileNames: () => scriptFiles,
     getScriptVersion: (fileName) => (virtual.has(canonicalize(fileName)) ? '1' : '0'),
     getScriptSnapshot: (fileName) => {
       const key = canonicalize(fileName)
-      const text = virtual.get(key) ?? readAllowed(realRoot, realLibDir, key)
+      const text = virtual.get(key) ?? readAllowed(realRoot, realLibDir, key, memo)
       if (text === undefined) return undefined
       return ts.ScriptSnapshot.fromString(text)
     },
@@ -165,25 +183,25 @@ export async function tsDefinition(body, env) {
     fileExists: (fileName) => {
       const key = canonicalize(fileName)
       if (virtual.has(key)) return true
-      const real = allowedReadPath(realRoot, realLibDir, key)
+      const real = allowedReadPath(realRoot, realLibDir, key, memo)
       return real !== undefined && ts.sys.fileExists(real)
     },
     readFile: (fileName) => {
       const key = canonicalize(fileName)
-      return virtual.get(key) ?? readAllowed(realRoot, realLibDir, key)
+      return virtual.get(key) ?? readAllowed(realRoot, realLibDir, key, memo)
     },
     readDirectory: (rootDir, extensions, excludes, includes, depth) => {
-      const realDir = allowedReadPath(realRoot, realLibDir, rootDir)
+      const realDir = allowedReadPath(realRoot, realLibDir, rootDir, memo)
       if (realDir === undefined) return []
       return ts.sys.readDirectory(realDir, extensions, excludes, includes, depth)
-        .filter((fileName) => allowedReadPath(realRoot, realLibDir, fileName) !== undefined)
+        .filter((fileName) => allowedReadPath(realRoot, realLibDir, fileName, memo) !== undefined)
     },
     directoryExists: (directoryName) => {
-      const real = allowedReadPath(realRoot, realLibDir, directoryName)
+      const real = allowedReadPath(realRoot, realLibDir, directoryName, memo)
       return real !== undefined && ts.sys.directoryExists(real)
     },
     getDirectories: (directoryName) => {
-      const real = allowedReadPath(realRoot, realLibDir, directoryName)
+      const real = allowedReadPath(realRoot, realLibDir, directoryName, memo)
       return real === undefined ? [] : ts.sys.getDirectories(real)
     },
     getCanonicalFileName: (fileName) => canonicalize(fileName),
@@ -212,7 +230,7 @@ export async function tsDefinition(body, env) {
   for (const definition of definitions) {
     if (definition === null || definition === undefined) continue
     const resolvedName = resolve(definition.fileName)
-    const fileName = realPathOf(resolvedName)
+    const fileName = realPathOf(resolvedName, memo)
     if (fileName === undefined) continue
     const internalFile = inside(realRoot, fileName)
     const libFile = !internalFile && inside(realLibDir, fileName)
