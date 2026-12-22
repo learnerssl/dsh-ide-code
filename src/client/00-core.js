@@ -612,6 +612,7 @@ const DICT_ZH = {
   'editor.pipelineSaveAnyway': '仍然保存',
   'editor.pipelineSaveAnywayHint': '本次忽略自检',
   'editor.pipelineExisting': '自检发现 {count} 处既有问题（不是本次改动引入的），已放行保存',
+  'editor.pipelineUnchecked': '语义诊断未返回结论（语言服务未安装或仍在索引），本次保存未做语义检查。',
   'editor.pipelineNextError': '下一条',
   'editor.pipelineNextErrorHint': '跳到下一处错误',
   'editor.close': '关闭',
@@ -672,6 +673,8 @@ const DICT_ZH = {
   'status.cap.none': '语法高亮与正则定义搜索',
   'status.languageMissing': '未连接语义服务',
   'status.languageMissingHint': '该语言需要外部语言服务，但当前未安装或未配置。',
+  'status.languageUnchecked': '未检查',
+  'status.languageUncheckedHint': '上次保存自检没有拿到语义诊断结论（服务未就绪或仍在索引）。',
   'lspGuide.title': '语言服务未连接',
   'lspGuide.titleUnsupported': '暂未接入语义语言服务',
   'lspGuide.current': '当前语言：{language}',
@@ -1281,6 +1284,7 @@ const DICT_EN = {
   'editor.pipelineSaveAnyway': 'Save anyway',
   'editor.pipelineSaveAnywayHint': 'Ignore this check',
   'editor.pipelineExisting': 'Self-check found {count} pre-existing issue(s) not introduced by this change; saved anyway',
+  'editor.pipelineUnchecked': 'Semantic diagnostics returned no verdict (language server missing or still indexing); this save was not semantically checked.',
   'editor.pipelineNextError': 'Next error',
   'editor.pipelineNextErrorHint': 'Jump to the next error',
   'editor.close': 'Close',
@@ -1341,6 +1345,8 @@ const DICT_EN = {
   'status.cap.none': 'syntax highlighting and regex definition search',
   'status.languageMissing': 'language server missing',
   'status.languageMissingHint': 'This language needs an external language server, but none is installed or configured.',
+  'status.languageUnchecked': 'Unchecked',
+  'status.languageUncheckedHint': 'The last save self-check got no semantic diagnostics (server not ready or still indexing).',
   'lspGuide.title': 'Language server not connected',
   'lspGuide.titleUnsupported': 'No semantic language server yet',
   'lspGuide.current': 'Current language: {language}',
@@ -2247,6 +2253,8 @@ G.savePipeline = {
       }
     }
     /* 跑一遍三路自检，返回 [{line,column,message}]（只收 severity === 1）。 */
+    /* 语义通道没给出可信结论（超时 / 索引中 / 缺服务）时置位：空列表不能当「干净」上报。 */
+    let unchecked = false
     const collect = async (text) => {
       const found = []
       const severityErrors = (list, source) => {
@@ -2284,6 +2292,7 @@ G.savePipeline = {
       if (IDE_PIPELINE_LSP_LANGUAGES.has(language)) {
         try {
           const result = await G.api('lsp.diagnostics', { root, path, language, content: text })
+          if (result?.checked === false) unchecked = true
           const list = Array.isArray(result?.diagnostics) ? result.diagnostics : []
           /* php -l 通过时，intelephense 的「纯语法错」一律不可信：它解析整篇时会把
              `<script>` 里的 JS 一起读，遇到 `{list:"<?php … ?>"}` 这种对象字面量就报
@@ -2294,7 +2303,8 @@ G.savePipeline = {
             : list
           severityErrors(usable, 'lsp')
         } catch {
-          /* ignore */
+          /* 通道不可用（缺服务 / 索引中 503）：没有结论，标未检查 */
+          unchecked = true
         }
       }
       if (IDE_PIPELINE_EMBEDDED_LANGUAGES.has(language)) {
@@ -2336,7 +2346,7 @@ G.savePipeline = {
       && this.previewed(root, path) !== true
       ? { changedLines, total }
       : null
-    return { content, original, errors, existing, changedLines, preview }
+    return { content, original, errors, existing, changedLines, preview, unchecked }
   },
   /** 预览阈值：行数绝对量与占全文比例，都可在 localStorage 里覆盖（0 表示关掉预览）。 */
   previewLines() {

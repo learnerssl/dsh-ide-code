@@ -129,7 +129,7 @@ async function resolveLaunch(language, root, config, allowInstall) {
   if (override !== null && typeof override.command === 'string' && override.command.trim() !== '') {
     const exe = resolveExecutable(override.command, root)
     if (exe === '') throw missingServer(language, server, lspConfigPath())
-    return { server, exe, args: argsOf(spec, override, server), kind: 'configured', initializationOptions: override.initializationOptions }
+    return { server, exe, args: argsOf(spec, override, server), kind: 'configured', initializationOptions: override.initializationOptions, settings: override.settings ?? null }
   }
   if (Array.isArray(spec.bundled)) {
     const entry = serverEntry(server)
@@ -138,12 +138,12 @@ async function resolveLaunch(language, root, config, allowInstall) {
       await ensureServer(server, entry)
     }
     if (!(await fileExists(entry))) throw missingServer(language, server, lspConfigPath())
-    return { server, exe: process.execPath, args: [entry, ...argsOf(spec, override, server)], kind: 'bundled', initializationOptions: override?.initializationOptions }
+    return { server, exe: process.execPath, args: [entry, ...argsOf(spec, override, server)], kind: 'bundled', initializationOptions: override?.initializationOptions, settings: override?.settings ?? null }
   }
   const command = override !== null && typeof override.command === 'string' && override.command.trim() !== '' ? override.command : spec.command
   const exe = resolveExecutable(command, root)
   if (exe === '') throw missingServer(language, server, lspConfigPath())
-  return { server, exe, args: argsOf(spec, override, server), kind: 'system', initializationOptions: override?.initializationOptions }
+  return { server, exe, args: argsOf(spec, override, server), kind: 'system', initializationOptions: override?.initializationOptions, settings: override?.settings ?? null }
 }
 
 async function fileExists(file) {
@@ -193,10 +193,12 @@ async function ensureServer(server, entry = serverEntry(server)) {
 }
 
 class JsonRpcClient {
-  constructor(child, root, name) {
+  constructor(child, root, name, settings = null) {
     this.child = child
     this.root = root
     this.name = name
+    /* 用户配置的 settings：服务端发 workspace/configuration 时原样下发（sqls 靠它拿连接配置）。 */
+    this.settings = settings
     this.buffer = Buffer.alloc(0)
     this.nextId = 1
     this.pending = new Map()
@@ -303,7 +305,12 @@ class JsonRpcClient {
       let result = null
       if (message.method === 'workspace/configuration') {
         const items = Array.isArray(message.params?.items) ? message.params.items : []
-        result = items.map(() => null)
+        const settings = this.settings
+        result = items.map((item) => {
+          if (settings === null || settings === undefined) return null
+          const section = typeof item?.section === 'string' ? item.section : ''
+          return section === '' ? settings : (settings[section] ?? null)
+        })
       } else if (message.method === 'workspace/workspaceFolders') {
         result = [{ uri: pathToFileURL(this.root).href, name: this.root.split(sep).filter(Boolean).at(-1) ?? 'workspace' }]
       } else if (message.method === 'client/registerCapability' || message.method === 'window/workDoneProgress/create') {
@@ -524,7 +531,7 @@ async function startSession(root, language, launch, key, isCancelled = () => fal
     env: { ...process.env, PYTHONUNBUFFERED: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  const rpc = new JsonRpcClient(child, root, server)
+  const rpc = new JsonRpcClient(child, root, server, launch.settings ?? null)
   const exited = new Promise((resolvePromise) => {
     let settled = false
     const finish = () => {
@@ -600,6 +607,7 @@ function sessionKey(root, language, launch) {
     launch.args,
     launch.kind,
     launch.initializationOptions ?? null,
+    launch.settings ?? null,
   ])}`
 }
 
@@ -1628,11 +1636,13 @@ async function workspaceSymbols(body, env) {
   const candidates = requestedLanguage !== ''
     ? [requestedLanguage]
     : await detectedWorkspaceLanguages(root)
+  let missing = ''
   for (const language of candidates) {
     let session
     try {
       session = await getSession(root, language)
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'lsp-missing' && missing === '') missing = error.message
       continue
     }
     try {
@@ -1652,6 +1662,8 @@ async function workspaceSymbols(body, env) {
     source: 'fallback',
     language: candidates[0] ?? '',
     server: '',
+    /* 文本兜底扫不到该语言时，明说「缺服务」而不是返回空列表让用户以为没符号。 */
+    hint: fallback.symbols.length === 0 && missing !== '' ? missing : '',
   }
 }
 
@@ -1845,7 +1857,10 @@ async function diagnostics(body, env) {
       retireDiagnosticsSession(context.session)
     }
     const diagnostics = dropAnnotationNoise(diagnosticsOf(context.root, raw), context.content)
-    return { diagnostics, language: context.language, server: context.server }
+    /* 零诊断也可能只是「没等到针对当前内容的推送」——trusted 只在新推送为空且过稳定窗时成立。
+       checked=false 让客户端显示「未检查」，而不是把空列表当成干净。 */
+    const checked = trusted === true || raw.length > 0
+    return { diagnostics, language: context.language, server: context.server, checked }
   } finally {
     context.release()
   }

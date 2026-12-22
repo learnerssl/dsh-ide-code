@@ -897,6 +897,8 @@ G.IdeApp = function IdeApp(props) {
   const [pipelinePrefs, setPipelinePrefs] = useState(() => (typeof G.savePipeline?.read === 'function' ? G.savePipeline.read() : { format: true, lint: true }))
   /* 当前工作区的语言服务状态：状态栏据此提示「仅高亮 / 缺哪个服务」，不静默降级 */
   const [languageStatus, setLanguageStatus] = useState(null)
+  /* 上次保存自检没有拿到语义结论的文件路径：状态栏据此标「未检查」，空列表不能当干净 */
+  const [uncheckedPath, setUncheckedPath] = useState(null)
   /* 编辑器显示偏好（字号 / 自动换行 / Tab 宽度）：状态栏点开弹层修改，存 localStorage */
   const [editorPrefs, setEditorPrefs] = useState(() => (typeof G.editorPrefs?.read === 'function' ? G.editorPrefs.read() : { fontSize: 13, wordWrap: false, tabSize: null }))
   const [definitionPicker, setDefinitionPicker] = useState(null)
@@ -1985,8 +1987,13 @@ G.IdeApp = function IdeApp(props) {
       tone = 'warn'
       text = `${text} · ${t('status.languageFormatter', { tool: formatterText })}`
     }
+    if (uncheckedPath !== null && uncheckedPath === tab.path) {
+      text = `${text} · ${t('status.languageUnchecked')}`
+      semanticLine = `${semanticLine} ${t('status.languageUncheckedHint')}`
+      tone = 'warn'
+    }
     return { text, detail: `${semanticLine} ${formatterLine}`, tone, language }
-  }, [activeTab, t])
+  }, [activeTab, t, uncheckedPath])
 
   /** 语言服务状态栏 / 跳转失败共用入口：已就绪只给提示，缺失或未接入时打开安装引导。 */
   const openLspGuide = useCallback(async (languageArg, silentReady = false) => {
@@ -2653,7 +2660,10 @@ G.IdeApp = function IdeApp(props) {
       setBanner(dockerHint)
     } else if (prepared.existing > 0) {
       setBanner(G.translate('editor.pipelineExisting', { count: prepared.existing }))
+    } else if (prepared.unchecked === true) {
+      setBanner(G.translate('editor.pipelineUnchecked'))
     }
+    setUncheckedPath(prepared.unchecked === true ? path : null)
   }, [project, saveFile, saveMergeTab, setModal, setBanner, saveRegardless])
 
   /* 流水线预览确认：记下这个文件已看过，之后直接按流水线保存 */
@@ -4817,7 +4827,9 @@ G.IdeApp = function IdeApp(props) {
     const truncated = value !== null && value !== undefined && value.truncated === true
     setPicker((current) => {
       if (current === null || current === undefined || current.kind !== 'symbols') return current
-      return { ...current, items, loading: false, truncated }
+      /* 服务缺失时宿主回 hint：空列表要说明「需装语言服务」，别让用户以为项目没符号。 */
+      const hint = items.length === 0 && typeof value?.hint === 'string' && value.hint !== '' ? value.hint : undefined
+      return { ...current, items, loading: false, truncated, noticeText: hint }
     })
   }, [cancelSymbolSearch])
 
@@ -4834,7 +4846,7 @@ G.IdeApp = function IdeApp(props) {
     const token = state.seq
     state.query = query
     setPicker((current) => (current !== null && current !== undefined && current.kind === 'symbols'
-      ? { ...current, items: [], loading: true, truncated: false }
+      ? { ...current, items: [], loading: true, truncated: false, noticeText: undefined }
       : current))
     state.timer = window.setTimeout(() => {
       state.timer = null

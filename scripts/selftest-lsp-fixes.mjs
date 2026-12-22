@@ -232,8 +232,10 @@ writeFileSync(externalFile, 'def external_helper():\n    return 42\n', 'utf8')
 writeFileSync(join(lspRoot, 'sample.py'), 'x = 1\n', 'utf8')
 const configPath = join(lspRoot, 'language-servers.json')
 const fakePath = join(lspRoot, 'fake-lsp.mjs')
+const configReplyPath = join(lspRoot, 'config-reply.json')
 const fakeSource = [
-  "const [root, externalFile] = process.argv.slice(2)",
+  "const [root, externalFile, replyPath] = process.argv.slice(2)",
+  "import { writeFileSync } from 'node:fs'",
   "import { pathToFileURL } from 'node:url'",
   "import { join } from 'node:path'",
   "const mainUri = pathToFileURL(join(root, 'sample.py')).href",
@@ -262,8 +264,11 @@ const fakeSource = [
   "  if (message === null || typeof message !== 'object') return",
   "  if (message.method === 'initialize') {",
   "    send({ jsonrpc: '2.0', id: message.id, result: { capabilities: { textDocumentSync: 1, hoverProvider: true, definitionProvider: true, completionProvider: {} } } })",
+    /* 断言 settings 下发：初始化后按 sqls 的做法主动要一次 workspace/configuration，把得到的回复落盘 */
+  "    send({ jsonrpc: '2.0', id: 9001, method: 'workspace/configuration', params: { items: [{ section: '' }, { section: 'sqls' }] } })",
   "    return",
   "  }",
+  "  if (message.id === 9001) { writeFileSync(replyPath, JSON.stringify(message.result)); return }",
   "  if (message.method === 'textDocument/definition') {",
   "    const line = message.params.position.line",
   "    let result = []",
@@ -303,7 +308,7 @@ const fakeSource = [
 ].join('\n')
 writeFileSync(fakePath, fakeSource)
 writeFileSync(configPath, JSON.stringify({
-  python: { command: process.execPath, args: [fakePath, lspRoot, externalFile] },
+  python: { command: process.execPath, args: [fakePath, lspRoot, externalFile, configReplyPath], settings: { sqls: { connections: [{ alias: 'dev' }] }, other: 1 } },
 }))
 process.env.IDE_CODE_LSP_CONFIG = configPath
 
@@ -357,6 +362,21 @@ await test('缺 targetSelectionRange 退回 targetRange，普通 Location 取 ra
   assert.equal(plain.matches[0].column, 5)
   assert.equal(plain.matches[0].endLine, 3)
   assert.equal(plain.matches[0].endColumn, 8)
+})
+
+await test('workspace/configuration 下发配置里的 settings（sqls 靠它拿连接）', async () => {
+  /* 会话由上面的 definition 测试拉起；假服务初始化后会主动要一次配置，把回复落盘 */
+  let reply = null
+  for (let i = 0; i < 60 && reply === null; i += 1) {
+    try {
+      reply = JSON.parse(readFileSync(configReplyPath, 'utf8'))
+    } catch {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 25))
+    }
+  }
+  assert.ok(reply !== null, '假服务没有收到 workspace/configuration 回复')
+  assert.deepEqual(reply[0], { sqls: { connections: [{ alias: 'dev' }] }, other: 1 }, 'section 为空时整份 settings 原样返回')
+  assert.deepEqual(reply[1], { connections: [{ alias: 'dev' }] }, '按 section 取子对象')
 })
 
 await test('normalizeLocations 直接处理混合 LocationLink / Location', () => {
