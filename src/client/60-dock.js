@@ -992,8 +992,14 @@ G.OverlayHost = function OverlayHost(props) {
         applying = false
       }
     }
+    /* 800ms 定时器每拍都重算配色并写 7+7 个 CSS 变量；配色没变时直接跳过 DOM 写入与订阅通知。
+       ponytail: 只按解析出的颜色值判等，root 上的变量被外部清掉时不会自愈，等下次配色真的变化。 */
+    let lastPaletteKey = ''
     const applyPalette = (root) => {
       const palette = G.resolveSolidPalette(root)
+      const paletteKey = `${palette.bg}\u0000${palette.layer}\u0000${palette.layer2}\u0000${palette.overlay}\u0000${palette.sidebar}\u0000${palette.text}\u0000${palette.textDim}\u0000${palette.isDark === true}`
+      if (paletteKey === lastPaletteKey) return
+      lastPaletteKey = paletteKey
       root.style.backgroundColor = palette.bg
       root.style.setProperty('--ide-solid-bg', palette.bg)
       root.style.setProperty('--ide-solid-layer', palette.layer)

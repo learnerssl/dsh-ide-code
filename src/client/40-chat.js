@@ -428,7 +428,8 @@ async function ideChatCopyText(text) {
 
 /** 行内 markdown-lite 渲染（粗体 / 行内代码 / 纯文本）。 */
 function IdeChatInline(props) {
-  const tokens = ideChatInline(props.text)
+  /* 行内解析按行跑：长回答里同一行的 text 在流式期间不变时直接复用上次 token 列表。 */
+  const tokens = useMemo(() => ideChatInline(props.text), [props.text])
   return h(
     React.Fragment,
     null,
@@ -525,7 +526,8 @@ function IdeChatAssistantBody(props) {
 }
 
 /** 单条消息气泡。 */
-function IdeChatMessageView(props) {
+/* 消息列表每次重渲染都要逐条重跑 markdown 解析与整棵子树：用 memo 让没变的消息整条跳过。 */
+const IdeChatMessageView = React.memo(function IdeChatMessageView(props) {
   const t = G.useT()
   const message = props.message
   const isUser = message.role === 'user'
@@ -553,7 +555,7 @@ function IdeChatMessageView(props) {
       streaming && !thinking && message.content !== '' ? h('span', { className: 'ide-chat-caret' }) : null,
     ),
   )
-}
+})
 
 /* ── 主组件：G.ChatPanel ─────────────────────────────────────────────── */
 

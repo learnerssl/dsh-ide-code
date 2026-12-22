@@ -447,14 +447,29 @@ const onPaste = (event) => {
 			document.addEventListener("copy", onCopy, true);
 			document.addEventListener("paste", onPaste, true);
 			mark(document);
+			/* 逐节点 matches + querySelectorAll 在长对话里是每秒几十次的强制布局；
+			   把整批新增节点攒到下一帧，一次扫完。 */
+			let pending = [];
+			let rafId = 0;
+			const flush = () => {
+				rafId = 0;
+				const nodes = pending;
+				pending = [];
+				for (const node of nodes) {
+					if (!(node instanceof Element)) continue;
+					if (node.matches(ROW)) node.setAttribute("draggable", "true");
+					mark(node);
+				}
+			};
 			const observer = new MutationObserver((mutations) => {
 				for (const mutation of mutations) {
 					for (const node of mutation.addedNodes) {
 						if (!(node instanceof Element)) continue;
-						if (node.matches(ROW)) node.setAttribute("draggable", "true");
-						mark(node);
+						pending.push(node);
 					}
 				}
+				if (pending.length === 0) return;
+				if (rafId === 0) rafId = window.requestAnimationFrame(flush);
 			});
 			observer.observe(document.body, { childList: true, subtree: true });
 
@@ -466,6 +481,7 @@ const onPaste = (event) => {
 				document.removeEventListener("copy", onCopy, true);
 				document.removeEventListener("paste", onPaste, true);
 				observer.disconnect();
+				if (rafId !== 0) window.cancelAnimationFrame(rafId);
 			};
 		}
 
