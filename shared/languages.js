@@ -35,6 +35,7 @@ export const IDE_LANGUAGE_CAPABILITIES = {
   lua: { label: 'Lua', highlight: true, lsp: 'lua-language-server', format: 'stylua', lint: true, embedded: false, emmet: false, definition: true },
   dart: { label: 'Dart', highlight: true, lsp: 'dart', format: '', lint: true, embedded: false, emmet: false, definition: true },
   sql: { label: 'SQL', highlight: true, lsp: 'sqls', format: '', lint: true, embedded: false, emmet: false, definition: true },
+  shell: { label: 'Shell', highlight: true, lsp: 'bash-language-server', format: 'shfmt', lint: true, embedded: false, emmet: false, definition: true },
 }
 
 /**
@@ -123,6 +124,7 @@ export const IDE_LSP_SERVERS = {
   'lua-language-server': { label: 'lua-language-server', command: 'lua-language-server', args: [] },
   dart: { label: 'Dart Language Server', command: 'dart', args: ['language-server'] },
   sqls: { label: 'sqls', command: 'sqls', args: [] },
+  'bash-language-server': { label: 'Bash Language Server', command: 'bash-language-server', args: ['start'] },
   ts: { label: 'TypeScript', builtin: true },
 }
 
@@ -143,6 +145,7 @@ export const IDE_FORMAT_TOOLS = {
   ktlint: { label: 'ktlint', command: 'ktlint', args: ['-F', '--stdin'] },
   'swift-format': { label: 'swift-format', command: 'swift-format', args: [] },
   stylua: { label: 'StyLua', command: 'stylua', args: ['-'] },
+  shfmt: { label: 'shfmt', command: 'shfmt', args: [] },
 }
 
 export const IDE_LSP_LANGUAGES_LIST = Object.keys(IDE_LANGUAGE_CAPABILITIES).filter((language) => {

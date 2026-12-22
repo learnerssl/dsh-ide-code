@@ -46,7 +46,7 @@ dsh plugin --profile web add dsh-ide-code@1.18.5
 | 能力 | 一句话 |
 | --- | --- |
 | 编辑器 | Monaco 全量体验：多标签、面包屑、状态栏、两文件对比、Git diff、⌘+点击 / F12 跳转定义，Markdown 预览 / 源码切换，图片与 PDF 直接预览 |
-| 代码智能 | 16 种语言有语义服务（JS / TS 用编辑器内置，PHP / Python 随包附带，Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL 用本机语言服务器）；21 种语言可格式化（Prettier 12 种 + 9 种外部工具） |
+| 代码智能 | 17 种语言有语义服务（JS / TS 用编辑器内置，PHP / Python 随包附带，Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL / Shell 用本机语言服务器）；22 种语言可格式化（Prettier 12 种 + 10 种外部工具） |
 | 搜索与替换 | 全项目文本搜索（尊重 `.gitignore`），正则、包含/排除 glob、按文件 / 按行替换、单条忽略 |
 | 保存流水线 | ⌘S 依次「整理 → 自检 → 写盘」，只拦本次引入的错误；自动保存、AI 写盘一律直连 |
 | Git 与终端 | 状态 / 暂存 / 提交 / 撤销上次提交、冲突三选一，分支重命名 / 删除，stash 暂存 / 弹出 / 丢弃；xterm 多会话终端 + 终端内查找（`⌘F` / `Ctrl+F`）+ SSH 配置读取 |
@@ -88,6 +88,7 @@ dsh plugin --profile web add dsh-ide-code@1.18.5
 | Lua | `lua-language-server`（外部） | ✓ | `stylua`（外部） | — | ✓ |
 | Dart | `dart`（外部） | ✓ | — | — | ✓ |
 | SQL | `sqls`（外部） | ✓ | — | — | ✓ |
+| Shell | `bash-language-server`（外部） | ✓ | `shfmt`（外部） | — | ✓ |
 
 <!-- LANGUAGE_MATRIX:END -->
 
