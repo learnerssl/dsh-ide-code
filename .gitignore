@@ -5,3 +5,4 @@ node_modules/
 .stage/
 *.tgz
 .ide-lsp/
+.codegraph/
