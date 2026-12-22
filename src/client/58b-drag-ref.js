@@ -316,7 +316,7 @@ function install(ctx) {
 				}
 				const result = insertRef(ctx, { path: payload.path, isDir: payload.isDir === true });
 				if (result.ok) rememberRef(payload.path, void 0, void 0);
-			if (result.ok) toast("已插入引用：" + labelOf(payload.path), "ok");
+			if (result.ok) toast(G.t('ref.fileInserted', { label: labelOf(payload.path) }), "ok");
 				else toast(G.t('ref.insertFailedReason', { reason: result.reason }), "err");
 			};
 
@@ -364,7 +364,7 @@ const onPaste = (event) => {
 				event.stopPropagation();
 				const result = insertRef(ctx, { path: info.path, startLine: info.startLine, endLine: info.endLine, text: info.text });
 				if (result.ok) rememberRef(info.path, info.startLine, info.endLine);
-			if (result.ok) toast("已插入代码引用：" + labelOf(info.path) + " " + rangeText(info.startLine, info.endLine), "ok");
+			if (result.ok) toast(G.t('ref.codeInserted', { label: labelOf(info.path), range: rangeText(info.startLine, info.endLine) }), "ok");
 				else toast(G.t('ref.insertFailedReason', { reason: result.reason }), "err");
 			};
 

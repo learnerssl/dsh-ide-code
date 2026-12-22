@@ -4406,7 +4406,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         : []
       if (
         hunks.length > 0 && preferAbove.length > 0
-        && (typeof propsRef.current.onDiffStageHunk === 'function' || typeof propsRef.current.onDiffDiscardHunk === 'function')
+        && (typeof propsRef.current.onDiffStageHunk === 'function' || typeof propsRef.current.onDiffDiscardHunk === 'function' || typeof propsRef.current.onDiffRevertTurnHunk === 'function')
       ) {
         const modifiedEditor = instance.getModifiedEditor()
         const stagedView = tab.diff.staged === true
@@ -4428,6 +4428,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               try {
                 const hunkRef = { index: hunk.index, header: hunk.header, id: hunk.id }
                 if (action === 'discard') propsRef.current.onDiffDiscardHunk?.(tab.path, hunkRef)
+                else if (action === 'revert') propsRef.current.onDiffRevertTurnHunk?.(tab.path, { ...hunkRef, turnId: tab.diff.aiTurn?.turnId, aiPath: tab.diff.aiTurn?.path })
                 else propsRef.current.onDiffStageHunk?.(tab.path, hunkRef)
               } catch {
                 /* ignore */
@@ -4441,6 +4442,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           /* 暂存区视图的「放弃」就是取消暂存，已有前一个按钮；只在工作树视图提供真正丢弃 */
           if (!stagedView && typeof propsRef.current.onDiffDiscardHunk === 'function') {
             addButton('discard', G.t('diff.discardHunk'), true)
+          }
+          if (tab.diff.aiTurn !== undefined && typeof propsRef.current.onDiffRevertTurnHunk === 'function') {
+            addButton('revert', G.t('diff.revertTurnHunk'), true)
           }
           const widget = {
             getId: () => `ide-hunk-${stagedView ? 'staged' : 'work'}-${hunk.index}-${hunk.id}`,

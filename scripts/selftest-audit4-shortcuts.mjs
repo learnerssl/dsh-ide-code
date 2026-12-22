@@ -81,4 +81,14 @@ function makeHarness({ action, focusEditor, handler, activeElement }) {
   assert.deepEqual(h.counts(), { preventCalls: 0, stopCalls: 0, handlerCalls: 0 })
 }
 
-console.log('PASS 3/3')
+// 快捷键清单把生效范围写进帮助面板：三个有焦点/上下文限制的动作必须带 scopeKey 并被渲染
+{
+  const help = fs.readFileSync(path.join(root, 'src/client/90-app.js'), 'utf8')
+  const scopeKeys = ['shortcuts.scope.commitInput', 'shortcuts.scope.clearTerminal', 'shortcuts.scope.toggleTerminal']
+  for (const key of scopeKeys) {
+    assert.ok(source.includes(`scopeKey: '${key}'`), `85-shortcuts.js 缺少 ${key}`)
+    assert.ok(help.includes('t(entry.scopeKey)'), '90-app.js 帮助面板未渲染 scopeKey')
+  }
+}
+
+console.log('PASS 4/4')

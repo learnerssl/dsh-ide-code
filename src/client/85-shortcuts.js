@@ -923,10 +923,10 @@ G.EDITOR_SHORTCUTS = [
 /** 快捷键说明表（渲染用）。keys 只写字母/符号，修饰键由平台决定。 */
 G.SHORTCUTS = [
   { action: 'save', labelKey: 'shortcuts.save', keys: ['S'], shift: false },
-  { action: 'commit', labelKey: 'shortcuts.commit', keys: ['Enter'], shift: true, macText: '⌘⇧↵', otherText: 'Ctrl+Shift+Enter' },
-  { action: 'clearTerminal', labelKey: 'shortcuts.clearTerminal', keys: ['K'], shift: false },
+  { action: 'commit', labelKey: 'shortcuts.commit', scopeKey: 'shortcuts.scope.commitInput', keys: ['Enter'], shift: true, macText: '⌘⇧↵', otherText: 'Ctrl+Shift+Enter' },
+  { action: 'clearTerminal', labelKey: 'shortcuts.clearTerminal', scopeKey: 'shortcuts.scope.clearTerminal', keys: ['K'], shift: false },
   { action: 'commentLine', labelKey: 'shortcuts.commentLine', keys: ['/'], shift: false },
-  { action: 'toggleTerminal', labelKey: 'shortcuts.toggleTerminal', keys: ['J'], shift: false, macText: '⌘J / ⌃`', otherText: 'Ctrl+J / Ctrl+`' },
+  { action: 'toggleTerminal', labelKey: 'shortcuts.toggleTerminal', scopeKey: 'shortcuts.scope.toggleTerminal', keys: ['J'], shift: false, macText: '⌘J / ⌃`', otherText: 'Ctrl+J / Ctrl+`' },
   /* 这些动作真实绑定都是 primary+shift（避免与 DSH 经典界面的 ⌘B/⌘W 等冲突），
      说明表以前写成不带 shift，和绑定表漂移了；⌘/ 已改为行注释 */
   { action: 'toggleSidebar', labelKey: 'shortcuts.toggleSidebar', keys: ['B'], shift: true },

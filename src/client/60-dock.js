@@ -773,6 +773,11 @@ G.ChatDock = function ChatDock(props) {
 
   const missing = phase === 'missing'
 
+  const quickDisabled = typeof props.onQuickPrompt !== 'function' || props.workspaceMismatch === true || props.activeFile == null
+  const quickDisabledHint = typeof props.onQuickPrompt !== 'function'
+    ? t('dock.quickDisabled.noComposer')
+    : props.workspaceMismatch === true ? t('dock.quickDisabled.mismatch') : t('dock.quickDisabled.noFile')
+
   return h(
     'div',
     { className: 'ide-chatdock' },
@@ -789,8 +794,8 @@ G.ChatDock = function ChatDock(props) {
             G.IconButton,
             {
               key: action.key,
-              title: t(action.labelKey),
-              disabled: typeof props.onQuickPrompt !== 'function' || props.workspaceMismatch === true || props.activeFile == null,
+              title: quickDisabled ? quickDisabledHint : t(action.labelKey),
+              disabled: quickDisabled,
               onClick: () => props.onQuickPrompt?.(action.prompt),
             },
             h(G.Icon, { name: { explain: 'sparkles', bug: 'warn', comment: 'pencil', refactor: 'code' }[action.key] ?? 'sparkles', size: 13 }),

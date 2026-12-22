@@ -261,9 +261,17 @@ const slotApi = {
   inject(owner, callback) { const effect = callback(); return typeof effect === 'function' ? effect : () => {} },
   register() { return () => {} },
 }
+const localeDicts = {}
 const localeApi = {
-  register() { return () => {} },
-  bind() { return (key) => key },
+  register(ns, dicts) { localeDicts[ns] = dicts; return () => {} },
+  bind(ns) {
+    const dict = localeDicts[ns]?.zh ?? {}
+    return (key, params) => {
+      const raw = dict[key] ?? key
+      if (!params) return raw
+      return raw.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match))
+    }
+  },
   subscribe() { return () => {} },
 }
 plugin.apply({

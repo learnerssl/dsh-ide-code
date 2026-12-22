@@ -65,7 +65,7 @@ G.selectionContextText = function selectionContextText(reference, text) {
   const body = raw.length > limit ? raw.slice(0, limit) : raw
   const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length))
   const fence = '`'.repeat(Math.max(3, longestRun + 1))
-  const truncated = raw.length > limit ? `… 选区已截断：仅包含前 ${limit} / ${raw.length} 字符\n` : ''
+  const truncated = raw.length > limit ? G.t('ctx.selectionTruncated', { limit, total: raw.length }) : ''
   return `${prefix.trimEnd()}\n${truncated}${fence}text\n${body}\n${fence}\n`
 }
 
@@ -94,7 +94,7 @@ G.problemsContextText = function problemsContextText(problems, onlyPath) {
   const shown = entries.slice(0, 50)
   const lines = shown.map((item) => `${G.mentionOfPath(item.path)} L${item.line}:${item.column} [${label(item.severity)}] ${item.message}`)
   const hidden = entries.length - shown.length
-  if (hidden > 0) lines.push(`… 另有 ${hidden} 条问题未列出`)
+  if (hidden > 0) lines.push(G.t('ctx.problemsMore', { count: hidden }))
   return `${lines.join('\n')}\n`
 }
 
@@ -105,12 +105,12 @@ G.terminalContextText = function terminalContextText(selection) {
   let body = raw
   let truncated = ''
   if (body.length > 20000) {
-    truncated = `… 选区已截断：仅包含前 20000 / ${body.length} 字符\n`
+    truncated = G.t('ctx.terminalTruncated', { limit: 20000, total: body.length })
     body = body.slice(0, 20000)
   }
   const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length))
   const fence = '`'.repeat(Math.max(3, longestRun + 1))
-  return `终端选区：\n${truncated}${fence}text\n${body}\n${fence}\n`
+  return `${G.t('ctx.terminalHeading')}${truncated}${fence}text\n${body}\n${fence}\n`
 }
 
 /**
@@ -133,20 +133,20 @@ G.terminalTaskOutputContext = function terminalTaskOutputContext(task, output, s
   let body = raw
   let truncated = ''
   if (body.length > limit) {
-    truncated = `… 输出已截断：仅包含末尾 ${limit} / ${body.length} 字符\n`
+    truncated = G.t('ctx.taskOutputTruncated', { limit, total: body.length })
     body = body.slice(-limit)
   }
   const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length))
   const fence = '`'.repeat(Math.max(3, longestRun + 1))
-  const title = label === command ? `任务：${command}` : `任务：${label}（${command}）`
+  const title = label === command ? G.t('ctx.taskTitleCommand', { command }) : G.t('ctx.taskTitleLabel', { label, command })
   let stateText = ''
   if (status !== null && typeof status === 'object') {
-    if (status.started === false) stateText = '执行状态：命令已排队，尚未确认开始\n'
-    else if (status.exited !== true) stateText = '执行状态：运行中（尚未收到退出事件）\n'
-    else if (Number.isInteger(status.exitCode)) stateText = `退出码：${status.exitCode}\n`
-    else stateText = '执行状态：已结束（平台未提供退出码）\n'
+    if (status.started === false) stateText = G.t('ctx.taskStateQueued')
+    else if (status.exited !== true) stateText = G.t('ctx.taskStateRunning')
+    else if (Number.isInteger(status.exitCode)) stateText = G.t('ctx.taskExitCode', { code: status.exitCode })
+    else stateText = G.t('ctx.taskStateNoCode')
   }
-  return `最近一次任务输出（仅供排查，不代表任务成功）：\n${title}\n${stateText}${truncated}${fence}text\n${body}\n${fence}\n`
+  return `${G.t('ctx.taskOutputHeading')}${title}\n${stateText}${truncated}${fence}text\n${body}\n${fence}\n`
 }
 
 /** 取文件 sha256（hex）。 */
@@ -250,18 +250,18 @@ G.insertIntoComposer = function insertIntoComposer(text) {
 G.aiCommitPrompt = function aiCommitPrompt(kind, repoPath, files) {
   const list = (Array.isArray(files) ? files : []).map((item) => String(item ?? '')).filter((item) => item !== '')
   if (list.length === 0) return ''
-  const scope = `仓库：${String(repoPath ?? '')}\n已暂存文件（共 ${list.length} 个，仅这些文件）：\n${list.map((path) => `- ${path}`).join('\n')}`
+  const scope = G.t('ai.commitScope', { repo: String(repoPath ?? ''), count: list.length, list: list.map((path) => `- ${path}`).join('\n') })
   if (kind === 'commit-message') {
-    return `请根据当前已暂存改动生成一条简洁的中文提交信息，只回复提交信息本身，不要执行提交、暂存或修改任何文件。\n${scope}\n只读取这些文件的已暂存 diff；未暂存改动不在范围内。`
+    return G.t('ai.commitMessagePrompt', { scope })
   }
-  return `请审查当前已暂存的改动。只审查下面这些文件的已暂存内容，不要审查或修改未暂存改动，也不要自动提交、暂存或修改任何文件。\n${scope}\n请先读取这些文件的已暂存 diff，按严重级别指出缺陷并给出最小修复建议。`
+  return G.t('ai.reviewStagedPrompt', { scope })
 }
 
 /** Git 冲突弹窗的 AI 提示词：只给仓库和冲突文件路径，不自动解冲突、暂存或提交。 */
 G.aiConflictPrompt = function aiConflictPrompt(repoPath, filePath) {
   const file = String(filePath ?? '').trim()
   if (file === '') return ''
-  return `请帮我解决以下 Git 合并冲突。\n仓库：${String(repoPath ?? '')}\n冲突文件：${file}\n先读取这个文件里的冲突标记（<<<<<<<、=======、>>>>>>>）和双方改动意图，尽量保留双方有效修改；不确定时先说明取舍。不要自动暂存、提交或丢弃任何一方改动。完成后指出需要人工复核的片段。`
+  return G.t('ai.conflictPrompt', { repo: String(repoPath ?? ''), file })
 }
 
 /**

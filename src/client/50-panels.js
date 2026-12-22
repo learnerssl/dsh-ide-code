@@ -1681,8 +1681,10 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
     ? state.history.filter((item) => item !== null && typeof item === 'object' && Array.isArray(item.files))
     : []
   const last = !active ? (history.find((item) => item.turnId === selectedId) ?? history[0] ?? null) : null
+  const overlap = last !== null && last.overlap === true
   const restore = async (turn, path) => {
     if (turn === null || turn === undefined || typeof turn.turnId !== 'string') return
+    if (turn.overlap === true) return
     const requestedRoot = root
     const version = rootVersionRef.current
     const isCurrent = () => rootRef.current === requestedRoot && rootVersionRef.current === version
@@ -1750,6 +1752,8 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
                 }),
               )
             : null,
+          overlap ? h('div', { className: 'ide-hint', style: { color: 'var(--ide-warn, #d29922)' } }, t('ai.overlapWarning')) : null,
+          !overlap ? h('div', { className: 'ide-hint', style: { fontSize: 11 } }, t('ai.restoreScope')) : null,
           ...last.files.map((item) =>
             h(
               'div',
@@ -1765,14 +1769,14 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
                 : null,
               item.restored === true
                 ? h('span', { className: 'ide-hint' }, t('ai.restored'))
-                : h(G.IconButton, {
+                : overlap ? null : h(G.IconButton, {
                     title: t('ai.restoreFile'),
                     disabled: pending,
                     onClick: () => void restore(last, item.path),
                   }, h(G.Icon, { name: 'undo', size: 12 })),
             ),
           ),
-          last.status !== 'restored' && last.files.some((item) => item.restored !== true)
+          !overlap && last.status !== 'restored' && last.files.some((item) => item.restored !== true)
             ? h(
                 'div',
                 { className: 'ide-row', style: { justifyContent: 'flex-end' } },

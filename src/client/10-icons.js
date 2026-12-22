@@ -175,13 +175,24 @@ G.Seal = function Seal(props) {
 G.PanelIcon = function PanelIcon(props) {
   const active = G.useMode()
   return h(
-    'span',
+    'button',
     {
+      type: 'button',
       className: 'ide-panel-icon',
       title: G.t('panel.label'),
-      role: 'img',
       'aria-label': G.t('panel.label'),
-      style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', filter: active ? 'drop-shadow(0 0 5px color-mix(in srgb, #c0392b 55%, transparent))' : undefined },
+      'aria-pressed': active ? true : false,
+      style: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 0,
+        border: 0,
+        background: 'transparent',
+        color: 'inherit',
+        cursor: 'pointer',
+        filter: active ? 'drop-shadow(0 0 5px color-mix(in srgb, #c0392b 55%, transparent))' : undefined,
+      },
       onClick: (event) => {
         event.preventDefault()
         event.stopPropagation()

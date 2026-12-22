@@ -121,6 +121,9 @@ const DICT_ZH = {
   'dock.live': '已连接 DSH 会话',
   'dock.newSession': '新建会话',
   'dock.sessions': '切换会话（当前工作区）',
+  'dock.quickDisabled.noComposer': '当前会话不可用，无法插入对话内容',
+  'dock.quickDisabled.mismatch': '当前 IDE 工作区与会话项目不一致',
+  'dock.quickDisabled.noFile': '先打开一个文件再使用',
   'session.status.running': '进行中',
   'session.status.idle': '空闲',
   'session.status.done': '已完成',
@@ -160,6 +163,9 @@ const DICT_ZH = {
   'shortcuts.commit': '提交改动（提交信息框内）',
   'shortcuts.clearTerminal': '清除终端内容',
   'shortcuts.toggleTerminal': '显示 / 隐藏终端',
+  'shortcuts.scope.commitInput': '仅在提交信息框聚焦时；其他输入框不触发',
+  'shortcuts.scope.clearTerminal': '编辑器聚焦时不生效，按键留给 Monaco 组合键',
+  'shortcuts.scope.toggleTerminal': '终端已显示且聚焦时是隐藏；此时按键不会送到终端',
   'shortcuts.toggleSidebar': '显示 / 隐藏左侧栏',
   'shortcuts.closeTab': '关闭当前标签页',
   'shortcuts.explorer': '聚焦资源管理器',
@@ -333,6 +339,8 @@ const DICT_ZH = {
   'ai.restoreFileConfirm': '把 {path} 恢复到本轮 AI 开始前的版本？',
   'ai.restoreAll': '撤销本轮 AI 改动',
   'ai.restoreAllConfirm': '把本轮 AI 修改的 {count} 个文件恢复到本轮开始前？回合结束后又被你改过的文件会导致整批拒绝，不会覆盖。',
+  'ai.restoreScope': '只恢复纳入快照的工作树文件；Git 历史、暂存区、提交与 .gitignore 忽略的文件不会被回滚。',
+  'ai.overlapWarning': '本轮与另一个 AI 会话在时间上重叠，改动无法归属到单个会话，已禁止撤销；请按文件手工核对。',
   'ai.restored': '已撤销',
   'ai.restoredAll': '已撤销本轮',
   'ai.viewDiff': '查看本轮改动（只读）',
@@ -341,6 +349,10 @@ const DICT_ZH = {
   'ai.turnsHint': 'AI 每轮开始/结束时自动记录改动，可逐文件或整轮撤销；不会覆盖你之后又改过的文件。',
   'ai.refresh': '刷新 AI 改动',
   'ai.promptInserted': '已填入右侧会话输入框，检查后发送',
+  'ai.commitScope': '仓库：{repo}\n已暂存文件（共 {count} 个，仅这些文件）：\n{list}',
+  'ai.commitMessagePrompt': '请根据当前已暂存改动生成一条简洁的中文提交信息，只回复提交信息本身，不要执行提交、暂存或修改任何文件。\n{scope}\n只读取这些文件的已暂存 diff；未暂存改动不在范围内。',
+  'ai.reviewStagedPrompt': '请审查当前已暂存的改动。只审查下面这些文件的已暂存内容，不要审查或修改未暂存改动，也不要自动提交、暂存或修改任何文件。\n{scope}\n请先读取这些文件的已暂存 diff，按严重级别指出缺陷并给出最小修复建议。',
+  'ai.conflictPrompt': '请帮我解决以下 Git 合并冲突。\n仓库：{repo}\n冲突文件：{file}\n先读取这个文件里的冲突标记（<<<<<<<、=======、>>>>>>>）和双方改动意图，尽量保留双方有效修改；不确定时先说明取舍。不要自动暂存、提交或丢弃任何一方改动。完成后指出需要人工复核的片段。',
   'app.openProject': '选择工作区',
   'app.refresh': '刷新',
   'app.exit': '返回经典模式',
@@ -524,6 +536,9 @@ const DICT_ZH = {
   'diff.stageHunk': '暂存此块',
   'diff.unstageHunk': '取消暂存此块',
   'diff.discardHunk': '放弃此块',
+  'diff.revertTurnHunk': '撤销此块',
+  'diff.revertTurnHunkConfirm': '只把这一块 AI 改动回退到回合开始前，同一文件的其他 AI 改动保留；文件在回合结束后又被修改过时会拒绝。',
+  'diff.revertTurnHunkDone': '已撤销该块，剩余 {remaining} 块',
   'diff.discardHunkConfirm': '放弃此块改动？\n只把工作区的这一块恢复到暂存区内容，已暂存的内容和其他改动不受影响；此操作不可撤销。',
   'git.discardAll': '撤销所有改动（含未跟踪新文件）',
   'git.discardConfirm': '再点一次确认：未跟踪的新文件也会移入系统回收站',
@@ -762,6 +777,20 @@ const DICT_ZH = {
   'problems.renameReservedName': '{word} 是伪变量或语言关键字，不能作为新名字',
   'ref.dropOutsideInput': '松手位置不在输入框内，未插入',
   'ref.insertFailedReason': '插入失败：{reason}',
+  'ref.fileInserted': '已插入引用：{label}',
+  'ref.codeInserted': '已插入代码引用：{label} {range}',
+  'ctx.selectionTruncated': '… 选区已截断：仅包含前 {limit} / {total} 字符\n',
+  'ctx.problemsMore': '… 另有 {count} 条问题未列出',
+  'ctx.terminalHeading': '终端选区：\n',
+  'ctx.terminalTruncated': '… 选区已截断：仅包含前 {limit} / {total} 字符\n',
+  'ctx.taskOutputHeading': '最近一次任务输出（仅供排查，不代表任务成功）：\n',
+  'ctx.taskOutputTruncated': '… 输出已截断：仅包含末尾 {limit} / {total} 字符\n',
+  'ctx.taskTitleCommand': '任务：{command}',
+  'ctx.taskTitleLabel': '任务：{label}（{command}）',
+  'ctx.taskStateQueued': '执行状态：命令已排队，尚未确认开始\n',
+  'ctx.taskStateRunning': '执行状态：运行中（尚未收到退出事件）\n',
+  'ctx.taskExitCode': '退出码：{code}\n',
+  'ctx.taskStateNoCode': '执行状态：已结束（平台未提供退出码）\n',
   'ref.lineSingle': '{a} 行',
   'ref.lineRange': '{a}-{b} 行',
   'ref.reason.noSession': '找不到当前会话 id',
@@ -793,6 +822,9 @@ const DICT_EN = {
   'dock.live': 'Connected to the DSH session',
   'dock.newSession': 'New session',
   'dock.sessions': 'Switch session (current workspace)',
+  'dock.quickDisabled.noComposer': 'No chat session available to insert into',
+  'dock.quickDisabled.mismatch': 'The IDE workspace does not match the session project',
+  'dock.quickDisabled.noFile': 'Open a file first',
   'session.status.running': 'Running',
   'session.status.idle': 'Idle',
   'session.status.done': 'Completed',
@@ -832,6 +864,9 @@ const DICT_EN = {
   'shortcuts.commit': 'Commit changes (in the message box)',
   'shortcuts.clearTerminal': 'Clear terminal',
   'shortcuts.toggleTerminal': 'Toggle terminal panel',
+  'shortcuts.scope.commitInput': 'Only while the commit message box has focus; other inputs do not trigger it',
+  'shortcuts.scope.clearTerminal': 'Inactive while the editor has focus; the chord stays with Monaco',
+  'shortcuts.scope.toggleTerminal': 'Hides the terminal when it is shown and focused; the key is not sent to the terminal then',
   'shortcuts.toggleSidebar': 'Toggle sidebar',
   'shortcuts.closeTab': 'Close current tab',
   'shortcuts.explorer': 'Focus explorer',
@@ -1014,6 +1049,8 @@ const DICT_EN = {
   'ai.restoreFileConfirm': 'Restore {path} to its version before this AI turn started?',
   'ai.restoreAll': 'Undo AI changes this turn',
   'ai.restoreAllConfirm': 'Restore the {count} files changed by this AI turn to their pre-turn versions? Files you edited after the turn make the whole restore refuse, so your changes are never overwritten.',
+  'ai.restoreScope': 'Only files captured in the workspace snapshot are restored; Git history, index, commits, and .gitignore-excluded files are never rolled back.',
+  'ai.overlapWarning': 'This turn overlapped another AI session, so its changes cannot be attributed to one session and undo is disabled. Review the files manually.',
   'ai.restored': 'Undone',
   'ai.restoredAll': 'Turn undone',
   'ai.viewDiff': 'View turn changes (read-only)',
@@ -1022,6 +1059,10 @@ const DICT_EN = {
   'ai.turnsHint': 'Changes are recorded at the start and end of every AI turn. Undo a file or the whole turn; files you edited afterwards are never overwritten.',
   'ai.refresh': 'Refresh AI changes',
   'ai.promptInserted': 'Inserted into the chat composer on the right. Review, then send.',
+  'ai.commitScope': 'Repository: {repo}\nStaged files ({count} total, only these):\n{list}',
+  'ai.commitMessagePrompt': 'Write one concise commit message in English for the currently staged changes. Reply with the commit message only; do not commit, stage, or modify any file.\n{scope}\nRead only the staged diff of these files; unstaged changes are out of scope.',
+  'ai.reviewStagedPrompt': 'Review the currently staged changes. Review only the staged content of the files below; do not review or modify unstaged changes, and do not commit, stage, or modify any file automatically.\n{scope}\nRead the staged diff of these files first, then list defects by severity with minimal fixes.',
+  'ai.conflictPrompt': 'Help me resolve the following Git merge conflict.\nRepository: {repo}\nConflicted file: {file}\nRead the conflict markers (<<<<<<<, =======, >>>>>>>) and both sides\' intent first, and keep valid changes from both sides where possible; explain the tradeoffs if unsure. Do not stage, commit, or discard either side automatically. Point out the fragments that need human review when done.',
   'app.projectName': 'Workspace name',
   'app.parentFolder': 'Parent folder',
   'app.cancel': 'Cancel',
@@ -1196,6 +1237,9 @@ const DICT_EN = {
   'diff.stageHunk': 'Stage this hunk',
   'diff.unstageHunk': 'Unstage this hunk',
   'diff.discardHunk': 'Discard this hunk',
+  'diff.revertTurnHunk': 'Undo this hunk',
+  'diff.revertTurnHunkConfirm': 'Undo only this AI hunk back to its pre-turn state; other AI changes in the same file stay. Refused if the file changed after the turn ended.',
+  'diff.revertTurnHunkDone': 'Hunk undone, {remaining} left',
   'diff.discardHunkConfirm': 'Discard this hunk?\nOnly this hunk in the working tree returns to the staged version; staged content and other changes are kept. This cannot be undone.',
   'git.discardAll': 'Discard all changes (including untracked files)',
   'git.discardConfirm': 'Click again to confirm: untracked files will also be moved to the system recycle bin',
@@ -1434,6 +1478,20 @@ const DICT_EN = {
   'problems.renameReservedName': '{word} is a pseudo-variable or language keyword and cannot be used as a name',
   'ref.dropOutsideInput': 'Released outside the input box; nothing inserted',
   'ref.insertFailedReason': 'Insert failed: {reason}',
+  'ref.fileInserted': 'Reference inserted: {label}',
+  'ref.codeInserted': 'Code reference inserted: {label} {range}',
+  'ctx.selectionTruncated': '… selection truncated: only the first {limit} / {total} characters are included\n',
+  'ctx.problemsMore': '… {count} more problems not listed',
+  'ctx.terminalHeading': 'Terminal selection:\n',
+  'ctx.terminalTruncated': '… selection truncated: only the first {limit} / {total} characters are included\n',
+  'ctx.taskOutputHeading': 'Latest task output (for troubleshooting only; does not mean the task succeeded):\n',
+  'ctx.taskOutputTruncated': '… output truncated: only the last {limit} / {total} characters are included\n',
+  'ctx.taskTitleCommand': 'Task: {command}',
+  'ctx.taskTitleLabel': 'Task: {label} ({command})',
+  'ctx.taskStateQueued': 'Status: command queued, start not yet confirmed\n',
+  'ctx.taskStateRunning': 'Status: running (no exit event yet)\n',
+  'ctx.taskExitCode': 'Exit code: {code}\n',
+  'ctx.taskStateNoCode': 'Status: finished (platform provided no exit code)\n',
   'ref.lineSingle': 'line {a}',
   'ref.lineRange': 'lines {a}-{b}',
   'ref.reason.noSession': 'current session id not found',
@@ -2433,6 +2491,20 @@ G.dirname = (path) => {
   parts.pop()
   return parts.join('/')
 }
+/**
+ * 文件路径的父目录，保留盘符根与 POSIX 根。
+ * 不能直接用 lastIndexOf('/')：`D:\notes.txt` 会切成 `D:`（Windows 上不是绝对路径），
+ * `/notes.txt` 的斜杠在索引 0，旧写法会把文件本身当目录。
+ */
+G.parentDirOf = (value, win = false) => {
+  const text = String(value ?? '')
+  const normalized = win ? text.replace(/\\/g, '/') : text
+  const index = normalized.lastIndexOf('/')
+  if (index < 0) return text
+  if (index === 0) return normalized.slice(0, 1)
+  if (win && index === 2 && /^[A-Za-z]:\//.test(normalized)) return text.slice(0, 3)
+  return text.slice(0, index)
+}
 G.joinPath = (base, name) => {
   if (!base) return name
   if (!name) return base
@@ -3171,6 +3243,7 @@ G.installHoverTips = function installHoverTips() {
   let tip = null
   let target = null
   let savedTitle = null
+  let savedDescribedBy = null
   let timer = null
   let pending = null
   let visible = false
@@ -3237,6 +3310,9 @@ G.installHoverTips = function installHoverTips() {
     if (target === null || savedTitle === null || target.isConnected === false) return
     target.removeAttribute('data-ide-tip')
     if (!target.hasAttribute('title')) target.setAttribute('title', savedTitle)
+    /* 可见 tooltip 与控件的无障碍关联只在显示期间存在，隐藏后恢复原状。 */
+    if (savedDescribedBy === null) target.removeAttribute('aria-describedby')
+    else target.setAttribute('aria-describedby', savedDescribedBy)
   }
   const hide = () => {
     clearTimer()
@@ -3244,6 +3320,7 @@ G.installHoverTips = function installHoverTips() {
     restoreTitle()
     target = null
     savedTitle = null
+    savedDescribedBy = null
     visible = false
     if (tip !== null) {
       tip.style.display = 'none'
@@ -3257,6 +3334,8 @@ G.installHoverTips = function installHoverTips() {
     if (target !== found.el) {
       restoreTitle()
       target = found.el
+      const described = target.getAttribute('aria-describedby')
+      savedDescribedBy = described
       const current = target.getAttribute('title')
       savedTitle = current !== null && current.trim() !== '' ? current.trim() : (target.getAttribute('data-ide-tip') ?? found.text).trim()
     } else {
@@ -3273,6 +3352,10 @@ G.installHoverTips = function installHoverTips() {
     node.textContent = savedTitle
     node.style.display = 'block'
     node.setAttribute('aria-hidden', 'false')
+    /* 只在没有既有描述时建立关联；已有描述时不覆盖，避免破坏 aria-describedby 的其它引用。 */
+    if (savedDescribedBy === null || savedDescribedBy.trim() === '') {
+      target.setAttribute('aria-describedby', node.id)
+    }
     visible = true
     let rect = { left: 0, top: 0, width: 0, height: 0, bottom: 0 }
     try {

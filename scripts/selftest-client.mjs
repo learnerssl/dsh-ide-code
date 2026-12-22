@@ -120,7 +120,13 @@ const localeApi = {
     return () => {}
   },
   bind(ns) {
-    return (key) => key
+    const dicts = localeRegistrations.find((item) => item.ns === ns)?.dicts ?? {}
+    const dict = dicts.zh ?? {}
+    return (key, params) => {
+      const raw = dict[key] ?? key
+      if (!params) return raw
+      return raw.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match))
+    }
   },
   subscribe() {
     return () => {}
@@ -506,6 +512,15 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
       }
     }
   }
+}
+
+/* 打开文件时要把目录交给 project.open：根路径与盘符根不能被切错 */
+{
+  const G0 = windowStub.__IDE_CODE__?.G
+  check('parentDirOf 保留 POSIX 根', G0.parentDirOf('/notes.txt') === '/', G0.parentDirOf('/notes.txt'))
+  check('parentDirOf 保留 Windows 盘符根', G0.parentDirOf('D:\\notes.txt', true) === 'D:\\', G0.parentDirOf('D:\\notes.txt', true))
+  check('parentDirOf 取普通文件的父目录', G0.parentDirOf('/Users/me/notes.txt') === '/Users/me', G0.parentDirOf('/Users/me/notes.txt'))
+  check('parentDirOf 无分隔符时原样返回', G0.parentDirOf('notes.txt') === 'notes.txt', G0.parentDirOf('notes.txt'))
 }
 
 /* 平台探测：桌面注入的 dataset.platform 与 navigator.platform 都要覆盖 */

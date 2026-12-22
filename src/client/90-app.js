@@ -1230,10 +1230,9 @@ G.IdeApp = function IdeApp(props) {
           /* 只有 Windows 需要把反斜杠归一为分隔符；POSIX 文件名中的 '\' 是合法字符，
              用归一串的索引去切原串会算错目录。归一与切片必须用同一套字符串。 */
           const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
-          const normalizedOpen = win ? openPath.replace(/\\/g, '/') : openPath
           const openDir = firstOpen.kind === 'dir'
             ? openPath
-            : (normalizedOpen.lastIndexOf('/') > 0 ? openPath.slice(0, normalizedOpen.lastIndexOf('/')) : openPath)
+            : G.parentDirOf(openPath, win)
           try {
             const value = await G.api('project.open', { path: openDir })
             if (!cancelled) applyProject(value)
@@ -1822,11 +1821,7 @@ G.IdeApp = function IdeApp(props) {
     const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
     const slash = (value) => win ? String(value ?? '').replace(/\\/g, '/') : String(value ?? '')
     const normalize = (value) => slash(value).replace(/\/+$/, '')
-    const dirOf = (value) => {
-      const normalized = slash(value)
-      const index = normalized.lastIndexOf('/')
-      return index > 0 ? String(value).slice(0, value.length - (normalized.length - index)) : value
-    }
+    const dirOf = (value) => G.parentDirOf(value, win)
     const handler = async (entries) => {
       const list = Array.isArray(entries)
         ? entries.filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.path === 'string' && entry.path !== '')
@@ -3361,6 +3356,7 @@ G.IdeApp = function IdeApp(props) {
       const left = typeof value?.left === 'string' ? value.left : ''
       const right = typeof value?.right === 'string' ? value.right : ''
       const path = `ai-turn:${turn.turnId}:${file.path}`
+      const hunks = Array.isArray(value?.hunks) ? value.hunks.map((hunk) => ({ index: hunk.index, header: hunk.header, id: hunk.id, oldStart: hunk.oldStart, oldLines: hunk.oldLines, newStart: hunk.newStart, newLines: hunk.newLines })) : []
       const tab = {
         path,
         title: G.t('diff.tabTitle.ai', { name: G.basename(file.path) }),
@@ -3370,7 +3366,7 @@ G.IdeApp = function IdeApp(props) {
         dirty: false,
         language: typeof G.languageOfPath === 'function' ? G.languageOfPath(file.path) : 'plaintext',
         size: right.length,
-        diff: { left, staged: false, editable: false },
+        diff: { left, staged: false, editable: false, hunks, aiTurn: { turnId: turn.turnId, path: file.path } },
         diffKey: Date.now(),
       }
       setTabs((current) => {
@@ -3383,6 +3379,30 @@ G.IdeApp = function IdeApp(props) {
       setBanner(G.errorText(error))
     }
   }, [project])
+
+  /* AI 回合 diff 的单块回退：服务端按快照重新切块并校验 header/id，客户端只负责确认与刷新 */
+  const revertTurnHunk = useCallback(async (path, hunk) => {
+    if (project === null || hunk === null || typeof hunk !== 'object') return
+    if (typeof hunk.turnId !== 'string' || typeof hunk.aiPath !== 'string' || !Number.isInteger(hunk.index)) return
+    if (typeof window.confirm === 'function' && !window.confirm(G.t('diff.revertTurnHunkConfirm'))) return
+    const root = project.root
+    try {
+      const value = await G.api('ai.turnRestoreHunk', {
+        root,
+        turnId: hunk.turnId,
+        path: hunk.aiPath,
+        index: hunk.index,
+        header: hunk.header,
+        id: hunk.id,
+      })
+      if (G.projectRoot !== root) return
+      setBanner(G.t('diff.revertTurnHunkDone', { remaining: Number(value?.remaining) || 0 }))
+      await openAiTurnDiff({ turnId: hunk.turnId }, { path: hunk.aiPath })
+      setGitRefreshToken((token) => token + 1)
+    } catch (error) {
+      setBanner(G.errorText(error))
+    }
+  }, [project, openAiTurnDiff])
 
   /* 按块暂存 / 取消暂存：成功后重读 diff（最后一块处理完就关闭该 diff 标签），并刷新 Git 面板 */
   const stageDiffHunk = useCallback(async (path, hunk) => {
@@ -5684,6 +5704,7 @@ G.IdeApp = function IdeApp(props) {
                       onDiffStage: stageDiffFile,
                       onDiffStageHunk: stageDiffHunk,
                       onDiffDiscardHunk: discardDiffHunk,
+                      onDiffRevertTurnHunk: revertTurnHunk,
                       backdropMode: backdropActive,
                       onCursor: handleEditorCursor,
                     }),
@@ -6308,7 +6329,12 @@ G.IdeApp = function IdeApp(props) {
             h(
               'div',
               { key: entry.action, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '7px 2px', borderBottom: '0.5px solid var(--ide-border)' } },
-              h('span', { style: { flex: '1 1 auto', fontSize: 12.5 } }, t(entry.labelKey)),
+              h(
+                'span',
+                { style: { flex: '1 1 auto', fontSize: 12.5, minWidth: 0 } },
+                h('span', {}, t(entry.labelKey)),
+                entry.scopeKey === undefined ? null : h('span', { className: 'ide-hint', style: { display: 'block', fontSize: 10.5, marginTop: 1 } }, t(entry.scopeKey)),
+              ),
               h('kbd', { className: 'ide-kbd' }, G.shortcutKeyText(entry)),
             ),
                 ),

@@ -64,6 +64,13 @@ const newKeys = [
   'ref.noWorkspace', 'ref.workspaceSwitched', 'ref.readFailed', 'ref.matchFailed',
   'ref.insertedFiles', 'ref.insertFailed', 'ref.notInWorkspace', 'common.listSep',
   'emmet.unsupported', 'emmet.unknownLanguage', 'emmet.selectFirst',
+  'ai.commitScope', 'ai.commitMessagePrompt', 'ai.reviewStagedPrompt', 'ai.conflictPrompt',
+  'ref.fileInserted', 'ref.codeInserted',
+  'ctx.selectionTruncated', 'ctx.problemsMore', 'ctx.terminalHeading', 'ctx.terminalTruncated',
+  'ctx.taskOutputHeading', 'ctx.taskOutputTruncated', 'ctx.taskTitleCommand', 'ctx.taskTitleLabel',
+  'ctx.taskStateQueued', 'ctx.taskStateRunning', 'ctx.taskExitCode', 'ctx.taskStateNoCode',
+  'shortcuts.scope.commitInput', 'shortcuts.scope.clearTerminal', 'shortcuts.scope.toggleTerminal',
+  'dock.quickDisabled.noComposer', 'dock.quickDisabled.mismatch', 'dock.quickDisabled.noFile',
 ]
 const enValues = new Map(
   [...enBody.matchAll(/^[ \t]*'([^']+)'[ \t]*:[ \t]*'((?:[^'\\]|\\.)*)'/gm)].map((match) => [match[1], match[2]]),
@@ -108,6 +115,13 @@ const staleHardcoded = [
   [chatSrc, '小时前', 'session.relative.hours'],
   [chatSrc, '响应超时：长时间没有收到 AI 回复，请重试。', 'chat.watchdogTimeout'],
   [editorSrc, "'新名字'", 'problems.renamePlaceholder'],
+  [readClient('58-insert-ref.js'), '选区已截断：', 'ctx.selectionTruncated'],
+  [readClient('58-insert-ref.js'), '终端选区：', 'ctx.terminalHeading'],
+  [readClient('58-insert-ref.js'), '最近一次任务输出', 'ctx.taskOutputHeading'],
+  [readClient('58-insert-ref.js'), '请根据当前已暂存改动生成', 'ai.commitMessagePrompt'],
+  [readClient('58-insert-ref.js'), '请帮我解决以下 Git 合并冲突', 'ai.conflictPrompt'],
+  [readClient('58b-drag-ref.js'), '已插入引用：', 'ref.fileInserted'],
+  [readClient('58b-drag-ref.js'), '已插入代码引用：', 'ref.codeInserted'],
 ]
 for (const [src, phrase, key] of staleHardcoded) {
   check(`硬编码中文已收敛：${phrase} → ${key}`,
