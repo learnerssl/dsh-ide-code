@@ -48,6 +48,65 @@ function extractBody(src, startMarker) {
     && hosts[0].user === 'deploy' && hosts[0].port === '2222', JSON.stringify(hosts));
 }
 
+// 1b. Host 多别名各出一条；同名多段按 OpenSSH 首个取值合并，补缺不覆盖
+{
+  const multi = parseSshConfig('Host alpha beta\n  HostName shared.example.com\n  User u\n  Port 2200\n');
+  check('Host 多别名各出一条目并共享块内参数', multi.length === 2
+    && multi[0].alias === 'alpha' && multi[1].alias === 'beta'
+    && multi.every((h) => h.host === 'shared.example.com' && h.user === 'u' && h.port === '2200'), JSON.stringify(multi));
+  const merged = parseSshConfig('Host Prod\n  HostName p1.example.com\nHost prod\n  Port 2222\n  User later\nHost prod\n  Port 2201\n  User earlier\n');
+  check('同名多段补缺不覆盖，展示保留首个写法', merged.length === 1
+    && merged[0].alias === 'Prod' && merged[0].host === 'p1.example.com'
+    && merged[0].port === '2222' && merged[0].user === 'later', JSON.stringify(merged));
+  const firstWins = parseSshConfig('Host x\n  HostName a\n  HostName b\n');
+  check('同一块内同名键也取首个值', firstWins.length === 1 && firstWins[0].host === 'a', JSON.stringify(firstWins));
+}
+
+// 1c. 回放期间协议应答过滤：DA1/DA2/DA3、DSR/CPR、OSC4/10 应答必须拦住，正常输入必须放行
+{
+  const src = read('src/client/30-terminal.js');
+  const start = src.indexOf('function ideTermIsProtocolReply(');
+  const open = src.indexOf('{', start);
+  const fnSource = src.slice(start, matchingBrace(src, open) + 1);
+  const isReply = new Function(`${fnSource}; return ideTermIsProtocolReply`)();
+  const replies = [
+    '\x1b[?1;2c',            // DA1
+    '\x1b[>0;276;0c',        // DA2
+    '\x1b[=1;2;3c',          // DA3
+    '\x1b[12;40R',           // CPR
+    '\x1b[?12;40R',          // DECXCPR
+    '\x1b]4;1;rgb:1234/5678/9abc\x07',  // OSC4 BEL
+    '\x1b]4;2;#112233\x1b\\',           // OSC4 ST
+    '\x1b]10;rgb:ffff/ffff/ffff\x1b\\', // OSC10
+  ];
+  check('协议应答全部识别', replies.every((item) => isReply(item) === true), JSON.stringify(replies.filter((item) => isReply(item) !== true)));
+  const inputs = ['ls -la\r', '\x1b[A', 'a\x1b[1;2c', '\x1b[>0;276;0cX', '输入中文\r'];
+  check('正常输入不误伤', inputs.every((item) => isReply(item) === false), JSON.stringify(inputs.filter((item) => isReply(item) !== false)));
+}
+
+// 1d. terminal.input 返回 ok:false/dropped 时客户端提示“输入过大，未送达”
+{
+  const src = read('src/client/30-terminal.js');
+  const start = src.indexOf('const postInput = ');
+  const open = src.indexOf('{', src.indexOf('=>', start));
+  const fnSource = src.slice(start, matchingBrace(src, open) + 1);
+  const makePostInput = new Function('inputChain', 'G', 'setNoticeSafe', 'scheduleReconnect', 'root', 'terminalId', 'ideTermDebug', 't', `${fnSource}\nreturn postInput`);
+  const t = (key) => key === 'terminal.inputTooLarge' ? '输入过大，未送达' : key;
+  const notices = [];
+  let reconnects = 0;
+  const post = makePostInput(Promise.resolve(), { api: async () => ({ ok: false, dropped: true }), errorText: (error) => String(error) },
+    (message) => notices.push(message), () => { reconnects += 1; }, '', 'term-x', () => {}, t);
+  post('too-big');
+  await new Promise((done) => setImmediate(done));
+  check('超限输入提示未送达且不重连', notices.filter((m) => m === '输入过大，未送达').length === 1 && reconnects === 0, JSON.stringify({ notices, reconnects }));
+  const okNotices = [];
+  const postOk = makePostInput(Promise.resolve(), { api: async () => ({ ok: true }), errorText: (error) => String(error) },
+    (message) => okNotices.push(message), () => {}, '', 'term-x', () => {}, t);
+  postOk('pwd\r');
+  await new Promise((done) => setImmediate(done));
+  check('正常输入不提示错误', okNotices.length === 0, JSON.stringify(okNotices));
+}
+
 // 2. git 变更后 2s 内的 git.status 不得命中旧缓存
 {
   const appSrc = read('src/client/90-app.js');

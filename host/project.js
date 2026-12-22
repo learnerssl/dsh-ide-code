@@ -7,11 +7,15 @@ import { ApiError, badRequest } from './context.js'
 import { debugLog } from './dev.js'
 import { assertNoWindowsReservedSegment } from './fs.js'
 
-/** 工作区注册表路径与打开路径可能大小写/分隔符不同；仅 Windows 按不区分大小写的同一路径比较。 */
-function sameWorkspacePath(left, right) {
+/** 工作区注册表路径与打开路径可能大小写/尾分隔符不同；Windows 与 macOS 默认文件系统不区分大小写。 */
+export function sameWorkspacePath(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string' || left === '' || right === '') return false
-  if (process.platform !== 'win32') return left === right
-  const normalize = (value) => value.replace(/\\/g, '/').replace(/\/+$/u, '').toLowerCase()
+  const foldCase = process.platform === 'win32' || process.platform === 'darwin'
+  const normalize = (value) => {
+    const text = process.platform === 'win32' ? value.replace(/\\/g, '/') : value
+    const stripped = text.replace(/\/+$/u, '')
+    return foldCase ? stripped.toLowerCase() : stripped
+  }
   return normalize(left) === normalize(right)
 }
 

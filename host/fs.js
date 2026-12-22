@@ -191,8 +191,8 @@ const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conou
 export function safeUploadName(rawName, platform = process.platform) {
   const leaf = String(rawName ?? '').split(platform === 'win32' ? /[/\\]/ : /\//).filter(Boolean).pop() || ''
   let base = leaf.replace(/[\u0000-\u001f\u007f]/g, '')
-  if (platform === 'win32') base = base.replace(/[<>:"/\\|?*]/g, '_').replace(/[ .]+$/g, '')
-  base = base.trim()
+  /* Windows 文件名不能以空格/点结尾；POSIX 允许首尾空格，无条件 trim 会把合法文件名改坏。 */
+  if (platform === 'win32') base = base.replace(/[<>:"/\\|?*]/g, '_').replace(/[ .]+$/g, '').trim()
   if (platform === 'win32' && WINDOWS_RESERVED_NAME.test(base.split('.')[0].trim())) base = `_${base}`
   return base === '' || base === '.' || base === '..' ? 'file' : base
 }
@@ -275,7 +275,9 @@ export async function resolveProjectPath(root, raw, { create = false, canonical 
   if (typeof raw !== 'string') throw badRequest('path must be a string')
   const normalized = normalizePathInput(raw)
   for (const candidate of raw === normalized ? [raw] : [raw, normalized]) {
-    if (isAbsolute(candidate) || /^[A-Za-z]:/.test(candidate)) throw new ApiError('path-invalid', '不允许绝对路径', 400)
+    /* 盘符只有 Windows 才有路径语义；POSIX 上 "C:\x" 是合法文件名，不能按绝对路径拒绝。 */
+    const windowsDrive = process.platform === 'win32' && /^[A-Za-z]:/.test(candidate)
+    if (isAbsolute(candidate) || windowsDrive) throw new ApiError('path-invalid', '不允许绝对路径', 400)
   }
   const resolveWithin = async (value) => {
     const absolute = resolve(root, value === '' ? '.' : value)
@@ -360,7 +362,8 @@ function draftPathOf(root, raw) {
     const legacyParentExists = (() => { try { return statSync(dirname(resolve(root, legacy))).isDirectory() } catch { return false } })()
     if (!literalExists && legacyParentExists) normalized = legacy
   }
-  if (isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized)) return null
+  const windowsDrive = process.platform === 'win32' && /^[A-Za-z]:/.test(normalized)
+  if (isAbsolute(normalized) || windowsDrive) return null
   const absolute = resolve(root, normalized)
   if (!withinRoot(root, absolute) || absolute === root) return null
   const rel = relative(root, absolute).split(sep).join('/')
@@ -520,7 +523,8 @@ function globToRegExp(pattern) {
   const hasSlash = text.includes('/')
   const anchored = rooted || hasSlash ? `^${body}$` : `(?:^|/)${body}$`
   try {
-    return new RegExp(anchored, 'i')
+    /* Windows 文件系统不区分大小写；POSIX 按字面匹配，避免 include/exclude 误伤 .JS/Build。 */
+    return new RegExp(anchored, process.platform === 'win32' ? 'i' : '')
   } catch {
     return null
   }
@@ -617,9 +621,15 @@ function applyPreserveCase(matched, replacement) {
 
 async function isGitProject(root, project) {
   if (project !== null && project !== undefined && project.isGit === true) return true
+  /* 项目根可能只是 git 仓库的子目录：stat(root/.git) 会漏判并退回不读 .gitignore 的目录遍历。 */
   try {
-    const dotGit = await stat(join(root, '.git'))
-    return dotGit.isDirectory() || dotGit.isFile()
+    const { stdout } = await runCommand('git', ['rev-parse', '--is-inside-work-tree'], {
+      cwd: root,
+      env: gitEnv(),
+      maxBuffer: 1024 * 1024,
+      timeout: 5000,
+    })
+    return stdout.trim() === 'true'
   } catch {
     return false
   }
@@ -984,7 +994,13 @@ export function register(router, env) {
 
   router.method('fs.write', async (body) => {
     const root = await projectOf(env, body)
-    return withWriteLock(root, body.path, () => writeProjectFile(root, body))
+    const result = await withWriteLock(root, body.path, () => writeProjectFile(root, body))
+    /* 回合进行中用户亲自保存：让 turns 记进 userPaths，撤销该回合时不覆盖这次编辑。
+       必须在路径写锁释放之后调用（turns 取 root 锁，而撤销是 root 锁→路径写锁，持锁调用会锁序反转）。 */
+    if (env.turns !== null && typeof env.turns === 'object' && typeof env.turns.noteUserWrite === 'function') {
+      await env.turns.noteUserWrite(root, body.path).catch(() => undefined)
+    }
+    return result
   })
 
   router.method('fs.create', async (body) => {
@@ -1275,6 +1291,8 @@ export function register(router, env) {
             column: range[0] + 1,
             start: range[0] - windowStart,
             end: range[1] - windowStart,
+            /* text 是整行上下文供高亮；matched 是实际命中串，客户端单条替换要拿它做 stale 校验。 */
+            matched: line.slice(range[0], range[1]),
             text: line.slice(windowStart, windowStart + WINDOW),
           })
         }
@@ -1313,15 +1331,7 @@ export function register(router, env) {
     }
     /* Git 项目用 git ls-files 拿文件清单（快、尊重 .gitignore、包含未跟踪文件）；
        非 Git 项目才走目录遍历。 */
-    let isGitRepo = project.isGit === true
-    if (!isGitRepo) {
-      try {
-        const dotGit = await stat(join(root, '.git'))
-        isGitRepo = dotGit.isDirectory() || dotGit.isFile()
-      } catch {
-        isGitRepo = false
-      }
-    }
+    const isGitRepo = await isGitProject(root, project)
     let candidates = null
     if (isGitRepo) {
       try {
@@ -1622,6 +1632,10 @@ export function register(router, env) {
         replacedFiles.push(rel)
         replacedCount += outcome.count
       }
+    }
+    /* 批量替换也是用户亲自改文件：AI 回合进行中撤销时不能静默覆盖。所有路径锁已释放再记。 */
+    if (env.turns !== null && typeof env.turns === 'object' && typeof env.turns.noteUserWrite === 'function') {
+      for (const rel of replacedFiles) await env.turns.noteUserWrite(root, rel).catch(() => undefined)
     }
     return { replacedFiles, replacedCount, failed, scanned: candidates.length, truncated, stale: false }
   })

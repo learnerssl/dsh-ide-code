@@ -1351,14 +1351,19 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   }
   if (typeof G3?.sameWorkspacePath === 'function') {
     const wins = G3.isWindowsPlatform
+    const macs = G3.isMacPlatform
     try {
       G3.isWindowsPlatform = () => true
       check('sameWorkspacePath Windows 忽略盘符大小写与分隔符', G3.sameWorkspacePath('C:\\Work\\Repo\\', 'c:/work/repo') === true && G3.sameWorkspacePath('C:\\Work\\Repo', 'C:\\Work\\Other') === false)
       G3.isWindowsPlatform = () => false
+      G3.isMacPlatform = () => false
       check('sameWorkspacePath 非 Windows 保留大小写并忽略尾斜杠', G3.sameWorkspacePath('/Users/A/Repo/', '/Users/A/Repo') === true && G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/repo') === false)
       check('sameWorkspacePath 非 Windows 不把字面反斜杠当分隔符', G3.sameWorkspacePath('/Users/me/p\\A', '/Users/me/p/A') === false)
+      G3.isMacPlatform = () => true
+      check('sameWorkspacePath darwin 忽略大小写', G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/repo') === true && G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/other') === false)
     } finally {
       G3.isWindowsPlatform = wins
+      G3.isMacPlatform = macs
     }
   }
   if (typeof G3?.sameWorkspacePath === 'function') {
@@ -1416,6 +1421,11 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const panelSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   const aiEditorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
+  const replaceBody = panelSource.slice(panelSource.indexOf('const applyReplace = useCallback('), panelSource.indexOf('const replaceOne = (path, match)'))
+  check('单条替换传实际命中串 matched', panelSource.includes("typeof match.matched === 'string' ? match.matched : undefined") && !panelSource.includes("typeof match.text === 'string' ? match.text : undefined"))
+  check('批量替换截断先同步已写盘文件', replaceBody.includes('value?.truncated === true') && replaceBody.indexOf('onFilesChanged') >= 0 && replaceBody.indexOf('onFilesChanged') < replaceBody.indexOf("setReplaceError(t('search.truncated'))"))
+  const compareBody = appSource.slice(appSource.indexOf('const compareFiles = useCallback('), appSource.indexOf('const compareFiles = useCallback(') + 2500)
+  check('两文件对比拒绝 binary/tooLarge/notUtf8', compareBody.includes('file.binary === true') && compareBody.includes('file.tooLarge === true') && compareBody.includes('file.notUtf8 === true') && compareBody.indexOf('editor.tooLarge') >= 0 && compareBody.indexOf('editor.notUtf8') < compareBody.indexOf('const tab = {'))
   check('Git 面板接线 AI 回合列表与撤销', panelSource.includes('G.AiTurnsPanel = function') && panelSource.includes("G.api('ai.turnState'") && panelSource.includes("G.api('ai.turnRestore'") && panelSource.includes('last.files') && panelSource.includes('ai.restoreAll') && panelSource.includes('ai.restoreFile'))
   check('AI 回合改动只读 diff 已接线且不被缺失文件清理误关', panelSource.includes('ai.viewDiff') && panelSource.includes('onOpenTurnDiff') && appSource.includes("G.api('ai.turnDiff'") && appSource.includes('openAiTurnDiff') && appSource.includes('editable: false') && appSource.includes("!tab.path.startsWith('ai-turn:')"))
   check('快捷键注释与帮助不再共用同一动作', appSource.includes('commentLine: () => {') && appSource.includes("G.bus.emit('editor:command', 'editor.action.commentLine')") && coreSource.includes("'shortcuts.commentLine'") && coreSource.includes("'shortcuts.help'"))
@@ -1675,6 +1685,22 @@ if (windowStub.__IDE_CODE__?.G !== undefined) {
     try { await refresh('dir'); recovered = true } catch { /* ignore */ }
     check('目录刷新合并：异常后释放队列，后续可重试', failedOnce && recovered && attempts === 2)
   }
+}
+
+{
+  /* 会话弹窗与 UsageDock 是组件内联逻辑，无可独立挂载的导出函数；这里钉住接线，
+     行为侧分别由 test-client-races（会话新建过期）与 selftest-audit4-panels（冲突残留）覆盖。 */
+  const appSrc = readFileSync(join(root, 'src', 'client', '90-app.js'), 'utf8')
+  const dockSrc = readFileSync(join(root, 'src', 'client', '60-dock.js'), 'utf8')
+  check('会话弹窗：当前会话注入受弹窗工作区限制',
+    appSrc.includes("const dialogIsCurrentWorkspace = dialogPath === '' || currentRoot === '' || G.sameWorkspacePath(dialogPath, currentRoot)")
+    && appSrc.includes('const hostSessions = dialogIsCurrentWorkspace &&'))
+  check('会话弹窗：本地回退列表按弹窗工作区过滤',
+    appSrc.includes("const scopeRoot = dialogPath !== '' ? dialogPath : currentRoot")
+    && appSrc.includes('!G.sameWorkspacePath(root, scopeRoot)')
+    && !appSrc.includes("if (currentRoot !== '' && root !== '' && root !== currentRoot) return false"))
+  check('UsageDock：侧栏面板消失时先还原再返回',
+    dockSrc.includes("if (sidepanel === null || sidepanel === undefined) {\n        if (state.el !== null) restore()\n        return\n      }"))
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

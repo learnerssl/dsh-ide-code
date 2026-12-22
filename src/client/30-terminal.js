@@ -482,7 +482,9 @@ function ideTermByteLength(text) {
 /** xterm 在回放历史输出时可能自动应答查询序列；回放窗口内忽略这些应答，避免污染 shell 输入。 */
 function ideTermIsProtocolReply(data) {
   return /^\x1b\](?:10|11|12);(?:rgb:[\da-f]{4}\/[\da-f]{4}\/[\da-f]{4}|#[\da-f]{6})(?:\x07|\x1b\\)$/i.test(data)
-    || /^\x1b\[\??[\d;]*[cR]$/.test(data)
+    || /^\x1b\]4;\d+;(?:rgb:[\da-f]{4}\/[\da-f]{4}\/[\da-f]{4}|#[\da-f]{6})(?:\x07|\x1b\\)$/i.test(data)
+    /* DA1/DA2/DA3 与 DSR/CPR：前缀分别为 ?、>、=；xterm 只会在收到查询后回这些帧 */
+    || /^\x1b\[[>=?]?[\d;]*[cR]$/.test(data)
 }
 
 /** xterm addon-search 的选项：高亮全部匹配与当前匹配（颜色必须是 #RRGGBB）。 */
@@ -662,6 +664,10 @@ function IdeTerminalView(props) {
       const body = { root: root === null ? '' : root, id: terminalId, data }
       inputChain = inputChain
         .then(() => G.api('terminal.input', body))
+        .then((result) => {
+          /* Host 超过 1MB 上限会整帧丢弃；返回 ok:false 时不能当作已送达 */
+          if (result !== null && typeof result === 'object' && result.ok === false) setNoticeSafe(t('terminal.inputTooLarge'))
+        })
         .catch((error) => {
           ideTermDebug('terminal-io', `input-failed ${G.errorText(error)}`)
           /* 失败输入不重发：Host 可能已收到只是响应丢失，重发会重复；且后续按键可能已成功，
@@ -778,6 +784,10 @@ function IdeTerminalView(props) {
         } else {
           setOutput('')
         }
+        return
+      }
+      if (value.type === 'dropped') {
+        setNoticeSafe(t('terminal.inputTooLarge'))
         return
       }
       if (value.type === 'hello' || value.type === 'hello2' || value.type === 'pong' || value.type === 'ready') {

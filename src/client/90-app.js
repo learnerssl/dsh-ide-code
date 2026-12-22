@@ -976,6 +976,10 @@ G.IdeApp = function IdeApp(props) {
   /* 每个工作区里的每个会话独立记 AI 回合：切走会话不提前收尾，只有该会话自身停止才结束。 */
   useEffect(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
+    const cwd = typeof sessionCwd === 'string' ? sessionCwd : ''
+    /* 会话属于别的工作区（会话弹窗里跨项目选中的会话）时不能按 IDE 项目根拍回合快照：
+       会漏记 AI 在会话目录里的改动，还把本项目的用户保存误当 AI 改动。宁缺卡不错记。 */
+    const trackedRoot = root === '' || cwd === '' || G.sameWorkspacePath(cwd, root) === true ? root : ''
     const sessionId = typeof currentSessionId === 'string' ? currentSessionId : ''
     const watch = aiTurnWatchRef.current
     const sessions = new Map(watch.sessions)
@@ -990,17 +994,17 @@ G.IdeApp = function IdeApp(props) {
         tasks.push(() => G.api('ai.turnEnd', { root: entry.root, sessionId: entry.sessionId }).catch(() => undefined))
       }
     }
-    if (root !== '' && sessionId !== '') {
+    if (trackedRoot !== '' && sessionId !== '') {
       const status = sessionStatuses instanceof Map ? sessionStatuses.get(sessionId) : undefined
-      const key = `${root}\u0000${sessionId}`
+      const key = `${trackedRoot}\u0000${sessionId}`
       if (status?.running === true && !sessions.has(key)) {
-        sessions.set(key, { root, sessionId })
+        sessions.set(key, { root: trackedRoot, sessionId })
         settled.delete(key)
-        tasks.push(() => G.api('ai.turnBegin', { root, sessionId }).catch(() => undefined))
+        tasks.push(() => G.api('ai.turnBegin', { root: trackedRoot, sessionId }).catch(() => undefined))
       } else if (status !== undefined && status.running !== true && !sessions.has(key) && !settled.has(key)) {
         /* 空闲会话补一次收尾：清理上次页面关闭/崩溃时遗留的 active 指针。 */
         settled.add(key)
-        tasks.push(() => G.api('ai.turnEnd', { root, sessionId }).catch(() => undefined))
+        tasks.push(() => G.api('ai.turnEnd', { root: trackedRoot, sessionId }).catch(() => undefined))
       }
     }
     if (tasks.length === 0) return
@@ -1010,7 +1014,7 @@ G.IdeApp = function IdeApp(props) {
       for (const task of tasks) await task()
       setGitRefreshToken((token) => token + 1)
     })
-  }, [sessionStatuses, currentSessionId, project?.root])
+  }, [sessionStatuses, currentSessionId, project?.root, sessionCwd])
   /* 清理崩溃/关页遗留且已不在活跃会话列表中的 AI 回合，避免永久阻断该工作区的撤销。 */
   useEffect(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
@@ -1497,11 +1501,30 @@ G.IdeApp = function IdeApp(props) {
     const preview = options !== null && options !== undefined && options.preview === true
     const navFrom = options?.history === false || options?.silent === true ? null : captureNavLocation()
     flushBuffersRef.current?.()
-    const existing = tabs.find((tab) => ideNormalizeProjectPath(tab.path) === path)
+    /* 工作树/暂存 diff 与真实文件共用同一 path，但 diff 标签不是文件标签：
+       打开文件前先把它收掉，否则会按 diff 标签重载（reloadTabFromDisk 对非 merge diff 直接返回）
+       或让新文件标签与 diff 重复。 */
+    const isSamePathDiff = (tab, target) => tab !== null && tab !== undefined && tab.kind === 'diff'
+      && tab.diff?.merge !== true && ideNormalizeProjectPath(tab.path) === target
+    const diffTab = tabs.find((tab) => isSamePathDiff(tab, path))
+    if (diffTab !== undefined) {
+      /* diff 右侧可能还有未落盘的输入：先落盘，失败（冲突等）就中止打开，保住内容 */
+      if (diffTab.dirty === true) {
+        try {
+          const saved = await saveFileRef.current?.(diffTab.path)
+          if (saved === false) return false
+        } catch {
+          return false
+        }
+      }
+      dropEditorBuffer(diffTab.path)
+    }
+    const existing = tabs.find((tab) => ideNormalizeProjectPath(tab.path) === path && !isSamePathDiff(tab, path))
     if (existing !== undefined) {
       if (preview !== true && existing.preview === true) {
         setTabs((current) => current.map((tab) => (tab.path === existing.path ? { ...tab, preview: false } : tab)))
       }
+      if (diffTab !== undefined) setTabs((current) => current.filter((tab) => !isSamePathDiff(tab, path)))
       /* 已经打开的文件再次点击：先对齐磁盘最新版本（AI/外部修改后不用关掉重开） */
       try {
         await reloadTabFromDiskRef.current?.(existing.path)
@@ -1525,21 +1548,23 @@ G.IdeApp = function IdeApp(props) {
         /* 读盘期间标签可能已被编辑、固定或关闭：预览替换与 buffer 清理都以 setTabs 的当前态为准。
            目标已存在则不动；干净且无未同步缓冲的预览才原地替换；已变脏/固定/关闭的路径绝不 drop 或复活。 */
         setTabs((current) => {
-          if (current.some((tab) => ideNormalizeProjectPath(tab.path) === targetPath)) return current
-          const previewTab = current.find((tab) => tab.preview === true && tab.dirty !== true && tab.kind !== 'diff' && tab.kind !== 'history' && hasEditorBuffer(tab.path) !== true)
-          if (previewTab === undefined) return [...current, { ...nextTab, preview: true }]
+          const base = current.filter((tab) => !isSamePathDiff(tab, targetPath))
+          if (base.some((tab) => ideNormalizeProjectPath(tab.path) === targetPath)) return base
+          const previewTab = base.find((tab) => tab.preview === true && tab.dirty !== true && tab.kind !== 'diff' && tab.kind !== 'history' && hasEditorBuffer(tab.path) !== true)
+          if (previewTab === undefined) return [...base, { ...nextTab, preview: true }]
           dropEditorBuffer(previewTab.path)
-          return current.map((tab) => (
+          return base.map((tab) => (
             tab === previewTab || tab.path === previewTab.path ? { ...nextTab, preview: true } : tab
           ))
         })
       } else {
         /* 用函数式更新去重：并发/恢复场景下闭包里的 tabs 可能还没刷新，直接追加会产生重复标签 */
-        setTabs((current) => (
-          current.some((tab) => ideNormalizeProjectPath(tab.path) === ideNormalizeProjectPath(doc.path ?? path))
-            ? current
-            : [...current, nextTab]
-        ))
+        setTabs((current) => {
+          const base = current.filter((tab) => !isSamePathDiff(tab, ideNormalizeProjectPath(doc.path ?? path)))
+          return base.some((tab) => ideNormalizeProjectPath(tab.path) === ideNormalizeProjectPath(doc.path ?? path))
+            ? base
+            : [...base, nextTab]
+        })
       }
       recordNav(navFrom, { path: targetPath, line: 1, column: 1 })
       activePathRef.current = targetPath
@@ -2094,8 +2119,12 @@ G.IdeApp = function IdeApp(props) {
       if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return false
       const latest = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path && item.identity === identity)
       if (latest === undefined) return false
-      if (latest.dirty === true || hasEditorBuffer(path)) {
+      if (latest.dirty === true) {
         if (!force) return false
+      } else if (hasEditorBuffer(path)) {
+        /* 撤销回已保存内容后 buffer 仍存在（内容等于 savedContent）：外部磁盘变更仍应同步，
+           不能只按 hasEditorBuffer 直接忽略，否则标签会一直停在旧内容。 */
+        if (readEditorBuffer(path, latest.content) !== latest.savedContent && !force) return false
       }
       const latestMerge = latest.kind === 'diff' && latest.diff?.merge === true
       if (!latestMerge && latest.revision === doc.revision && latest.content === doc.content) {
@@ -2137,7 +2166,7 @@ G.IdeApp = function IdeApp(props) {
       if (force) setBanner(G.errorText(error))
       return false
     }
-  }, [project, patchTab, cancelDraftTimer, removeDraft])
+  }, [project, patchTab, cancelDraftTimer, removeDraft, readEditorBuffer])
   reloadTabFromDiskRef.current = reloadTabFromDisk
 
   /* AI/外部进程修改磁盘文件：轮询已打开且未修改的标签，自动同步编辑器和标签内容。
@@ -2848,21 +2877,10 @@ G.IdeApp = function IdeApp(props) {
     recentlyClosedRef.current?.record(root, { path, line, column })
   }, [])
 
-  const discardTabDraft = useCallback((tab) => {
-    if (tab === null || tab === undefined) return
-    cancelDraftTimer(tab.path)
-    const isMerge = tab.kind === 'diff' && tab.diff?.merge === true
-    if ((tab.dirty === true || isMerge) && (G.ideDraftEligible(tab) || isMerge)) {
-      const root = G.projectRoot
-      if (typeof root === 'string' && root !== '') void removeDraft(root, tab.path)
-    }
-  }, [cancelDraftTimer, removeDraft])
-
   const closeTab = useCallback((path) => {
     const closing = (tabsRef.current ?? []).find((tab) => tab !== null && tab !== undefined && tab.path === path)
     if (closing !== undefined) {
       rememberClosedTab(closing)
-      discardTabDraft(closing)
     }
     dropEditorBuffer(path)
     flushBuffersRef.current?.()
@@ -2875,7 +2893,7 @@ G.IdeApp = function IdeApp(props) {
       }
       return next
     })
-  }, [activePath, rememberClosedTab, discardTabDraft, dropEditorBuffer])
+  }, [activePath, rememberClosedTab, dropEditorBuffer])
 
   const closeTabWithConfirm = useCallback((path) => {
     const tab = tabs.find((item) => item.path === path)
@@ -2893,12 +2911,11 @@ G.IdeApp = function IdeApp(props) {
     if (others.some((tab) => tab.dirty === true) && window.confirm(t('editor.closeOthersConfirm')) !== true) return
     for (const tab of others) {
       rememberClosedTab(tab)
-      discardTabDraft(tab)
       dropEditorBuffer(tab.path)
     }
     setTabs((current) => current.filter((tab) => tab.path === path))
     setActivePath(path)
-  }, [tabs, rememberClosedTab, discardTabDraft, dropEditorBuffer])
+  }, [tabs, rememberClosedTab, dropEditorBuffer])
 
   /** 关闭全部标签；有未保存改动时先确认。 */
   const closeAllTabs = useCallback(() => {
@@ -2906,12 +2923,11 @@ G.IdeApp = function IdeApp(props) {
     if (tabs.some((tab) => tab.dirty === true) && window.confirm(t('editor.closeAllConfirm')) !== true) return
     for (const tab of tabs) {
       rememberClosedTab(tab)
-      discardTabDraft(tab)
     }
     clearEditorBuffers()
     setTabs([])
     setActivePath(null)
-  }, [tabs, rememberClosedTab, discardTabDraft, clearEditorBuffers])
+  }, [tabs, rememberClosedTab, clearEditorBuffers])
 
   /** 标签右键菜单用：绝对路径 / 相对路径复制。 */
   const tabAbsolutePath = useCallback((path) => {
@@ -3349,9 +3365,15 @@ G.IdeApp = function IdeApp(props) {
         },
         diffKey: Date.now(),
       }
+      dropEditorBuffer(wsPath)
       setTabs((current) => {
         const index = current.findIndex((item) => item.path === wsPath)
         if (index === -1) return [...current, tab]
+        if (current[index].kind !== 'diff') {
+          /* 普通文件标签不与 diff 共用 path 原位改写：收起文件标签，diff 作为新标签打开；
+             真实文件仍可从文件树/搜索重新打开（openFile 会先收掉同 path 的 diff）。 */
+          return [...current.filter((item) => item.path !== wsPath), tab]
+        }
         const next = current.slice()
         next[index] = { ...next[index], ...tab }
         return next
@@ -3433,7 +3455,12 @@ G.IdeApp = function IdeApp(props) {
     const gitBody = repoRoot !== undefined ? { root: project.root, repo: repoRoot } : { root: project.root }
     /* 工作树一侧可能还有刚输入、未到自动保存时点的内容：先落盘再用 git 自己的 diff 校验 hunk，避免刷新时丢字 */
     if (diff.editable === true && hasEditorBuffer(path)) {
-      try { await saveFileRef.current?.(path) } catch { /* 保存失败由后续指纹校验兜底 */ }
+      try {
+        const saved = await saveFileRef.current?.(path)
+        if (saved === false) return
+      } catch {
+        return
+      }
     }
     let message = ''
     try {
@@ -3518,6 +3545,17 @@ G.IdeApp = function IdeApp(props) {
       if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
       if (existingDirty()) {
         setActivePath(path)
+        return
+      }
+      /* fs.read 对二进制/超限/非 UTF-8 只回空 content；对比必须拒绝，不能显示成两个空文件。 */
+      const unreadable = [
+        [leftPath, leftFile],
+        [rightPath, rightFile],
+      ].find(([, file]) => file.binary === true || file.tooLarge === true || file.notUtf8 === true)
+      if (unreadable !== undefined) {
+        const [badPath, file] = unreadable
+        const reason = file.binary === true ? 'editor.binary' : file.tooLarge === true ? 'editor.tooLarge' : 'editor.notUtf8'
+        setBanner(`${G.basename(badPath)}：${G.t(reason)}`)
         return
       }
       const tab = {
@@ -3627,26 +3665,26 @@ G.IdeApp = function IdeApp(props) {
 
   /* 两文件对比：左右两侧都可编辑，⌘S / 自动保存时写回两个文件 */
   const saveCompareTab = useCallback(async (path) => {
-    if (project === null) return
+    if (project === null) return false
     const root = project.root
     const generation = sessionGenerationRef.current
-    if (G.projectRoot !== root) return
+    if (G.projectRoot !== root) return false
     const findTab = () => (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path && item.kind === 'diff' && item.diff?.compare === true)
     const initial = findTab()
-    if (initial === undefined) return
+    if (initial === undefined) return false
     const identity = initial.identity
     const sameTab = () => G.projectRoot === root && sessionGenerationRef.current === generation
       && (tabsRef.current ?? []).some((item) => item !== null && item !== undefined && item.path === path && item.identity === identity && item.kind === 'diff' && item.diff?.compare === true)
     const leftChanged = String(initial.compareLeft ?? '') !== String(initial.compareSavedLeft ?? '')
     const rightChanged = String(initial.content ?? '') !== String(initial.savedContent ?? '')
-    if (!leftChanged && !rightChanged) return
+    if (!leftChanged && !rightChanged) return true
     try {
       if (leftChanged && typeof initial.diff.leftPath === 'string') {
         const content = String(initial.compareLeft ?? '')
         const result = await G.api('fs.write', { root, path: initial.diff.leftPath, content, expectedRevision: initial.leftRevision })
-        if (!sameTab()) return
+        if (!sameTab()) return false
         const latest = findTab()
-        if (latest === undefined) return
+        if (latest === undefined) return false
         patchTab(path, {
           leftRevision: result.revision,
           compareSavedLeft: content,
@@ -3655,12 +3693,12 @@ G.IdeApp = function IdeApp(props) {
       }
       if (rightChanged && typeof initial.diff.rightPath === 'string') {
         const before = findTab()
-        if (before === undefined || !sameTab()) return
+        if (before === undefined || !sameTab()) return false
         const content = String(before.content ?? '')
         const result = await G.api('fs.write', { root, path: initial.diff.rightPath, content, expectedRevision: before.rightRevision })
-        if (!sameTab()) return
+        if (!sameTab()) return false
         const latest = findTab()
-        if (latest === undefined) return
+        if (latest === undefined) return false
         patchTab(path, {
           rightRevision: result.revision,
           revision: result.revision,
@@ -3673,11 +3711,22 @@ G.IdeApp = function IdeApp(props) {
       setBanner('')
       setGitRefreshToken((token) => token + 1)
       void refreshGit()
+      return true
     } catch (error) {
-      if (!sameTab()) return
+      if (!sameTab()) return false
       setBanner(error.code === 'revision-conflict' ? t('editor.saveConflict') : G.errorText(error))
+      return false
     }
   }, [project, patchTab, refreshGit, t])
+
+  /* 关闭脏标签的“保存并关闭”：合并/对比/普通文件各走自己的写盘路径，返回是否成功 */
+  const saveTabForClose = useCallback(async (path) => {
+    const tab = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
+    if (tab === undefined) return false
+    if (tab.kind === 'diff' && tab.diff?.merge === true) return (await saveMergeTab(path)) === true
+    if (tab.kind === 'diff' && tab.diff?.compare === true) return (await saveCompareTab(path)) === true
+    return (await saveFile(path)) === true
+  }, [saveFile, saveMergeTab, saveCompareTab])
 
   /* 项目外定义以只读标签打开：TS 内置 lib 走 code.readTsLib，外部 LSP 定义（Python stdlib、JDK、
      Go module cache、系统头等）走 lsp.readExternal；两者都不落盘，也不会覆盖项目内文件。 */
@@ -4076,6 +4125,7 @@ G.IdeApp = function IdeApp(props) {
         setActivePath((current) => current === null || !(current === modal.path || current.startsWith(`${modal.path}/`)) ? current : null)
         afterTreeChange()
       } else if (modal.type === 'closeTab') {
+        if ((await saveTabForClose(modal.path)) !== true) throw new Error(t('editor.saveFailed'))
         closeTab(modal.path)
       } else if (modal.type === 'pipelineLimits') {
         const lines = Number(modal.lines)
@@ -4100,7 +4150,7 @@ G.IdeApp = function IdeApp(props) {
     } finally {
       setModalPending(false)
     }
-  }, [modal, project, activePath, applyProject, afterTreeChange, closeTab, openFile, openProjectPath, t])
+  }, [modal, project, activePath, applyProject, afterTreeChange, closeTab, openFile, openProjectPath, saveTabForClose, t])
 
   /* ── 目录选择（复用 Harness 原生选择器，失败回落到手输路径） ────────── */
   const pickDirectory = useCallback(async () => {
@@ -4561,6 +4611,8 @@ G.IdeApp = function IdeApp(props) {
   const startNewSessionInWorkspace = useCallback((workspacePath) => {
     const service = workspaceService()
     const path = typeof workspacePath === 'string' ? workspacePath : ''
+    /* 点击时的项目；await 返回后要和它比对，避免把会话落回已经不在前台的工作区 */
+    const projectAtStart = typeof projectRef.current?.root === 'string' ? projectRef.current.root : ''
     void (async () => {
       let workspaceId = null
       try {
@@ -4571,10 +4623,17 @@ G.IdeApp = function IdeApp(props) {
       } catch {
         workspaceId = null
       }
+      /* 列表返回前项目已切走：放弃这次新建（弹窗选中的工作区已和当前项目脱节） */
+      const liveRoot = typeof projectRef.current?.root === 'string' ? projectRef.current.root : ''
+      if (projectAtStart !== '' && liveRoot !== '' && !G.sameWorkspacePath(liveRoot, projectAtStart)) {
+        setBanner('')
+        return
+      }
       try {
         if (service !== undefined && service !== null && typeof service.startSession === 'function') {
           /* 只新建会话，不切左侧项目；跨工作区时 pin 住避免自动同步 */
-          sessionPinnedRef.current = path !== '' && project !== null && !G.sameWorkspacePath(path, project.root)
+          /* pin 以 await 之后的项目为准，不用点击时的闭包快照 */
+          sessionPinnedRef.current = path !== '' && liveRoot !== '' && !G.sameWorkspacePath(path, liveRoot)
           if (workspaceId !== null) service.startSession(workspaceId)
           else service.startSession()
           setBanner('')
@@ -6529,17 +6588,21 @@ G.IdeApp = function IdeApp(props) {
       retained.push({ id, title, when: localWhenById.get(id) ?? (fromStore !== undefined ? fromStore.when : Date.now()) })
     }
     const rowsWithRetained = retained.length > 0 ? [...retained, ...sessionRows] : sessionRows
-    // 当前会话无论如何都要在列表里（Host 偶发缺失时用本地摘要补上）
-    const hostSessions = currentSessionId !== null && currentSessionId !== undefined && typeof currentSessionId === 'string' && currentSessionId !== '' && !rowsWithRetained.some((row) => row.id === currentSessionId)
+    // 当前会话在同一工作区的列表里保留（Host 偶发缺失时用本地摘要补上）；
+    // 切到别的工作区时不能注入，否则会显示并打开属于另一个工作区的当前会话。
+    const dialogIsCurrentWorkspace = dialogPath === '' || currentRoot === '' || G.sameWorkspacePath(dialogPath, currentRoot)
+    const hostSessions = dialogIsCurrentWorkspace && currentSessionId !== null && currentSessionId !== undefined && typeof currentSessionId === 'string' && currentSessionId !== '' && !rowsWithRetained.some((row) => row.id === currentSessionId)
       ? [{ id: currentSessionId, title: localTitleById.get(currentSessionId) ?? `session-${String(currentSessionId).slice(8, 12)}`, when: localWhenById.get(currentSessionId) ?? Date.now() }, ...rowsWithRetained]
       : rowsWithRetained
+    /* 回退列表必须按弹窗选中的工作区过滤；用 currentRoot 会把当前工作区的会话带进别的工作区列表 */
+    const scopeRoot = dialogPath !== '' ? dialogPath : currentRoot
     const visibleSessions = hostSessions.length > 0
       ? hostSessions
       : recentSessionsRaw
           .filter((row) => row !== null && typeof row === 'object' && typeof row.id === 'string' && row.archived !== true)
           .filter((row) => {
             const root = typeof row.cwd === 'string' ? row.cwd : ''
-            if (currentRoot !== '' && root !== '' && root !== currentRoot) return false
+            if (scopeRoot !== '' && root !== '' && !G.sameWorkspacePath(root, scopeRoot)) return false
             return true
           })
           .map((row) => ({ id: row.id, title: row.title, when: row.when }))
@@ -6870,9 +6933,20 @@ G.IdeApp = function IdeApp(props) {
       return h(G.Modal, {
         title: t('editor.close'),
         description: modal.path,
-        submitLabel: t('common.close'),
+        submitLabel: t('editor.saveAndClose'),
         onCancel: cancel,
         onSubmit: () => void submitModal(''),
+        /* 不保存关闭保留草稿，之后重新打开仍可恢复；保存并关闭成功后 saveXxx 会删草稿 */
+        secondary: {
+          label: t('editor.closeWithoutSave'),
+          onClick: () => {
+            const path = modal.path
+            /* 关前把最新缓冲备份成草稿，之后重新打开仍可恢复 */
+            void backupDraftNowRef.current?.(path)
+            setModal(null)
+            closeTab(path)
+          },
+        },
         pending: modalPending,
         error: modalError,
         children: () => h('div', { className: 'ide-hint' }, t('status.dirty')),

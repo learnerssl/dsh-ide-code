@@ -377,6 +377,22 @@ const searchTree = (tree, query) => ({ files: query === 'foo'
   }
 }
 
+// 5b. AiTurnsPanel: Host 因用户回合后改过文件而跳过恢复时，必须把跳过项告诉用户
+{
+  const env = mountComponent(sliceComponent(panelsSrc, 'AiTurnsPanel', 'GitRepoDetail'), 'AiTurnsPanel');
+  env.ctx.window.confirm = () => true;
+  env.G.api = async (method) => {
+    if (method === 'ai.turnState') return { active: [], history: [{ turnId: 't1', startedAt: '2026-01-01T00:00:00Z', status: 'done', files: [{ path: 'a.ts', status: 'M', restored: false }, { path: 'b.ts', status: 'M', restored: false }] }] };
+    if (method === 'ai.turnRestore') return { ok: true, restored: [], userEdited: ['a.ts'], status: 'done' };
+    throw new Error(`unexpected api ${method}`);
+  };
+  const props = { root: '/projA', onRestored: () => {} };
+  env.mount(props); await tick(); env.h.flush(); let tree = env.h.update(props);
+  find(tree, (n) => n.type === 'Button' && textOf(n) === 'ai.restoreAll').props.onClick();
+  await tick(); await tick(); await tick(); env.h.flush(); tree = env.h.update(props);
+  check('恢复被用户改动跳过时提示具体文件', textOf(tree).includes('ai.restoreUserEdited') && textOf(tree).includes('a.ts'), textOf(tree).slice(0, 300));
+}
+
 // 6. GitPanel: 详情刚回传新状态后，迟到的旧轮询不能覆盖摘要/回传上层
 {
   const env = mountComponent(sliceComponent(panelsSrc, 'GitPanel', 'GitChangeRow'), 'GitPanel');

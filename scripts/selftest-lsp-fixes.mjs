@@ -173,6 +173,15 @@ await test('Astro frontmatter 切为 js，其余按 markup 切段', () => {
   assert.equal(segments.segmentsOf(content, 'astro').length, 2)
 })
 
+await test('HTML 属性引号内的反斜杠不是转义：<script src="a\\"> 后仍能切出内嵌块', () => {
+  const content = ['<script src="a\\">', 'let x = 1', '</script>', '<style>.b{color:red}</style>'].join('\n')
+  const blocks = segments.markupBlocks(content, 'html')
+  assert.equal(blocks.length, 2, JSON.stringify(blocks))
+  assert.equal(blocks[0].tag, 'script')
+  assert.equal(blocks[1].tag, 'style')
+  assert.equal(content.slice(blocks[0].innerStart, blocks[0].innerEnd), '\nlet x = 1\n')
+})
+
 await test('tsx / jsx 保持各自后缀并按 .tsx / .jsx 补全', async () => {
   const tsxBody = [
     'interface Props { age: number }',
@@ -286,6 +295,10 @@ const fakeSource = [
   "    send({ jsonrpc: '2.0', id: message.id, result })",
   "    return",
   "  }",
+  "  if (message.method === 'textDocument/signatureHelp') {",
+  "    send({ jsonrpc: '2.0', id: message.id, result: { signatures: [{ label: 'sig(aaa, bbb)', parameters: [{ label: [4, 7] }, { label: 'literal' }] }] } })",
+  "    return",
+  "  }",
   "  if (message.method === 'shutdown') { send({ jsonrpc: '2.0', id: message.id, result: null }); return }",
   "  if (message.method === 'exit') { process.exit(0); return }",
   "  if (message.id !== undefined) send({ jsonrpc: '2.0', id: message.id, result: null })",
@@ -389,6 +402,14 @@ await test('normalizeLocations 直接处理混合 LocationLink / Location', () =
   assert.equal(out.length, 2, JSON.stringify(out))
   assert.deepEqual([out[0].line, out[0].column, out[0].endColumn], [1, 6, 9])
   assert.deepEqual([out[1].line, out[1].column, out[1].endColumn], [2, 2, 5])
+})
+
+await test('signatureHelp 数组 label 按签名文本还原参数文本', async () => {
+  const result = await call('lsp.signature', { root: lspRoot, path: 'sample.py', language: 'python', content: 'x = 1\n', line: 1, column: 1 })
+  assert.equal(result.signatures.length, 1, JSON.stringify(result.signatures))
+  assert.equal(result.signatures[0].label, 'sig(aaa, bbb)')
+  assert.equal(result.signatures[0].parameters[0].label, 'aaa')
+  assert.equal(result.signatures[0].parameters[1].label, 'literal')
 })
 
 console.log('LSP completion 去重与截断')

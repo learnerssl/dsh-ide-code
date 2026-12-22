@@ -1195,6 +1195,83 @@ function check(name, condition, detail) {
   check('SshPanel 旧响应失败不覆盖新主机/不显示旧错误', textOf(tree).includes('hostB') && !textOf(tree).includes('old ssh failure'), textOf(tree));
 }
 
+// 22b. SshPanel 主机行：键盘/读屏可达（role=button + Enter/Space 触发 onConnect）
+{
+  const env = mountComponent(sliceComponent(panelsSrc, 'SshPanel', 'ProblemsPanel'), 'SshPanel');
+  env.G.api = async (method) => {
+    if (method === 'ssh.hosts') {
+      return { hosts: [{ alias: 'hostK', host: 'k.example', user: 'u', port: 22 }], available: true, binary: '/usr/bin/ssh' };
+    }
+    throw new Error(`unexpected api ${method}`);
+  };
+  const connects = [];
+  const props = { refreshToken: 0, onConnect: (alias, binary) => connects.push({ alias, binary }) };
+  env.mount(props); await tick(); env.h.flush();
+  const tree = env.h.update(props);
+  const row = find(tree, (n) => n.type === 'div' && n.props.className === 'ide-ssh-host');
+  check('SSH 主机行带 button 语义与可聚焦入口', row?.props?.role === 'button' && row?.props?.tabIndex === 0, JSON.stringify(row?.props));
+  row?.props?.onKeyDown({ key: 'Enter', preventDefault() {} });
+  check('SSH 主机行 Enter 触发连接', connects.length === 1 && connects[0].alias === 'hostK' && connects[0].binary === '/usr/bin/ssh', JSON.stringify(connects));
+  row?.props?.onKeyDown({ key: ' ', preventDefault() {} });
+  check('SSH 主机行 Space 触发连接', connects.length === 2 && connects[1].alias === 'hostK', JSON.stringify(connects));
+}
+
+// 22c. startNewSessionInWorkspace：列表返回前项目切走必须放弃；pin 以最新项目为准
+{
+  const makeEnv = () => {
+    const pending = [];
+    const started = [];
+    const state = { banner: '', pin: false, project: { root: '/projA' } };
+    const projectRef = { current: state.project };
+    const service = { startSession: (id) => started.push(id) };
+    const G = {
+      api: (method, params) => new Promise((resolve, reject) => pending.push({ method, params, resolve, reject })),
+      sameWorkspacePath: (a, b) => String(a ?? '').replace(/\/+$/u, '') === String(b ?? '').replace(/\/+$/u, ''),
+      errorText: (error) => String(error?.message ?? error),
+      t: (key) => key,
+    };
+    const ctx = vm.createContext({
+      projectRef,
+      setBanner: (value) => { state.banner = value; },
+      sessionPinnedRef: { get current() { return state.pin; }, set current(v) { state.pin = v; } },
+      workspaceService: () => service,
+      G,
+    });
+    const fn = vm.runInNewContext(`(${extractUseCallback(appSrc, 'startNewSessionInWorkspace')})`, ctx);
+    return { pending, started, state, projectRef, fn };
+  };
+
+  // 1) await 期间项目切到 B：放弃此次新建
+  {
+    const env = makeEnv();
+    env.fn('/projB');
+    check('新建会话先向 Host 拉取工作区列表', env.pending.length === 1 && env.pending[0].method === 'workspaces.list');
+    env.projectRef.current = { root: '/projB' };
+    env.pending[0].resolve({ workspaces: [{ id: 'wB', path: '/projB' }] });
+    await tick(); await tick();
+    check('列表返回前项目已切走则放弃新建', env.started.length === 0 && env.state.pin === false, JSON.stringify({ started: env.started, pin: env.state.pin }));
+  }
+
+  // 2) 项目未变：按弹窗选中的工作区建会话，跨工作区 pin 住
+  {
+    const env = makeEnv();
+    env.fn('/projB');
+    env.pending[0].resolve({ workspaces: [{ id: 'wB', path: '/projB' }] });
+    await tick(); await tick();
+    check('跨工作区新建落到选中的工作区 id', env.started.length === 1 && env.started[0] === 'wB', JSON.stringify(env.started));
+    check('跨工作区新建后 pin 住避免项目自动跟随', env.state.pin === true, JSON.stringify(env.state.pin));
+  }
+
+  // 3) 选中工作区就是当前项目：不 pin
+  {
+    const env = makeEnv();
+    env.fn('/projA');
+    env.pending[0].resolve({ workspaces: [{ id: 'wA', path: '/projA' }] });
+    await tick(); await tick();
+    check('同工作区新建不 pin', env.started.length === 1 && env.started[0] === 'wA' && env.state.pin === false, JSON.stringify({ started: env.started, pin: env.state.pin }));
+  }
+}
+
 // 23. Explorer moveEntries: 切根后旧 fs.rename 返回不调用 onMoved/onChanged，不改新根状态
 {
   const env = mountComponent(sliceComponent(panelsSrc, 'Explorer', 'SearchPanel'), 'Explorer');

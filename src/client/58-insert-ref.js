@@ -46,14 +46,17 @@ G.mentionOfPath = function mentionOfPath(path) {
 /** 两个工作区路径是否指向同一目录（Windows 盘符/路径大小写不敏感，尾斜杠不算差异）。 */
 G.sameWorkspacePath = function sameWorkspacePath(left, right) {
   const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  /* macOS 默认文件系统大小写不敏感；Linux 仍按字面比较。尾部分隔符各平台都不影响同一目录。 */
+  const mac = typeof G.isMacPlatform === 'function' && G.isMacPlatform() === true
   const norm = (value) => {
     const text = String(value ?? '').trim()
-    return (win ? text.replace(/\\/g, '/') : text).replace(/\/+$/u, '')
+    const path = (win ? text.replace(/\\/g, '/') : text).replace(/\/+$/u, '')
+    return win || mac ? path.toLowerCase() : path
   }
   const a = norm(left)
   const b = norm(right)
   if (a === '' || b === '') return false
-  return win ? a.toLowerCase() === b.toLowerCase() : a === b
+  return a === b
 }
 
 /** 选区引用附带当前编辑器缓冲里的文本，未保存修改也能准确交给 AI；超长截断。 */

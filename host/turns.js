@@ -676,6 +676,8 @@ async function beginLocked(root, sessionId) {
     final: null,
     changed: [],
     restoredPaths: [],
+    /* 回合进行中用户亲自保存过的相对路径：这些改动不能算 AI 改动，撤销时绝不覆盖。 */
+    userPaths: [],
   }
   await writeManifest(root, manifest)
   await setActive(root, manifest)
@@ -782,14 +784,23 @@ async function restoreLocked(root, turnId, rawPath) {
   const changed = Array.isArray(manifest.changed) ? manifest.changed : []
   const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
   const requested = typeof rawPath === 'string' && rawPath !== '' ? rawPath : null
+  /* 用户在 AI 回合进行中亲自保存过这个文件：它的当前内容含用户改动，撤销会静默覆盖。
+     单文件恢复直接拒绝；整轮恢复跳过它们并在结果里列出。 */
+  const userEdited = Array.isArray(manifest.userPaths) ? manifest.userPaths : []
+  if (requested !== null && userEdited.includes(requested)) {
+    throw new ApiError('turn-user-edited', '这个文件在本轮期间被你保存过，撤销会覆盖你自己的修改；请先自行处理该文件', 409)
+  }
   if (requested !== null && !changed.some((item) => item.path === requested)) {
     if (restoredPaths.has(requested)) return { ok: true, restored: [], alreadyRestored: true, status: manifest.status }
     throw new ApiError('turn-path-not-found', '该文件不在本回合改动清单中', 404)
   }
+  const skippedUserEdited = changed
+    .map((item) => item.path)
+    .filter((path) => userEdited.includes(path) && !restoredPaths.has(path) && (requested === null || path === requested))
   const targets = changed
     .map((item) => item.path)
-    .filter((path) => (requested === null || path === requested) && !restoredPaths.has(path))
-  if (targets.length === 0) return { ok: true, restored: [], alreadyRestored: true, status: manifest.status }
+    .filter((path) => (requested === null || path === requested) && !restoredPaths.has(path) && !userEdited.includes(path))
+  if (targets.length === 0) return { ok: true, restored: [], alreadyRestored: skippedUserEdited.length === 0, userEdited: skippedUserEdited, status: manifest.status }
 
   /* 先整批核对，再动手：只要有一个目标在回合结束后被用户改过，整批拒绝，不留下半套撤销。 */
   const realRoot = await realpath(root)
@@ -911,11 +922,37 @@ async function restoreLocked(root, turnId, rawPath) {
   manifest.status = nextRestored.length >= changed.length ? 'restored' : 'done'
   await writeManifest(root, manifest)
   await writeHistoryEntry(root, manifest)
-  return { ok: true, restored, status: manifest.status }
+  return { ok: true, restored, status: manifest.status, userEdited: skippedUserEdited }
+}
+
+/**
+ * 用户（编辑器保存）在某个 roots 的 AI 回合进行中亲自写了文件：记进所有 active manifest 的 userPaths，
+ * 让 turnRestore/turnRestoreHunk 拒绝覆盖。调用点必须已经释放路径写锁——这里只取 root 锁，
+ * 而撤销的顺序是 root 锁 → 路径写锁，持路径锁再取 root 锁会形成锁顺序反转。
+ */
+export async function noteUserWrite(root, path) {
+  if (typeof root !== 'string' || root === '' || typeof path !== 'string' || path === '') return
+  try {
+    safeJoin(root, path)
+  } catch {
+    return
+  }
+  await withLock(root, async () => {
+    const active = (await listManifests(root)).filter((manifest) => manifest.status === 'active')
+    for (const manifest of active) {
+      const userPaths = Array.isArray(manifest.userPaths) ? manifest.userPaths : []
+      if (userPaths.includes(path)) continue
+      manifest.userPaths = [...userPaths, path]
+      await writeManifest(root, manifest)
+    }
+  })
 }
 
 export function register(router, env) {
   const projectRoot = (body) => env.projects.ensure(body?.root).root
+
+  /* fs.write 在用户保存成功后回调这里；env 是跨模块唯一入口，避免 fs.js 静态 import 出第二份模块状态。 */
+  env.turns = { noteUserWrite }
 
   router.method('ai.turnBegin', async (body) => {
     const root = projectRoot(body)
@@ -1008,6 +1045,9 @@ export function register(router, env) {
     if (entry === undefined || entry === null) throw new ApiError('turn-path-not-found', '这个文件不在该回合的改动里', 404)
     const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
     if (restoredPaths.has(path)) throw new ApiError('turn-path-restored', '这个文件已整文件撤销，没有可回退的块', 409)
+    if (Array.isArray(manifest.userPaths) && manifest.userPaths.includes(path)) {
+      throw new ApiError('turn-user-edited', '这个文件在本轮期间被你保存过，按块撤销会覆盖你的修改；请先自行处理该文件', 409)
+    }
     const readSide = async (side) => {
       if (side === undefined || side === null) return ''
       if (side.link !== undefined) throw new ApiError('turn-diff-unavailable', '该文件是软链接，无法按块撤销', 422)
@@ -1051,6 +1091,19 @@ export function register(router, env) {
       const current = await readFile(abs, 'utf8')
       const applied = reverseHunkContent(left, right, current, index)
       if (applied.text === null) throw new ApiError('hunk-stale', '这一块已无法精确应用，请刷新 diff 后重试', 409)
+      /* AI 新建的文件把最后一块新增行全部撤掉后应回到「不存在」：写 0 字节文件会留下空文件，
+         下一回合还会被当成新文件再收进来。 */
+      if ((baseline === undefined || baseline === null) && applied.text === '') {
+        await unlink(abs).catch((error) => { if (error?.code !== 'ENOENT') throw error })
+        const empty = Buffer.alloc(0)
+        const hash = sha256(empty)
+        await withBlobLock(() => ensureBlob(hash, empty))
+        const hunkAdjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted : {}
+        hunkAdjusted[path] = { hash, size: 0, mode: currentEntry.mode }
+        manifest.hunkAdjusted = hunkAdjusted
+        await writeManifest(root, manifest)
+        return 0
+      }
       const dir = dirname(abs)
       const temp = join(dir, `.ide-ai-hunk-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
       let tempReady = false

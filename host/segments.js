@@ -259,7 +259,6 @@ function scanOpenTagEnd(content, lt, limit) {
     if (quote !== '') {
       /* 属性值里的 `>` 不是开标签结尾（`<script data-x="a>b">`）；
          引号内整段跳过，包括其中可能夹的 PHP 片段。 */
-      if (ch === '\\') { cursor += 2; continue }
       if (ch === quote) quote = ''
       cursor += 1
       continue

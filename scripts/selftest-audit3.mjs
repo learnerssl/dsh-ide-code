@@ -176,6 +176,25 @@ try {
     for (const rel of ['src/a.ts', 'src/b.js', 'src/nested/d.ts', 'other/src/c.ts']) writeDisk(globRoot, rel, 'NEEDLE\n')
     const filtered = await call('fs.search', { root: globRoot, query: 'NEEDLE', options: { include: ['/src/*.ts'] } })
     check('前导 / glob 根锚定且只匹配一层', filtered.files.map((f) => f.path).join(',') === 'src/a.ts', JSON.stringify(filtered.files.map((f) => f.path)))
+    const matchedField = (await call('fs.search', { root: globRoot, query: 'NEEDLE' })).files[0]?.matches?.[0]
+    check('搜索结果 matched 为命中串、text 为整行上下文', matchedField?.matched === 'NEEDLE' && matchedField?.text === 'NEEDLE', JSON.stringify(matchedField))
+    if (process.platform !== 'win32') {
+      writeDisk(globRoot, 'src/upper.TS', 'NEEDLE\n')
+      const cased = await call('fs.search', { root: globRoot, query: 'NEEDLE', options: { include: ['*.ts'] } })
+      check('POSIX include glob 大小写敏感', !cased.files.some((f) => f.path === 'src/upper.TS'), JSON.stringify(cased.files.map((f) => f.path)))
+    }
+
+    if (process.platform !== 'win32') {
+      const repoParent = (await openProject('git-subdir-parent')).dir
+      execFileSync('git', ['-C', repoParent, 'init', '-q'], { stdio: 'ignore' })
+      writeDisk(repoParent, '.gitignore', 'ignored.txt\n')
+      mkdirSync(join(repoParent, 'sub'))
+      writeDisk(repoParent, 'sub/ignored.txt', 'HIT\n')
+      writeDisk(repoParent, 'sub/keep.txt', 'HIT\n')
+      const sub = (await env.projects.open(join(repoParent, 'sub'))).root
+      const gitSub = await call('fs.search', { root: sub, query: 'HIT' })
+      check('git 子目录沿用上层 .gitignore', gitSub.files.map((f) => f.path).join(',') === 'keep.txt', JSON.stringify(gitSub.files.map((f) => f.path)))
+    }
 
     for (let i = 0; i < 20; i += 1) writeDisk(globRoot, `many/f${String(i).padStart(2, '0')}.txt`, 'hit\n')
     const limited = await call('fs.search', { root: globRoot, query: 'hit', options: { maxScanned: 2 } })

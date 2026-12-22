@@ -36,11 +36,30 @@ export async function findSshBinary(options = {}) {
   return ''
 }
 
-/** 解析 ssh_config 的 Host 块（忽略通配 Host *）。 */
+/**
+ * 解析 ssh_config 的 Host 块（忽略通配 Host *）。
+ * `Host a b` 的每个别名各出一条目；同名别名的多段配置按 OpenSSH「每个键取首个出现值」合并：
+ * 已有 hostname/user/port 不覆盖，只补缺。别名去重大小写不敏感，展示保留首次出现的写法。
+ */
 export function parseSshConfig(text) {
-  const hosts = []
+  const entries = new Map() // 小写别名 -> { alias, host, user, port }
+  const filled = { host: new Map(), user: new Map(), port: new Map() } // 小写别名 -> 该字段是否已取到首值
+  let aliases = []
   let current = null
-  let inBlock = false
+  const flush = () => {
+    if (current === null) return
+    for (const alias of aliases) {
+      const key = alias.toLowerCase()
+      const entry = entries.get(key) ?? { alias, host: alias, user: '', port: '' }
+      for (const field of ['host', 'user', 'port']) {
+        if (current[field] !== '' && filled[field].get(key) !== true) {
+          filled[field].set(key, true)
+          entry[field] = current[field]
+        }
+      }
+      entries.set(key, entry)
+    }
+  }
   for (const rawLine of text.split('\n')) {
     const line = rawLine.trim()
     if (line === '' || line.startsWith('#')) continue
@@ -49,33 +68,29 @@ export function parseSshConfig(text) {
     const key = match[1].toLowerCase()
     const value = match[2].split('#')[0].trim()
     if (key === 'host') {
-      if (current !== null) hosts.push(current)
+      flush()
       /* 别名会作为终端命令参数：过滤通配/否定模式及 shell 元字符，避免从 ssh_config 注入命令 */
-      const aliases = value.split(/\s+/).filter((item) => /^[A-Za-z0-9_][A-Za-z0-9_.@:+-]*$/.test(item))
-      current = aliases.length === 0
-        ? null
-        : { alias: aliases[0], aliases, host: aliases[0], user: '', port: '' }
-      inBlock = current !== null
+      aliases = value.split(/\s+/).filter((item) => /^[A-Za-z0-9_][A-Za-z0-9_.@:+-]*$/.test(item))
+      current = aliases.length === 0 ? null : { host: '', user: '', port: '' }
       continue
     }
     if (key === 'match') {
-      if (current !== null) hosts.push(current)
+      flush()
+      aliases = []
       current = null
-      inBlock = false
       continue
     }
-    if (!inBlock || current === null) continue
-    if (key === 'hostname') current.host = value
-    else if (key === 'user') current.user = value
-    else if (key === 'port') current.port = value
+    if (current === null) continue
+    if (key === 'hostname') {
+      if (current.host === '') current.host = value
+    } else if (key === 'user') {
+      if (current.user === '') current.user = value
+    } else if (key === 'port') {
+      if (current.port === '') current.port = value
+    }
   }
-  if (current !== null) hosts.push(current)
-  const seen = new Set()
-  return hosts.filter((host) => {
-    if (seen.has(host.alias)) return false
-    seen.add(host.alias)
-    return true
-  })
+  flush()
+  return [...entries.values()]
 }
 
 /**

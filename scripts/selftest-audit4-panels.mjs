@@ -23,6 +23,15 @@ function searchRenderHelperSrc() {
   return panelsSrc.slice(start, end);
 }
 const SEARCH_RENDER_HELPER = searchRenderHelperSrc();
+
+/* GitRepoDetail 依赖模块内的 clampMenuPosition；切片单独注入，避免测试桩复制实现。 */
+function clampMenuHelperSrc() {
+  const start = panelsSrc.indexOf('function clampMenuPosition(');
+  const end = panelsSrc.indexOf('G.MenuItem = function', start);
+  if (start < 0 || end < 0) throw new Error('missing clampMenuPosition definition');
+  return panelsSrc.slice(start, end);
+}
+const GIT_DETAIL_HELPERS = clampMenuHelperSrc();
 const EXPLORER_HELPERS = panelsSrc.slice(panelsSrc.indexOf('G.createKeyedRefreshQueue'), panelsSrc.indexOf('G.MenuItem = function'));
 
 function createMiniReact() {
@@ -132,7 +141,16 @@ function mountComponent(componentText, name, helpers = SEARCH_RENDER_HELPER) {
     bus: { on: () => noop, emit: noop },
     portal: (node) => node,
     resolveConflictText: () => null,
+    refToast: noop,
+    insertIntoComposer: noop,
+    focusComposer: noop,
+    shortcutKeyOf: () => '',
+    isWindowsPlatform: () => false,
+    isMacPlatform: () => false,
+    aiConflictPrompt: () => '',
+    aiCommitPrompt: () => '',
     useModalFocus: noop,
+    useExplorerMenuFocus: noop,
     useExplorerMenuFocus: noop,
     useProblems: () => [],
     t: (key) => key,
@@ -265,6 +283,81 @@ async function readySearch(env, initialTree) {
   env.h.flush(); tree = env.h.update({ root: '/projA', active: false, gitStatuses: {} });
   const menu = find(tree, (n) => n.type === 'div' && n.props.className === 'ide-menu' && n.props.role === 'menu');
   check('空白右键菜单贴近视口右下角时向内收', menu?.props?.style?.left === 1012 && menu?.props?.style?.top === 592, JSON.stringify(menu?.props?.style));
+}
+
+// 6. 冲突解决：resolveConflictText 返回 null 后，任一种残留标记都不得暂存
+{
+  const env = mountComponent(sliceComponent(panelsSrc, 'GitRepoDetail', 'GitPanel'), 'GitRepoDetail', GIT_DETAIL_HELPERS);
+  const stages = [];
+  let content = 'a\n=======\nb\n';
+  env.G.api = async (method) => {
+    if (method === 'git.status') {
+      return { isGit: true, branch: 'main', ahead: 0, behind: 0, staged: [], unstaged: [{ path: 'a.txt', status: 'M', conflict: true }], changes: [{ path: 'a.txt', status: 'M', conflict: true }] };
+    }
+    if (method === 'fs.read') return { content, revision: 'r1' };
+    if (method === 'git.stage') { stages.push(method); return {}; }
+    throw new Error(`unexpected api ${method}`);
+  };
+  const props = { root: '/projA', repo: null };
+  env.mount(props); await tick(); await tick(); env.h.flush();
+  let tree = env.h.update(props);
+  const row = find(tree, (n) => n.type === 'GitChangeRow' && typeof n.props?.onResolve === 'function');
+  check('冲突行可打开解决弹窗', row !== undefined);
+  row.props.onResolve();
+  env.h.flush(); tree = env.h.update(props);
+  const useOurs = find(tree, (n) => n.type === 'Button' && textOf(n) === 'git.conflictUseOurs');
+  check('冲突弹窗渲染三种解决动作', useOurs !== undefined);
+  useOurs.props.onClick();
+  await tick(); await tick(); await tick(); env.h.flush(); tree = env.h.update(props);
+  check('只剩 ======= 残留时拒绝暂存', stages.length === 0 && textOf(tree).includes('git.conflictNone'), JSON.stringify({ stages, text: textOf(tree).slice(0, 200) }));
+
+  // 只剩 >>>>>>>（无冲突起始行）同样拒绝
+  content = 'a\n>>>>>>> theirs\n';
+  const row2 = find(tree, (n) => n.type === 'GitChangeRow' && typeof n.props?.onResolve === 'function');
+  row2.props.onResolve();
+  env.h.flush(); tree = env.h.update(props);
+  find(tree, (n) => n.type === 'Button' && textOf(n) === 'git.conflictUseOurs').props.onClick();
+  await tick(); await tick(); await tick(); env.h.flush(); tree = env.h.update(props);
+  check('只剩 >>>>>>> 残留时拒绝暂存', stages.length === 0, JSON.stringify(stages));
+
+  // BOM 挡住行首也不能放行
+  content = '\uFEFF=======\nb\n';
+  find(tree, (n) => n.type === 'GitChangeRow' && typeof n.props?.onResolve === 'function').props.onResolve();
+  env.h.flush(); tree = env.h.update(props);
+  find(tree, (n) => n.type === 'Button' && textOf(n) === 'git.conflictUseOurs').props.onClick();
+  await tick(); await tick(); await tick(); env.h.flush(); tree = env.h.update(props);
+  check('BOM 前缀的残留标记同样拒绝暂存', stages.length === 0, JSON.stringify(stages));
+
+  // 已无任何标记的重试路径仍可暂存
+  content = 'merged\n';
+  find(tree, (n) => n.type === 'GitChangeRow' && typeof n.props?.onResolve === 'function').props.onResolve();
+  env.h.flush(); tree = env.h.update(props);
+  find(tree, (n) => n.type === 'Button' && textOf(n) === 'git.conflictUseOurs').props.onClick();
+  await tick(); await tick(); await tick(); env.h.flush();
+  check('无残留标记的已解决文件仍可自动暂存', stages.length === 1, JSON.stringify(stages));
+}
+
+// 7. 半暂存与冲突分组：MM 必须两列都出现；冲突行不得给普通 stage 按钮
+{
+  const env = mountComponent(sliceComponent(panelsSrc, 'GitRepoDetail', 'GitPanel'), 'GitRepoDetail', GIT_DETAIL_HELPERS);
+  env.G.api = async (method) => {
+    if (method === 'git.status') {
+      return { isGit: true, branch: 'main', ahead: 0, behind: 0, changes: [
+        { path: 'half.txt', status: 'MM', staged: true, unstaged: true },
+        { path: 'conflict.txt', status: 'UU', conflict: true, staged: false },
+      ] };
+    }
+    if (method === 'git.log') return { commits: [] };
+    if (method === 'git.stashes') return { stashes: [] };
+    throw new Error(`unexpected api ${method}`);
+  };
+  const props = { root: '/projA', repo: null };
+  env.mount(props); await tick(); await tick(); env.h.flush();
+  const tree = env.h.update(props);
+  const halfRows = allNodes(tree).filter((n) => n.type === 'GitChangeRow' && n.props?.change?.path === 'half.txt');
+  check('半暂存文件在已暂存/未暂存两列都出现', halfRows.some((n) => n.props.staged === true) && halfRows.some((n) => n.props.staged !== true), JSON.stringify(halfRows.map((n) => n.props)));
+  const conflictRow = find(tree, (n) => n.type === 'GitChangeRow' && n.props?.change?.path === 'conflict.txt');
+  check('冲突行不提供直接 stage 动作', conflictRow !== undefined && typeof conflictRow.props.onAction !== 'function', JSON.stringify(conflictRow?.props));
 }
 
 const failed = results.filter((r) => !r.pass);

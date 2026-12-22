@@ -6,7 +6,7 @@
  * 直接 spawn，不经过 shell。
  */
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -26,19 +26,53 @@ function pathExts(platform = process.platform, env = process.env) {
   return raw.split(';').filter(Boolean)
 }
 
+/** 家目录允许用 env 注入（selftest / 便携环境）；生产等价于 os.homedir()。 */
+function homeDir(platform, env) {
+  const injected = platform === 'win32' ? env.USERPROFILE ?? env.HOME : env.HOME
+  return typeof injected === 'string' && injected !== '' ? injected : homedir()
+}
+
+/**
+ * 版本管理器装的全局 bin。GUI 启动的进程 PATH 只有系统目录（macOS 为 /usr/bin:/bin:/usr/sbin:/sbin），
+ * nvm/volta/asdf/pnpm 装的 LSP/格式化工具不在这里就直接「不存在」；只补候选目录，不改解析顺序。
+ */
+function managerDirs(platform, home, env) {
+  if (platform === 'darwin') {
+    const dirs = [join(home, 'Library', 'pnpm'), join(home, '.volta', 'bin'), join(home, '.asdf', 'shims')]
+    /* nvm 没有稳定的活动版本 bin 路径，只能枚举已装版本 */
+    try {
+      /* 按版本号降序：多个版本都装了同一工具时稳定取最新，避免每次启动解析结果漂移 */
+      const versions = readdirSync(join(home, '.nvm', 'versions', 'node'))
+        .sort((left, right) => right.localeCompare(left, 'en', { numeric: true }))
+      for (const version of versions) {
+        dirs.push(join(home, '.nvm', 'versions', 'node', version, 'bin'))
+      }
+    } catch { /* 未装 nvm */ }
+    return dirs
+  }
+  if (platform === 'win32') {
+    const roaming = env.APPDATA ?? join(home, 'AppData', 'Roaming')
+    const local = env.LOCALAPPDATA ?? join(home, 'AppData', 'Local')
+    return [join(roaming, 'npm'), join(local, 'pnpm'), join(local, 'Yarn', 'bin')]
+  }
+  return []
+}
+
 function dirsWith(root, platform = process.platform, env = process.env) {
+  const home = homeDir(platform, env)
   const dirs = []
   if (typeof root === 'string' && root !== '') dirs.push(join(root, 'node_modules', '.bin'))
   dirs.push(join(dirname(dirname(fileURLToPath(import.meta.url))), 'node_modules', '.bin'))
   const pathValue = env.PATH ?? env.Path ?? ''
   for (const part of pathValue.split(delimiter)) if (part !== '') dirs.push(part)
   if (platform === 'darwin') {
-    dirs.push('/opt/homebrew/bin', '/usr/local/bin', join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin'))
+    dirs.push('/opt/homebrew/bin', '/usr/local/bin', join(home, 'go', 'bin'), join(home, '.cargo', 'bin'))
   } else if (platform === 'win32') {
-    dirs.push(join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin'), join(env.LOCALAPPDATA ?? homedir(), 'Programs'))
+    dirs.push(join(home, 'go', 'bin'), join(home, '.cargo', 'bin'), join(env.LOCALAPPDATA ?? home, 'Programs'))
   }
+  dirs.push(...managerDirs(platform, home, env))
   /* dotnet tool install -g 的默认全局目录：macOS/Windows GUI 进程的 PATH 常没有它 */
-  dirs.push(join(homedir(), '.dotnet', 'tools'))
+  dirs.push(join(home, '.dotnet', 'tools'))
   return [...new Set(dirs)]
 }
 

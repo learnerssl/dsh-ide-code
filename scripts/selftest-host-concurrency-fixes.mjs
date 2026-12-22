@@ -197,7 +197,9 @@ async function main() {
       const sessionId = 'session-lock-split'
       const begin = await call(router, 'ai.turnBegin', { root: repo, sessionId })
       check('turnBegin 成功', begin?.active === true, JSON.stringify(begin))
-      await call(router, 'fs.write', { root: repo, path: 'lock-split.txt', content: 'ai\n' })
+      /* AI 由 DSH 直接写盘，不走 fs.write；fs.write 现在代表用户保存并记入 userPaths，
+         这里改用磁盘写入模拟 AI 改动，锁测试（第 220 行用户 fs.write）不受影响。 */
+      writeFileSync(target, 'ai\n')
       const end = await call(router, 'ai.turnEnd', { root: repo, sessionId })
       const turnId = end?.turn?.turnId
       check('turnEnd 记录 AI 修改', typeof turnId === 'string' && end.turn.files.some((item) => item.path === 'lock-split.txt' && item.status === 'M'), JSON.stringify(end?.turn))

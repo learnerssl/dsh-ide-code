@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import * as fs from '../host/fs.js'
 import { ProjectRegistry } from '../host/context.js'
+import { sameWorkspacePath } from '../host/project.js'
 import { ReplayBuffer, defaultShellPath } from '../host/terminal-pty.js'
 import * as terminal from '../host/terminal.js'
 
@@ -179,6 +180,8 @@ try {
     }
     check('darwin 保留名不改写', fs.safeUploadName('CON.txt', 'darwin') === 'CON.txt' && fs.safeUploadName('nul.json', 'linux') === 'nul.json')
     check('win32 空/./.. 仍回退 file', fs.safeUploadName('   ', 'win32') === 'file' && fs.safeUploadName('.', 'win32') === 'file' && fs.safeUploadName('..', 'win32') === 'file')
+    check('POSIX 保留首尾空格', fs.safeUploadName(' spaced .txt ', 'linux') === ' spaced .txt ', JSON.stringify(fs.safeUploadName(' spaced .txt ', 'linux')))
+    check('win32 去掉尾部空格/点', fs.safeUploadName('spaced.txt. ', 'win32') === 'spaced.txt', JSON.stringify(fs.safeUploadName('spaced.txt. ', 'win32')))
   }
 
   console.log('resolveProjectPath: 反斜杠文件名与安全校验')
@@ -208,7 +211,13 @@ try {
     check('..\\ 越界拒绝', await codeOf(canonicalRoot, '..\\outside.txt') === 'path-outside', await codeOf(canonicalRoot, '..\\outside.txt'))
     check('../ 越界拒绝', await codeOf(canonicalRoot, '../outside.txt') === 'path-outside', await codeOf(canonicalRoot, '../outside.txt'))
     check('绝对路径拒绝', await codeOf(canonicalRoot, '/etc/passwd') === 'path-invalid')
-    check('盘符路径拒绝', await codeOf(canonicalRoot, 'C:\\Windows\\system32') === 'path-invalid' && await codeOf(canonicalRoot, 'C:/Windows/system32') === 'path-invalid')
+    if (process.platform === 'win32') {
+      check('盘符路径拒绝', await codeOf(canonicalRoot, 'C:\\Windows\\system32') === 'path-invalid' && await codeOf(canonicalRoot, 'C:/Windows/system32') === 'path-invalid')
+    } else {
+      writeFileSync(join(rootDir, 'C:\\drive.txt'), 'literal-drive')
+      check('POSIX 盘符样式按字面文件名解析', (await target(canonicalRoot, 'C:\\drive.txt')) === join(canonicalRoot, 'C:\\drive.txt'), await target(canonicalRoot, 'C:\\drive.txt'))
+      check('POSIX 盘符样式缺失仍 not-found', await codeOf(canonicalRoot, 'C:\\Windows\\system32') === 'not-found', await codeOf(canonicalRoot, 'C:\\Windows\\system32'))
+    }
     check('缺失路径返回 not-found', await codeOf(canonicalRoot, 'missing\\file.txt') === 'not-found' && await codeOf(canonicalRoot, 'missing/file.txt') === 'not-found')
     mkdirSync(join(rootDir, 'newdir'))
     const created = await target(canonicalRoot, 'newdir\\new.txt', { create: true })
@@ -218,6 +227,14 @@ try {
     } else {
       check('POSIX create 保留反斜杠字面文件名', await target(canonicalRoot, 'nodir\\new.txt', { create: true }) === join(canonicalRoot, 'nodir\\new.txt'))
     }
+  }
+
+  console.log('sameWorkspacePath: 尾分隔符与大小写')
+  {
+    check('忽略尾部分隔符', sameWorkspacePath('/Users/A/Repo/', '/Users/A/Repo') === true)
+    const folded = process.platform === 'darwin' || process.platform === 'win32'
+    check(`大小写折叠（${process.platform}）`, sameWorkspacePath('/Users/A/Repo', '/Users/a/repo') === folded)
+    check('空路径不相等', sameWorkspacePath('', '/Users/A') === false)
   }
 
   console.log('终端默认 shell 回退')

@@ -934,7 +934,12 @@ G.UsageDock = function UsageDock(props) {
       }
       const sidepanel = document.querySelector('.ide-sidepanel')
       const statusbar = document.querySelector('.ide-statusbar')
-      if (sidepanel === null || sidepanel === undefined) return
+      /* 左面板收起时 .ide-sidepanel 会被整块卸载；此时必须还原，否则 footer 以旧的 fixed
+         坐标和高 z-index 停在编辑器上，挡住点击（等面板重开后的下一拍再重新停靠）。 */
+      if (sidepanel === null || sidepanel === undefined) {
+        if (state.el !== null) restore()
+        return
+      }
       const sideRect = sidepanel.getBoundingClientRect()
       if (!(sideRect.width >= 80)) return
       const statusHeight = statusbar === null || statusbar === undefined ? 24 : statusbar.getBoundingClientRect().height

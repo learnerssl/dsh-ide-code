@@ -240,16 +240,18 @@ class TerminalSession {
       this.loggedFirstInput = true
       debugLog('pty-first-input', { id: this.id, len: typeof data === 'string' ? data.length : null, exited: this.exited, closed: this.closed })
     }
-    if (this.exited || this.closed) return
+    if (this.exited || this.closed) return true
     /* HTTP 与 WS 共用输入上限：超限输入直接丢弃，不能在 open()/write 处挂住整个请求。 */
-    if (typeof data !== 'string' || data === '') return
-    if (Buffer.byteLength(data, 'utf8') > MAX_INPUT_BYTES) return
+    if (typeof data !== 'string' || data === '') return true
+    /* 超限必须回传 false：静默丢弃会让客户端把未送达的粘贴当成已送达 */
+    if (Buffer.byteLength(data, 'utf8') > MAX_INPUT_BYTES) return false
     try {
       const result = this.handle.write(data)
       if (result !== undefined && typeof result.then === 'function') result.catch((error) => this.fail(error))
     } catch (error) {
       this.fail(error)
     }
+    return true
   }
 
   /** 调整 PTY 尺寸。 */
@@ -645,7 +647,9 @@ export function register(router, env) {
   router.method('terminal.input', async (body) => {
     const session = findSessionByBody(body)
     if (session === undefined) throw new ApiError('not-found', '终端不存在或已关闭', 404)
-    if (typeof body?.data === 'string' && body.data !== '') session.write(body.data)
+    if (typeof body?.data === 'string' && body.data !== '' && session.write(body.data) === false) {
+      return { ok: false, dropped: true }
+    }
     return { ok: true }
   })
 
@@ -808,7 +812,7 @@ export function register(router, env) {
       const message = parseWsJson(raw)
       if (message === undefined) return
       if (message.type === 'input') {
-        session.write(message.data)
+        if (session.write(message.data) === false) wsJson(connection, { type: 'dropped', reason: 'input-too-large' })
       } else if (message.type === 'resize') {
         const cols = clampInteger(message.cols, session.cols, MIN_COLS, MAX_COLS)
         const rows = clampInteger(message.rows, session.rows, MIN_ROWS, MAX_ROWS)

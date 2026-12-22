@@ -1202,6 +1202,12 @@ G.SearchPanel = function SearchPanel(props) {
       const value = await G.api('fs.replace', payload)
       if (rootRef.current !== targetRoot) return
       if (value?.truncated === true) {
+        /* 截断前已有文件写盘；先同步打开中的标签，否则它们停留在旧内容并触发保存冲突。 */
+        const written = Array.isArray(value?.replacedFiles) ? value.replacedFiles : []
+        if (written.length > 0) {
+          await props.onFilesChanged?.(written)
+          if (rootRef.current !== targetRoot) return
+        }
         setReplaceError(t('search.truncated'))
         setIgnored(new Set())
         await runSearchRef.current?.(queryRef.current)
@@ -1288,7 +1294,8 @@ G.SearchPanel = function SearchPanel(props) {
       query: query.trim(),
       replacement,
       options: { caseSensitive, regex, wholeWord, preserveCase },
-      target: { path, line: match.line, column: match.column, text: typeof match.text === 'string' ? match.text : undefined },
+      /* Host 校验的是实际命中串；match.text 是整行上下文窗口，拿它比较会让单条替换恒判 stale。 */
+      target: { path, line: match.line, column: match.column, text: typeof match.matched === 'string' ? match.matched : undefined },
       dismissed: [...ignored],
     })
   }
@@ -1699,10 +1706,13 @@ G.AiTurnsPanel = function AiTurnsPanel(props) {
     setPending(true)
     setError('')
     try {
-      await G.api('ai.turnRestore', { root: requestedRoot, turnId: turn.turnId, ...(typeof path === 'string' && path !== '' ? { path } : {}) })
+      const result = await G.api('ai.turnRestore', { root: requestedRoot, turnId: turn.turnId, ...(typeof path === 'string' && path !== '' ? { path } : {}) })
       if (!isCurrent()) return
+      const edited = Array.isArray(result?.userEdited) ? result.userEdited.filter((item) => typeof item === 'string' && item !== '') : []
       await refresh()
       if (!isCurrent()) return
+      /* 用户回合后改过的文件 Host 会整轮跳过；不提示会让用户以为撤销成功却什么都没变 */
+      if (edited.length > 0) setError(t('ai.restoreUserEdited', { paths: edited.join(', ') }))
       props.onRestored?.()
     } catch (err) {
       if (!isCurrent()) return
@@ -2024,7 +2034,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       }
       /* 有已暂存改动时只提交暂存内容；一个都没暂存时才自动全部暂存再提交（快捷模式） */
       if (staged.length === 0) {
-        const toStage = changes.filter((item) => item.staged !== true).map((item) => item.path)
+        const toStage = changes.filter((item) => item.staged !== true && item.conflict !== true).map((item) => item.path)
         if (toStage.length > 0) await G.api('git.stage', { root, repo: repoParam, paths: toStage })
       }
       await G.api('git.commit', { root, repo: repoParam, message: text })
@@ -2091,8 +2101,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       if (merged === null) {
         /* 写盘成功但 stage 失败后的重试：文件已无冲突标记，直接暂存当前确认的冲突路径；
            标记残缺（被截断）仍拒绝暂存 */
-        /* BOM 与 resolveConflictText 同口径去掉后再检测，否则 BOM 挡住行首、残缺标记会被误放行暂存 */
-        if (/^<{7}( |$)/mu.test(String(read.content ?? '').replace(/^\uFEFF/, ''))) throw new Error(t('git.conflictNone'))
+        /* BOM 与 resolveConflictText 同口径去掉后再检测，否则 BOM 挡住行首、残缺标记会被误放行暂存。
+           四种标记任一残留都拒绝：只查 <<<<<<< 时，删掉起始行但仍留 =======/>>>>>>>/||||||| 的文件会被直接暂存。 */
+        if (/^(?:<{7}|={7}|>{7}|\|{7})(?: |$)/mu.test(String(read.content ?? '').replace(/^\uFEFF/, ''))) throw new Error(t('git.conflictNone'))
       } else {
         await G.api('fs.write', { root, path: filePath, content: merged, expectedRevision: read.revision })
       }
@@ -2114,7 +2125,10 @@ G.GitRepoDetail = function GitRepoDetail(props) {
 
   const changes = status?.changes ?? []
   const staged = changes.filter((item) => item.staged)
-  const unstaged = changes.filter((item) => !item.staged)
+  /* 半暂存（MM/AM/RM）两边都要出现：index 一份、工作树一份；只看 staged 会漏掉工作树改动 */
+  const unstaged = changes.filter((item) => !item.staged || item.unstaged === true)
+  /* 冲突文件必须先解决再暂存；host 也会拒绝，但按钮不应把它当普通改动提交 */
+  const stageable = unstaged.filter((item) => item.conflict !== true)
   const askAiAboutStaged = (kind) => {
     if (staged.length === 0) {
       setError(t('git.aiNeedsStaged'))
@@ -2156,11 +2170,11 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       { className: 'ide-panel-head' },
       h('span', { className: 'ide-panel-head-title' }, repo !== null && repo.rel ? repo.rel : t('activity.git')),
       changes.length > 0 ? h('span', { className: 'ide-badge' }, String(changes.length)) : null,
-      unstaged.length > 0
+      stageable.length > 0
         ? h(G.IconButton, {
             title: t('git.stageAll'),
             disabled: pending,
-            onClick: () => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: unstaged.map((item) => item.path) }) }),
+            onClick: () => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: stageable.map((item) => item.path) }) }),
           }, h(G.Icon, { name: 'plus', size: 13 }))
         : null,
       staged.length > 0
@@ -2338,7 +2352,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                     onResolve: change.conflict === true ? () => setConflict(changeWithRepo(change)) : undefined,
                     onOpen: () => props.onOpenDiff?.(changeWithRepo(change)),
                     onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange }),
-                    onAction: () => void act(async () => G.api('git.unstage', { root, repo: repoParam, paths: [change.path] })),
+                    onAction: change.conflict === true ? undefined : () => void act(async () => G.api('git.unstage', { root, repo: repoParam, paths: [change.path] })),
                     actionLabel: t('git.unstage'),
                     actionIcon: 'minus',
                   }),
@@ -2358,7 +2372,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                       void act(async () => G.api('git.discard', { root, repo: repoParam, paths: [change.path] }))
                     },
                     revertLabel: change.untracked === true ? t('git.deleteUntrackedFile') : t('git.discardFile'),
-                    onAction: () => void act(async () => G.api('git.stage', { root, repo: repoParam, paths: [change.path] })),
+                    onAction: change.conflict === true ? undefined : () => void act(async () => G.api('git.stage', { root, repo: repoParam, paths: [change.path] })),
                     actionLabel: t('git.stage'),
                     actionIcon: 'plus',
                   }),
@@ -2789,11 +2803,16 @@ G.GitChangeRow = function GitChangeRow(props) {
   const change = props.change
   /* 未跟踪文件在 git porcelain 里是 ??，面板里显示成更直观的 U（Untracked）；
      冲突单独显示 C（Conflict），比 M/A/D 更能说明「这里需要人处理」 */
+  const rawStatus = typeof change.status === 'string' ? change.status : ''
+  /* XY 两列：已暂存行显示 X，工作树行显示 Y；半暂存 MM 不会两边都写成 MM */
+  const worktreeStatus = typeof change.worktreeStatus === 'string' && change.worktreeStatus !== ' ' ? change.worktreeStatus : ''
   const displayStatus = change.conflict === true
     ? 'C'
-    : change.untracked === true || change.status === '??'
+    : change.untracked === true || rawStatus === '??'
       ? 'U'
-      : change.status
+      : props.staged === true
+        ? (rawStatus[0] ?? '')
+        : (worktreeStatus || rawStatus.slice(1) || rawStatus[0] || '')
   return h(
     'div',
     {
@@ -2841,20 +2860,22 @@ G.GitChangeRow = function GitChangeRow(props) {
           h(G.Icon, { name: 'undo', size: 13 }),
         )
       : null,
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'ide-iconbtn',
-        title: props.actionLabel,
-        disabled: props.pending,
-        onClick: (event) => {
-          event.stopPropagation()
-          props.onAction?.()
-        },
-      },
-      h(G.Icon, { name: props.actionIcon, size: 13 }),
-    ),
+    typeof props.onAction === 'function'
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'ide-iconbtn',
+            title: props.actionLabel,
+            disabled: props.pending,
+            onClick: (event) => {
+              event.stopPropagation()
+              props.onAction?.()
+            },
+          },
+          h(G.Icon, { name: props.actionIcon, size: 13 }),
+        )
+      : null,
   )
 }
 
@@ -2906,7 +2927,19 @@ G.SshPanel = function SshPanel(props) {
               ...state.hosts.map((host) =>
                 h(
                   'div',
-                  { key: host.alias, className: 'ide-ssh-host', title: t('ssh.connectHint'), onClick: () => props.onConnect?.(host.alias, state.binary) },
+                  {
+                    key: host.alias,
+                    className: 'ide-ssh-host',
+                    title: t('ssh.connectHint'),
+                    role: 'button',
+                    tabIndex: 0,
+                    onClick: () => props.onConnect?.(host.alias, state.binary),
+                    onKeyDown: (event) => {
+                      if (event.key !== 'Enter' && event.key !== ' ') return
+                      event.preventDefault()
+                      props.onConnect?.(host.alias, state.binary)
+                    },
+                  },
                   h(G.Icon, { name: 'server', size: 14 }),
                   h('span', { className: 'ide-ssh-alias' }, host.alias),
                   h('span', { className: 'ide-ssh-hostname' }, [host.user ? `${host.user}@` : '', host.host !== host.alias ? host.host : '', host.port ? `:${host.port}` : ''].join('')),

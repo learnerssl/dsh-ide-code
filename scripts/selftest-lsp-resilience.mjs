@@ -29,11 +29,11 @@ const fakeSource = [
   "  const body = JSON.stringify(message)",
   "  process.stdout.write('Content-Length: ' + Buffer.byteLength(body, 'utf8') + '\\r\\n\\r\\n' + body)",
   "}",
-  "const publishLater = (uri, version, code, delay) => {",
+  "const publishLater = (uri, version, code, delay, versioned) => {",
   "  setTimeout(() => {",
   "    const diagnostics = code === '' ? [] : [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, severity: 1, code, source: 'fake', message: code }]",
   "    const params = { uri, diagnostics }",
-  "    if (mode === 'versioned' && version !== undefined) params.version = version",
+  "    if ((mode === 'versioned' || versioned === true) && version !== undefined) params.version = version",
   "    log({ event: 'publish', uri, code, version: params.version ?? null })",
   "    send({ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params })",
   "  }, delay)",
@@ -53,6 +53,14 @@ const fakeSource = [
   "    if (text === 'warm') publishLater(uri, version, 'diag:C', 20)",
   "    else if (text === 'A-slow') publishLater(uri, version, 'diag:A-stale', 4450)",
   "    else if (text === 'B-fast') publishLater(uri, version, 'diag:B', 900)",
+  "    return",
+  "  }",
+  "  if (mode === 'mixed') {",
+  "    /* 先推一次带 version 的空诊断，再推一次不带 version 的真实诊断（同一个服务）。 */",
+  "    if (text === 'mixed') {",
+  "      publishLater(uri, version, '', 20, true)",
+  "      publishLater(uri, undefined, 'diag:MIXED', 200)",
+  "    }",
   "    return",
   "  }",
   "  if (mode === 'unversioned') {",
@@ -253,6 +261,21 @@ async function main() {
       assert.ok(stale !== undefined && syncB !== undefined && stale.t > syncB.t, 'fixture should deliver stale versioned A after B sync')
       assert.equal(stale.version, 2)
       assert.equal(log.filter((entry) => entry.event === 'spawn').length, 1, 'observed versioned service should stay in one session')
+    } finally {
+      lsp.dropSessions(root)
+    }
+    await delay(100)
+  })
+
+  await test('同一服务先推带 version 再推不带 version：后者不被永久丢弃', async () => {
+    await configure('mixed')
+    const root = await mkroot('mixed')
+    try {
+      const result = await call('lsp.diagnostics', { root, path: 'a.py', language: 'python', content: 'mixed' })
+      assert.deepEqual(result.diagnostics.map((item) => item.code), ['diag:MIXED'], JSON.stringify(result.diagnostics))
+      const log = (await readLog()).filter((entry) => entry.tag === 'mixed')
+      const unversionedPush = log.find((entry) => entry.event === 'publish' && entry.code === 'diag:MIXED')
+      assert.ok(unversionedPush !== undefined && unversionedPush.version === null, 'fixture must deliver an unversioned push after a versioned one')
     } finally {
       lsp.dropSessions(root)
     }

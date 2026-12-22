@@ -12,6 +12,7 @@ import { join } from 'node:path'
 
 import { ProjectRegistry } from '../host/context.js'
 import * as turns from '../host/turns.js'
+import * as fsApi from '../host/fs.js'
 
 let passed = 0
 let failed = 0
@@ -31,7 +32,14 @@ function skip(name, why) {
 }
 
 function makeRouter() {
-  return { methods: new Map(), method(name, fn) { this.methods.set(name, fn) } }
+  return {
+    methods: new Map(),
+    assets: [],
+    disposers: [],
+    method(name, fn) { this.methods.set(name, fn) },
+    asset(prefix, resolver) { this.assets.push({ prefix, resolver }) },
+    onDispose(fn) { this.disposers.push(fn) },
+  }
 }
 
 async function call(router, name, body = {}) {
@@ -262,6 +270,66 @@ try {
   const afterAllHunks = readFileSync(join(hunkRepo, 'hunk.txt'), 'utf8')
   const emptyDiff = await call(router, 'ai.turnDiff', { root: hunkRepo, turnId: hunkEnd.turn.turnId, path: 'hunk.txt' })
   check('restoring the last hunk on the same file works', lastRestore.ok === true && lastRestore.remaining === 0 && afterAllHunks === `${originalLines.join('\n')}\n` && emptyDiff.hunks.length === 0, JSON.stringify({ remaining: lastRestore.remaining, afterAllHunks, hunks: emptyDiff.hunks.length }))
+
+  /* ── 回归：AI 新建的文件按块撤销后必须回到「不存在」，不能留下 0 字节空文件 ── */
+  const createdRepo = join(temp, 'created hunk repo')
+  mkdirSync(createdRepo)
+  await projects.open(createdRepo)
+  const createdBegin = await call(router, 'ai.turnBegin', { root: createdRepo, sessionId: 'session-created-hunk' })
+  writeFileSync(join(createdRepo, 'made-by-ai.txt'), 'alpha\nbeta\n')
+  const createdEnd = await call(router, 'ai.turnEnd', { root: createdRepo, sessionId: 'session-created-hunk' })
+  const createdDiff = await call(router, 'ai.turnDiff', { root: createdRepo, turnId: createdEnd.turn.turnId, path: 'made-by-ai.txt' })
+  check('AI-created file exposes one reverse-applicable hunk', createdBegin.active === true && createdDiff.status === 'A' && createdDiff.hunks.length === 1, JSON.stringify(createdDiff.hunks))
+  const createdHunk = createdDiff.hunks[0]
+  const createdRevert = await call(router, 'ai.turnRestoreHunk', {
+    root: createdRepo,
+    turnId: createdEnd.turn.turnId,
+    path: 'made-by-ai.txt',
+    index: createdHunk.index,
+    header: createdHunk.header,
+    id: createdHunk.id,
+  })
+  const createdAfter = await call(router, 'ai.turnDiff', { root: createdRepo, turnId: createdEnd.turn.turnId, path: 'made-by-ai.txt' })
+  check('reverting the only hunk of an AI-created file deletes it instead of leaving a 0-byte file', createdRevert.ok === true && createdRevert.remaining === 0 && !existsSync(join(createdRepo, 'made-by-ai.txt')) && createdAfter.hunks.length === 0, JSON.stringify({ remaining: createdRevert.remaining, exists: existsSync(join(createdRepo, 'made-by-ai.txt')), hunks: createdAfter.hunks.length }))
+
+  /* ── 回归：回合进行中用户亲自保存（fs.write）的文件不能被回合撤销覆盖 ── */
+  const wired = makeRouter()
+  const wiredEnv = { projects }
+  turns.register(wired, wiredEnv)
+  fsApi.register(wired, wiredEnv)
+  const userRepo = join(temp, 'user mid-turn save')
+  mkdirSync(userRepo)
+  await projects.open(userRepo)
+  writeFileSync(join(userRepo, 'shared.txt'), 'base\n')
+  writeFileSync(join(userRepo, 'other.txt'), 'other base\n')
+  await call(wired, 'ai.turnBegin', { root: userRepo, sessionId: 'session-user-mid' })
+  /* 用户经 fs.write 保存：Host 应在 active manifest 里记下 userPaths */
+  await call(wired, 'fs.write', { root: userRepo, path: 'shared.txt', content: 'base\nmy edit mid-turn\n' })
+  writeFileSync(join(userRepo, 'other.txt'), 'other ai\n')
+  const userEnd = await call(wired, 'ai.turnEnd', { root: userRepo, sessionId: 'session-user-mid' })
+  const userRootKey = createHash('sha256').update(userRepo).digest('hex').slice(0, 24)
+  const userManifest = JSON.parse(readFileSync(join(fakeHome, '.dsh', 'ide-code', 'turns', 'roots', userRootKey, `${userEnd.turn.turnId}.json`), 'utf8'))
+  check('fs.write during an active turn records userPaths on the manifest', Array.isArray(userManifest.userPaths) && userManifest.userPaths.includes('shared.txt'), JSON.stringify(userManifest.userPaths))
+  let userPathError = null
+  try {
+    await call(wired, 'ai.turnRestore', { root: userRepo, turnId: userEnd.turn.turnId, path: 'shared.txt' })
+  } catch (error) {
+    userPathError = error
+  }
+  check('single-file restore refuses a file the user saved mid-turn', userPathError?.code === 'turn-user-edited' && readFileSync(join(userRepo, 'shared.txt'), 'utf8') === 'base\nmy edit mid-turn\n', JSON.stringify(userPathError))
+  const userDiff = await call(wired, 'ai.turnDiff', { root: userRepo, turnId: userEnd.turn.turnId, path: 'shared.txt' })
+  let userHunkError = null
+  try {
+    const hunk = userDiff.hunks[0]
+    await call(wired, 'ai.turnRestoreHunk', { root: userRepo, turnId: userEnd.turn.turnId, path: 'shared.txt', index: hunk.index, header: hunk.header, id: hunk.id })
+  } catch (error) {
+    userHunkError = error
+  }
+  check('hunk revert refuses a file the user saved mid-turn', userHunkError?.code === 'turn-user-edited' && readFileSync(join(userRepo, 'shared.txt'), 'utf8') === 'base\nmy edit mid-turn\n', JSON.stringify(userHunkError))
+  const userWhole = await call(wired, 'ai.turnRestore', { root: userRepo, turnId: userEnd.turn.turnId })
+  check('whole-turn restore skips the user-saved file and restores the rest', userWhole.ok === true && userWhole.restored.join(',') === 'other.txt' && Array.isArray(userWhole.userEdited) && userWhole.userEdited.includes('shared.txt') && readFileSync(join(userRepo, 'shared.txt'), 'utf8') === 'base\nmy edit mid-turn\n' && readFileSync(join(userRepo, 'other.txt'), 'utf8') === 'other base\n', JSON.stringify(userWhole))
+  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  check('client turn watch skips a session whose cwd differs from the IDE project root', appSource.includes("const trackedRoot = root === '' || cwd === '' || G.sameWorkspacePath(cwd, root) === true ? root : ''") && appSource.includes("G.api('ai.turnBegin', { root: trackedRoot, sessionId })") && appSource.includes("G.api('ai.turnEnd', { root: trackedRoot, sessionId })"))
 
   const guardedBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-guard' })
   const staleGuardEnd = await call(router, 'ai.turnEnd', { root: repo, sessionId: 'session-guard', turnId: 'stale-turn-id-0001' })

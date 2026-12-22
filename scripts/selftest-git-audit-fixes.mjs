@@ -305,6 +305,139 @@ try {
     const handler = extractHandler(`router.method('${name}'`)
     check(`${name} 把 context.signal 传给 git()`, handler.includes('context.signal'), 'handler 未引用 context.signal')
   }
+
+  /* ── 8. 审计修复：冲突标记提交拦截、status Y 列、暂存删除 diff、内嵌仓库目录 ── */
+  console.log('git.commit conflict marker guard')
+  const conflictRoot = join(temp, 'conflict-repo')
+  const conflictBranch = initRepo(conflictRoot)
+  await projects.open(conflictRoot)
+  writeFileSync(join(conflictRoot, 's.txt'), 'base\n')
+  runGit(conflictRoot, ['add', 's.txt'])
+  runGit(conflictRoot, ['commit', '-q', '-m', 'base'])
+  runGit(conflictRoot, ['checkout', '-q', '-b', 'side'])
+  writeFileSync(join(conflictRoot, 's.txt'), 'side\n')
+  runGit(conflictRoot, ['commit', '-q', '-am', 'side'])
+  runGit(conflictRoot, ['checkout', '-q', conflictBranch])
+  writeFileSync(join(conflictRoot, 's.txt'), 'main\n')
+  runGit(conflictRoot, ['commit', '-q', '-am', 'main'])
+  try {
+    execFileSync('git', ['-C', conflictRoot, 'merge', 'side'], { stdio: 'ignore' })
+  } catch {
+    /* 预期冲突：两个分支改同一行 */
+  }
+  /* 模拟客户端把仍有冲突标记的文件直接暂存：git add 会清掉 unmerged 状态，只能由 commit 兜底 */
+  runGit(conflictRoot, ['add', 's.txt'])
+  const conflictHeadBefore = runGit(conflictRoot, ['rev-parse', 'HEAD'])
+  const blockedCommit = await caught(call(router, 'git.commit', { root: conflictRoot, message: 'merge side' }))
+  check(
+    'commit 拒绝暂存区冲突标记（409）且 HEAD 未动',
+    blockedCommit?.code === 'unresolved-conflicts' && blockedCommit.status === 409 && runGit(conflictRoot, ['rev-parse', 'HEAD']) === conflictHeadBefore,
+    JSON.stringify({ code: blockedCommit?.code, status: blockedCommit?.status, message: blockedCommit?.message }),
+  )
+  writeFileSync(join(conflictRoot, 's.txt'), 'merged\n')
+  runGit(conflictRoot, ['add', 's.txt'])
+  const resolvedCommit = await tryCall(call(router, 'git.commit', { root: conflictRoot, message: 'merge side' }))
+  check(
+    '解决冲突后 commit 正常完成',
+    resolvedCommit.error === null && runGit(conflictRoot, ['log', '-1', '--format=%s']) === 'merge side',
+    resolvedCommit.error?.message ?? JSON.stringify(resolvedCommit.value),
+  )
+
+  const amendMarkerRoot = join(temp, 'amend-marker-repo')
+  initRepo(amendMarkerRoot)
+  await projects.open(amendMarkerRoot)
+  writeFileSync(join(amendMarkerRoot, 'x.txt'), '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> side\n')
+  runGit(amendMarkerRoot, ['add', 'x.txt'])
+  const blockedAmend = await caught(call(router, 'git.amendCommit', { root: amendMarkerRoot, message: '' }))
+  check(
+    'amend 拒绝暂存区冲突标记（409）',
+    blockedAmend?.code === 'unresolved-conflicts' && blockedAmend.status === 409,
+    JSON.stringify({ code: blockedAmend?.code, status: blockedAmend?.status }),
+  )
+
+  const normalTextRoot = join(temp, 'normal-text-repo')
+  initRepo(normalTextRoot)
+  await projects.open(normalTextRoot)
+  writeFileSync(join(normalTextRoot, 'notes.md'), 'title\n=======\nplain line\n')
+  runGit(normalTextRoot, ['add', 'notes.md'])
+  const normalTextCommit = await tryCall(call(router, 'git.commit', { root: normalTextRoot, message: 'docs' }))
+  check('普通文本含单行 ======= 不被误拦', normalTextCommit.error === null && normalTextCommit.value?.ok === true, normalTextCommit.error?.message)
+
+  console.log('git.status worktree (Y) column')
+  const yRoot = join(temp, 'status-y-repo')
+  initRepo(yRoot)
+  await projects.open(yRoot)
+  writeFileSync(join(yRoot, 'm.txt'), 'one\n')
+  runGit(yRoot, ['add', 'm.txt'])
+  runGit(yRoot, ['commit', '-q', '-m', 'm'])
+  writeFileSync(join(yRoot, 'm.txt'), 'two\n')
+  runGit(yRoot, ['add', 'm.txt'])
+  writeFileSync(join(yRoot, 'm.txt'), 'three\n')
+  writeFileSync(join(yRoot, 's2.txt'), 's2\n')
+  runGit(yRoot, ['add', 's2.txt'])
+  writeFileSync(join(yRoot, 'u.txt'), 'u\n')
+  const yStatus = await call(router, 'git.status', { root: yRoot })
+  const halfStaged = yStatus.changes.find((change) => change.path === 'm.txt')
+  const stagedOnly = yStatus.changes.find((change) => change.path === 's2.txt')
+  const untrackedEntry = yStatus.changes.find((change) => change.path === 'u.txt')
+  check(
+    '半暂存文件同时标记 staged/unstaged，并保留老字段',
+    halfStaged?.staged === true && halfStaged?.unstaged === true && halfStaged?.worktreeStatus === 'M' && halfStaged?.status === 'M' && halfStaged?.untracked === false,
+    JSON.stringify(halfStaged),
+  )
+  check(
+    '仅暂存文件 unstaged=false',
+    stagedOnly?.staged === true && stagedOnly?.unstaged === false && stagedOnly?.worktreeStatus === ' ',
+    JSON.stringify(stagedOnly),
+  )
+  check(
+    'untracked 文件不改动老分组语义，且 unstaged=false',
+    untrackedEntry?.staged === false && untrackedEntry?.untracked === true && untrackedEntry?.unstaged === false,
+    JSON.stringify(untrackedEntry),
+  )
+
+  console.log('git.show staged deletion')
+  const delShowRoot = join(temp, 'show-deleted-repo')
+  initRepo(delShowRoot)
+  await projects.open(delShowRoot)
+  writeFileSync(join(delShowRoot, 'gone.txt'), 'bye\n')
+  runGit(delShowRoot, ['add', 'gone.txt'])
+  runGit(delShowRoot, ['commit', '-q', '-m', 'gone'])
+  runGit(delShowRoot, ['rm', '-q', 'gone.txt'])
+  const goneShow = await tryCall(call(router, 'git.show', { root: delShowRoot, rev: 'index', path: 'gone.txt' }))
+  check(
+    '暂存删除的索引版本返回 missing 而不是 500',
+    goneShow.error === null && goneShow.value?.missing === true && goneShow.value?.text === '',
+    goneShow.error?.message ?? JSON.stringify(goneShow.value),
+  )
+
+  console.log('embedded repository directory')
+  const outerRoot = join(temp, 'outer-repo')
+  initRepo(outerRoot)
+  await projects.open(outerRoot)
+  const innerRoot = join(outerRoot, 'sub')
+  initRepo(innerRoot)
+  const outerStatus = await call(router, 'git.status', { root: outerRoot })
+  const innerEntry = outerStatus.changes.find((change) => change.path === 'sub/')
+  check('内嵌仓库以未跟踪目录项出现', innerEntry?.untracked === true, JSON.stringify(outerStatus.changes))
+  const embeddedStage = await caught(call(router, 'git.stage', { root: outerRoot, paths: ['sub/'] }))
+  check(
+    'stage 内嵌仓库目录返回 409，不写 gitlink',
+    embeddedStage?.code === 'embedded-repository' && embeddedStage.status === 409 && runGit(outerRoot, ['ls-files', '-s', '--', ':(literal)sub/']) === '' && existsSync(join(innerRoot, '.git')),
+    JSON.stringify({ code: embeddedStage?.code, status: embeddedStage?.status }),
+  )
+  const embeddedDiscard = await caught(call(router, 'git.discard', { root: outerRoot, paths: ['sub/'] }))
+  check(
+    'discard 未跟踪目录返回 409，且目录未被移走',
+    embeddedDiscard?.code === 'untracked-directory' && embeddedDiscard.status === 409 && existsSync(join(innerRoot, '.git')),
+    JSON.stringify({ code: embeddedDiscard?.code, status: embeddedDiscard?.status }),
+  )
+  const allDiscard = await tryCall(call(router, 'git.discardAll', { root: outerRoot }))
+  check(
+    'discardAll 跳过未跟踪目录并上报 skipped',
+    allDiscard.error === null && allDiscard.value?.skipped?.includes('sub/') === true && allDiscard.value?.removed?.length === 0 && existsSync(join(innerRoot, '.git')),
+    allDiscard.error?.message ?? JSON.stringify(allDiscard.value),
+  )
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

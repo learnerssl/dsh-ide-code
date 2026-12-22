@@ -166,6 +166,16 @@ const { G } = loadClient(runtime.react)
   for (const [id, definition] of providers) {
     check(`已注册 Monarch provider ${id} 形状统一`, typeof definition.defaultToken === 'string' && Array.isArray(definition.tokenizer?.root))
   }
+  for (const id of ['vue', 'svelte', 'astro']) {
+    const tokenizer = providers.get(id).tokenizer
+    for (const tag of ['script', 'style']) {
+      const open = tokenizer.root.map(([re]) => re).find((re) => re instanceof RegExp && re.source.startsWith(`<${tag}`))
+      const close = tokenizer[`embed_${tag}`].map(([re]) => re).find((re) => re instanceof RegExp && re.test(`</${tag.toUpperCase()}>`))
+      check(`${id} 的 <${tag}> / </${tag}> 闭合匹配不区分大小写`,
+        open?.test(`<${tag.toUpperCase()}>`) === true && close?.test(`</${tag.toUpperCase()}>`) === true,
+        `open=${open?.source} close=${close?.source}`)
+    }
+  }
 
   // 失败不再静默：重置一次性标记，让 setMonarchTokensProvider 对一个语言抛错
   const warned = []
@@ -527,6 +537,94 @@ const { G } = loadClient(runtime.react)
     })
     Gstub.__ideEditorController = null
   }
+}
+
+/* ── 7. 关闭脏标签的保存路径与 5 项缺陷守卫 ─────────────────────────── */
+{
+  /* 7.1 模态 secondary 按钮：存在才渲染，点击走自己的处理器，pending 时禁用 */
+  const collectButtons = (node, out = []) => {
+    if (node === null || node === undefined || typeof node === 'boolean') return out
+    if (typeof node === 'string' || typeof node === 'number' || Array.isArray(node)) {
+      if (Array.isArray(node)) for (const item of node) collectButtons(item, out)
+      return out
+    }
+    if (typeof node === 'object' && 'type' in node) {
+      if (node.type === G.Button) out.push(node)
+      collectButtons(node.children, out)
+      if (node.props?.children !== undefined) collectButtons(node.props.children, out)
+    }
+    return out
+  }
+  const textOf = (element) => (Array.isArray(element.children) ? element.children : [element.children])
+    .filter((item) => typeof item === 'string').join('')
+  const openCloseModal = (extra = {}) => {
+    runtime.beginRender()
+    return G.Modal({
+      title: '关闭',
+      description: 'src/a.js',
+      submitLabel: '保存并关闭',
+      onCancel() {},
+      onSubmit() {},
+      ...extra,
+    })
+  }
+  let secondaryClicks = 0
+  const withSecondary = openCloseModal({ secondary: { label: '不保存关闭', onClick: () => { secondaryClicks += 1 } } })
+  const buttons = collectButtons(withSecondary)
+  const secondaryButton = buttons.find((button) => textOf(button) === '不保存关闭')
+  const saveButton = buttons.find((button) => textOf(button) === '保存并关闭')
+  check('closeTab 模态渲染“不保存关闭”与“保存并关闭”两个按钮',
+    buttons.length === 3 && secondaryButton !== undefined && saveButton !== undefined)
+  check('“不保存关闭”点击调用自己的 onClick',
+    typeof secondaryButton?.props?.onClick === 'function' && (secondaryButton.props.onClick(), secondaryClicks === 1))
+  const pendingButtons = collectButtons(openCloseModal({ pending: true, secondary: { label: '不保存关闭', onClick: () => { secondaryClicks += 1 } } }))
+  const pendingSecondary = pendingButtons.find((button) => textOf(button) === '不保存关闭')
+  check('pending 时“不保存关闭”按钮禁用', pendingSecondary?.props?.disabled === true)
+  const noSecondary = collectButtons(openCloseModal())
+  check('没有 secondary 时不多渲染按钮', noSecondary.length === 2, String(noSecondary.length))
+
+  /* 7.2 源码守卫（防回归；这些是结构断言，不等于行为覆盖） */
+  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
+  const normalize = (text) => text.replace(/\s+/g, ' ')
+  const sliceSource = (source, from, to) => {
+    const start = source.indexOf(from)
+    const end = source.indexOf(to, start)
+    if (start < 0 || end < 0) throw new Error(`源码切片失败: ${from} → ${to}`)
+    return source.slice(start, end)
+  }
+  const openFileCode = sliceSource(appSource, 'const openFile = useCallback(async (rawPath, options) => {', 'const pinTab = useCallback')
+  check('openFile 识别非 merge diff 标签并先清掉再打开',
+    openFileCode.includes('isSamePathDiff') && openFileCode.includes("tab.diff?.merge !== true")
+    && openFileCode.includes('if (saved === false) return false') && openFileCode.includes('dropEditorBuffer(diffTab.path)'))
+  check('openFile 判重时排除同 path 的 diff 标签',
+    openFileCode.includes('!isSamePathDiff(tab, path)'))
+  const openDiffCode = sliceSource(appSource, 'const openDiffForChange = useCallback', 'const stageDiffHunk = useCallback')
+  check('openDiffForChange 不把普通文件标签原位改写成 diff',
+    openDiffCode.includes("current[index].kind !== 'diff'") && openDiffCode.includes('dropEditorBuffer(wsPath)'))
+  const reloadCode = sliceSource(appSource, 'const reloadTabFromDisk = useCallback', 'reloadTabFromDiskRef.current = reloadTabFromDisk')
+  check('reloadTabFromDisk 对 buffer 内容等于已保存内容的外部变更放行',
+    reloadCode.includes('readEditorBuffer(path, latest.content) !== latest.savedContent')
+    && reloadCode.includes('[project, patchTab, cancelDraftTimer, removeDraft, readEditorBuffer]'))
+  const stageCode = sliceSource(appSource, 'const stageDiffHunk = useCallback', 'const discardDiffHunk = useCallback')
+  check('stageDiffHunk 保存失败即中止，与 discard 对齐',
+    normalize(stageCode).includes('const saved = await saveFileRef.current?.(path) if (saved === false) return')
+    && normalize(stageCode).includes('} catch { return }'))
+  const compareCode = sliceSource(appSource, 'const saveCompareTab = useCallback', 'const saveTabForClose = useCallback')
+  check('saveCompareTab 成功返回 true、中止/失败返回 false',
+    compareCode.includes('return true') && compareCode.includes('return false')
+    && compareCode.split('return false').length - 1 >= 3)
+  check('关闭脏标签提交前先保存，失败抛出并保留标签',
+    normalize(appSource).includes('if ((await saveTabForClose(modal.path)) !== true) throw new Error(t(\'editor.saveFailed\'))')
+    && !/discardTabDraft/.test(appSource))
+  check('关闭脏标签时不再无条件删除草稿',
+    appSource.includes('void backupDraftNowRef.current?.(path)'))
+  check('G.Modal 支持可选的 secondary 按钮', coreSource.includes('props.secondary !== undefined && props.secondary !== null')
+    && coreSource.includes('onClick: () => props.secondary.onClick()'))
+  check('关闭标签相关文案 zh/en 成对',
+    coreSource.includes("'editor.saveAndClose': '保存并关闭'") && coreSource.includes("'editor.saveAndClose': 'Save and close'")
+    && coreSource.includes("'editor.closeWithoutSave': '不保存关闭'") && coreSource.includes("'editor.closeWithoutSave': 'Close without saving'")
+    && coreSource.includes("'editor.saveFailed': '保存失败，标签未关闭'") && coreSource.includes("'editor.saveFailed': 'Save failed; the tab stays open'"))
 }
 
 console.log(`\nclient-editor-audit: ${passed} passed, ${failed} failed`)

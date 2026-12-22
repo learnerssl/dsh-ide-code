@@ -193,7 +193,12 @@ try {
   const readTraversal = await rejectedCode(call('fs.read', { root, path: '..\\outside.txt' }))
   const draftAbsolute = await rejectedCode(call('fs.draftSave', { root, path: 'C:\\Windows\\x.txt', content: 'no' }))
   const readAbsolute = await rejectedCode(call('fs.read', { root, path: 'C:\\Windows\\x.txt' }))
-  check('反斜杠越界与 Windows 绝对路径被拒绝', draftTraversal === 'path-invalid' && readTraversal === 'path-outside' && draftAbsolute === 'path-invalid' && readAbsolute === 'path-invalid', JSON.stringify({ draftTraversal, readTraversal, draftAbsolute, readAbsolute }))
+  if (process.platform === 'win32') {
+    check('反斜杠越界与 Windows 绝对路径被拒绝', draftTraversal === 'path-invalid' && readTraversal === 'path-outside' && draftAbsolute === 'path-invalid' && readAbsolute === 'path-invalid', JSON.stringify({ draftTraversal, readTraversal, draftAbsolute, readAbsolute }))
+  } else {
+    // POSIX 上盘符样式不是绝对路径，而是合法的相对文件名；不存在时只应 not-found。
+    check('POSIX 盘符样式按字面相对文件名处理', draftTraversal === 'path-invalid' && readTraversal === 'path-outside' && draftAbsolute === 'resolved' && readAbsolute === 'not-found', JSON.stringify({ draftTraversal, readTraversal, draftAbsolute, readAbsolute }))
+  }
 
   console.log('fs.write 大文件拒绝覆盖')
   const largeRel = 'large.txt'

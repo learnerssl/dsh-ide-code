@@ -2943,13 +2943,13 @@ if (process.platform !== 'win32') {
     check('clipboard paths keep edge spaces, strip only CR', JSON.stringify(clipPaths) === JSON.stringify(['/tmp/trail.txt ', '/tmp/keep .txt', '/tmp/crlf.txt']), JSON.stringify(clipPaths))
   }
 
-  /* 上传文件名：Windows 非法字符替换、去首尾空格/点；macOS 保留上述特殊字符。 */
+  /* 上传文件名：Windows 非法字符替换、去首尾空格/点；macOS 保留特殊字符与合法首尾空格。 */
   check('safeUploadName exported', typeof fs.safeUploadName === 'function')
   if (typeof fs.safeUploadName === 'function') {
     const winName = fs.safeUploadName('  report<final>:2026?.txt.  ', 'win32')
     check('win32 upload name strips illegal chars and edge dots', winName === 'report_final__2026_.txt', winName)
     const macName = fs.safeUploadName('  report<final>:2026?.txt.  ', 'darwin')
-    check('macOS upload name keeps special chars', macName === 'report<final>:2026?.txt.', macName)
+    check('macOS upload name keeps special chars and spaces', macName === '  report<final>:2026?.txt.  ', JSON.stringify(macName))
     check('upload name falls back on empty/unsafe', fs.safeUploadName('   ', 'win32') === 'file' && fs.safeUploadName('..', 'darwin') === 'file')
   }
 }

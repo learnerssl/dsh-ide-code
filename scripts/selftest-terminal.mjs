@@ -265,6 +265,14 @@ console.log('terminal.create / list / close（假 subprocess）')
   connection.emit('message', Buffer.from('not-json'))
   check('invalid ws message ignored', handle.writes.length === 1)
 
+  // HTTP 输入：1MB 上限边界与超限回传 dropped
+  const httpInput = await call('terminal.input', { root, id: created.id, data: 'pwd\r' })
+  check('http input forwarded with ok', httpInput.ok === true && handle.writes.at(-1) === 'pwd\r', JSON.stringify(httpInput))
+  const atLimit = await call('terminal.input', { root, id: created.id, data: 'y'.repeat(1024 * 1024) })
+  check('input exactly 1MB still forwarded', atLimit.ok === true && handle.writes.at(-1).length === 1024 * 1024, JSON.stringify(atLimit))
+  const oversize = await call('terminal.input', { root, id: created.id, data: 'x'.repeat(1024 * 1024 + 1) })
+  check('oversize input reports dropped and pty untouched', oversize.ok === false && oversize.dropped === true && handle.writes.at(-1).length === 1024 * 1024, JSON.stringify(oversize))
+
   // 断开后重连：只补发缺失部分
   cleanup()
   await emit(handle, 'after-disconnect')

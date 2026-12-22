@@ -360,8 +360,6 @@ class JsonRpcClient {
       this.versionedDiagnostics = true
       const current = this.documentVersions.get(uri)
       if (current !== undefined && version !== current) return
-    } else if (this.versionedDiagnostics === true) {
-      return
     }
     const seq = (this.diagnosticSeq.get(uri) ?? 0) + 1
     this.diagnosticSeq.set(uri, seq)
@@ -1007,16 +1005,20 @@ async function signature(body, env) {
       throw new ApiError('lsp-failed', `语言服务查询失败：${String(error?.message ?? error)}`, 500)
     }
     const raw = Array.isArray(result?.signatures) ? result.signatures : []
-    const signatures = raw.slice(0, 20).map((item) => ({
-      label: String(item?.label ?? ''),
-      documentation: typeof item?.documentation === 'string' ? item.documentation : String(item?.documentation?.value ?? ''),
-      parameters: Array.isArray(item?.parameters)
-        ? item.parameters.slice(0, 40).map((param) => ({
-          label: typeof param?.label === 'string' ? param.label : (Array.isArray(param?.label) ? String(param.label) : ''),
-          documentation: typeof param?.documentation === 'string' ? param.documentation : String(param?.documentation?.value ?? ''),
-        }))
-        : [],
-    }))
+    const signatures = raw.slice(0, 20).map((item) => {
+      const label = String(item?.label ?? '')
+      return {
+        label,
+        documentation: typeof item?.documentation === 'string' ? item.documentation : String(item?.documentation?.value ?? ''),
+        parameters: Array.isArray(item?.parameters)
+          ? item.parameters.slice(0, 40).map((param) => ({
+            /* 参数 label 是 [start, end) 偏移时，按签名 label 还原出参数文本。 */
+            label: typeof param?.label === 'string' ? param.label : (Array.isArray(param?.label) ? label.slice(param.label[0], param.label[1]) : ''),
+            documentation: typeof param?.documentation === 'string' ? param.documentation : String(param?.documentation?.value ?? ''),
+          }))
+          : [],
+      }
+    })
     return {
       signatures,
       activeSignature: Number.isInteger(result?.activeSignature) ? result.activeSignature : 0,
@@ -1167,7 +1169,8 @@ function offsetAtPosition(text, starts, position) {
 
 /**
  * 应用 textDocument/formatting 返回的 TextEdit[]（0-based，UTF-16 列）。
- * 编辑按位置从后往前应用；重叠或越界的编辑整条跳过，不让坏编辑改坏整篇。
+ * 编辑按位置从后往前应用；任一编辑无效应、越界或互相重叠时整批拒绝，返回原文，
+ * 避免半应用产生比原文更差的代码。
  * 服务端按 LF 返回时，保持原文的 CRLF——否则 Windows 文件会被整篇改写行尾。
  */
 export function applyFormattingEdits(content, edits) {
@@ -1176,20 +1179,22 @@ export function applyFormattingEdits(content, edits) {
   const starts = lineStartsOf(content)
   const changes = []
   for (const edit of source) {
-    if (edit === null || typeof edit !== 'object' || typeof edit.newText !== 'string') continue
+    if (edit === null || typeof edit !== 'object' || typeof edit.newText !== 'string') return content
     const start = offsetAtPosition(content, starts, edit.range?.start)
     const end = offsetAtPosition(content, starts, edit.range?.end)
-    if (start === null || end === null || end < start) continue
+    if (start === null || end === null || end < start) return content
     changes.push({ start, end, text: edit.newText })
   }
   changes.sort((left, right) => right.start - left.start || right.end - left.end)
-  let next = content
   let boundary = content.length + 1
   for (const change of changes) {
-    /* 与已应用的编辑重叠：格式化的编辑本应互不相交，出现即服务端异常，跳过。 */
-    if (change.end > boundary) continue
-    next = next.slice(0, change.start) + change.text + next.slice(change.end)
+    /* 与已应用的编辑重叠：格式化的编辑本应互不相交，出现即服务端异常，整批拒绝。 */
+    if (change.end > boundary) return content
     boundary = change.start
+  }
+  let next = content
+  for (const change of changes) {
+    next = next.slice(0, change.start) + change.text + next.slice(change.end)
   }
   const sourceEol = lineEndingOf(content)
   if (sourceEol === '') return next

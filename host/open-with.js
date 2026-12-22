@@ -450,10 +450,12 @@ export async function readPending(file = PENDING_FILE) {
 
 /** 客户端处理成功后确认该请求，Host 才删除 pending 文件。 */
 async function ackPending(token) {
+  /* 空/缺失 token 不能当作「确认当前请求」：调用方漏传时删掉 pending 会静默丢掉一次打开。 */
+  if (typeof token !== 'string' || token === '') return { ok: false, reason: 'missing-token' }
   const info = await stat(PENDING_FILE).catch(() => null)
   if (info === null) return { ok: false, reason: 'missing' }
   const current = `${Math.round(info.mtimeMs)}:${info.size}`
-  if (typeof token === 'string' && token !== '' && token !== current) return { ok: false, reason: 'stale' }
+  if (token !== current) return { ok: false, reason: 'stale' }
   await rm(PENDING_FILE, { force: true }).catch(() => {})
   return { ok: true }
 }

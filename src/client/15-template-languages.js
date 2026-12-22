@@ -274,9 +274,9 @@ G.registerTemplateLanguages = function registerTemplateLanguages(monaco) {
     const rules = []
     for (const tag of blocks) {
       const state = `embed_${tag}`
-      rules.push([new RegExp(`<${tag}\\b[^>]*>`), { token: 'tag', next: `@${state}` }])
+      rules.push([new RegExp(`<${tag}\\b[^>]*>`, 'i'), { token: 'tag', next: `@${state}` }])
       base[state] = [
-        [new RegExp(`</${tag}\\s*>`), { token: 'tag', next: '@pop' }],
+        [new RegExp(`</${tag}\\s*>`, 'i'), { token: 'tag', next: '@pop' }],
         [/<!--/, 'comment', '@htmlComment'],
         [/[^<]+$/, tag === 'style' ? 'attribute.value' : 'identifier'],
         [/./, ''],

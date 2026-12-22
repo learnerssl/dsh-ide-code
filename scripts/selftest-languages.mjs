@@ -56,7 +56,7 @@ await test('LSP / definition / lint / format 列表从矩阵派生且不含内�
   assert.ok(!IDE_FORMAT_LANGUAGES_LIST.includes('astro'))
   assert.ok(IDE_LINT_LANGUAGES_LIST.includes('python'))
 })
-await test('LSP 格式化 TextEdit 应用：按行列替换、保留 CRLF、跳过越界编辑', () => {
+await test('LSP 格式化 TextEdit 应用：按行列替换、保留 CRLF、任一无效/越界/重叠整批拒绝', () => {
   const source = 'foo\r\nbar\r\n'
   const replaced = applyFormattingEdits(source, [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, newText: 'let' }])
   assert.equal(replaced, 'let\r\nbar\r\n')
@@ -69,6 +69,16 @@ await test('LSP 格式化 TextEdit 应用：按行列替换、保留 CRLF、跳�
   assert.equal(multi, 'ABcdEF')
   const skipped = applyFormattingEdits('abc', [{ range: { start: { line: 5, character: 0 }, end: { line: 5, character: 0 } }, newText: 'x' }])
   assert.equal(skipped, 'abc')
+  const mixedInvalid = applyFormattingEdits('abcdef', [
+    { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } }, newText: 'AB' },
+    { range: { start: { line: 9, character: 0 }, end: { line: 9, character: 0 } }, newText: 'x' },
+  ])
+  assert.equal(mixedInvalid, 'abcdef')
+  const overlapping = applyFormattingEdits('abcdef', [
+    { range: { start: { line: 0, character: 4 }, end: { line: 0, character: 6 } }, newText: 'EF' },
+    { range: { start: { line: 0, character: 5 }, end: { line: 0, character: 6 } }, newText: 'X' },
+  ])
+  assert.equal(overlapping, 'abcdef')
   assert.equal(applyFormattingEdits('abc', []), 'abc')
 })
 await test('方言扩展名显式映射，不再落到 html / ini', () => {

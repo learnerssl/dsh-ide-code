@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { mkdir, readdir, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
@@ -302,7 +302,9 @@ function isMissingShowError(error, ref, gitPath) {
   const labels = rev === '' ? ['index'] : [rev]
   const missingPath = labels.some((label) => (
     firstLine === `fatal: path '${gitPath}' does not exist in '${label}'` ||
-    firstLine === `fatal: path '${gitPath}' exists on disk, but not in '${label}'`
+    firstLine === `fatal: path '${gitPath}' exists on disk, but not in '${label}'` ||
+    /* 暂存删除（索引里已无该路径）走这句，没有版本标签，必须单独匹配，否则暂存删除的 diff 会变成 500 */
+    firstLine === `fatal: path '${gitPath}' does not exist (neither on disk nor in the index)`
   ))
   return missingPath || isMissingGitRefError(error, ref) || isMissingGitRefError(error, rev)
 }
@@ -407,7 +409,17 @@ function parseStatusZ(text) {
     else if (x === 'R') status = 'R'
     else if (x === 'U' || y === 'U') status = 'U'
     const conflict = isConflictStatus(x, y, untracked)
-    const entry = { path, status, staged: staged && !untracked && !conflict, untracked, conflict }
+    /* Y 列（工作树相对索引）：半暂存文件（MM/AM 等）staged 与 unstaged 同时为 true，
+       客户端才能把「已暂存」和「未暂存」各显示一项；untracked/conflict 已各有分组，不算未暂存改动。 */
+    const entry = {
+      path,
+      status,
+      staged: staged && !untracked && !conflict,
+      untracked,
+      conflict,
+      worktreeStatus: y,
+      unstaged: !untracked && !conflict && y !== ' ',
+    }
     if (oldPath !== undefined) entry.oldPath = oldPath
     changes.push(entry)
   }
@@ -455,7 +467,15 @@ function parseStatus(text) {
     else if (x === 'R') status = 'R'
     else if (x === 'U' || y === 'U') status = 'U'
     const conflict = isConflictStatus(x, y, untracked)
-    changes.push({ path, status, staged: staged && !untracked && !conflict, untracked, conflict })
+    changes.push({
+      path,
+      status,
+      staged: staged && !untracked && !conflict,
+      untracked,
+      conflict,
+      worktreeStatus: y,
+      unstaged: !untracked && !conflict && y !== ' ',
+    })
   }
   return { branch, upstream, hasUpstream: upstream !== '', ahead, behind, changes }
 }
@@ -635,6 +655,7 @@ export function register(router, env) {
   router.method('git.stage', async (body) => {
     const ctx = await repoContext(env, body)
     const paths = toGitPaths(ctx, body)
+    for (const gitPath of paths) await assertNoEmbeddedRepo(ctx.root, gitPath)
     await git(ctx.root, ['add', '--', ...paths.map(literal)])
     return { ok: true }
   })
@@ -668,6 +689,61 @@ export function register(router, env) {
     return stagedPaths
   }
 
+  /** 冲突标记兜底：暂存区新增行里出现开头标记，且同时出现分隔/结尾标记之一，即视为未解决（
+      单个 `=======` 或 `>>>>>>>` 可能只是正文，不拦）；完整三段也拦（分隔+结尾会命中）。 */
+  async function assertNoConflictMarkers(ctx) {
+    const patch = await git(ctx.root, ['diff', '--cached', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames'])
+    let opener = false
+    let separator = false
+    let closer = false
+    for (const line of patch.split('\n')) {
+      if (line === '' || line[0] !== '+') continue
+      const content = line.slice(1).replace(/\r$/u, '')
+      if (/^<{7}(?: |$)/u.test(content)) opener = true
+      else if (/^={7}$/u.test(content)) separator = true
+      else if (/^>{7}(?: |$)/u.test(content)) closer = true
+    }
+    if ((opener && (separator || closer)) || (separator && closer)) {
+      throw new ApiError('unresolved-conflicts', '暂存区包含未解决的冲突标记（<<<<<<< / ======= / >>>>>>>），请先解决冲突并重新暂存后再提交', 409)
+    }
+  }
+
+  /** 未跟踪的内嵌仓库目录会被 git add 记成 160000 gitlink；已跟踪的子模块路径允许更新指针。 */
+  async function assertNoEmbeddedRepo(root, gitPath) {
+    let info
+    try {
+      info = await lstat(join(root, gitPath))
+    } catch {
+      return
+    }
+    if (!info.isDirectory()) return
+    try {
+      await lstat(join(root, gitPath, '.git'))
+    } catch {
+      return
+    }
+    const tracked = await git(root, ['ls-files', '-z', '--', literal(gitPath)])
+    if (tracked !== '') return
+    throw new ApiError('embedded-repository', `不能把内嵌仓库目录 ${gitPath} 暂存为子模块指针：请在其内部单独提交，或先移出该目录`, 409)
+  }
+
+  /** 未跟踪路径是内嵌仓库目录（含 .git）时整目录移入回收站会丢掉独立工作副本，拒绝；普通目录仍按旧行为。 */
+  async function assertNotUntrackedDirectory(target, label) {
+    let info
+    try {
+      info = await lstat(target)
+    } catch {
+      return
+    }
+    if (!info.isDirectory()) return
+    try {
+      await lstat(join(target, '.git'))
+    } catch {
+      return
+    }
+    throw new ApiError('untracked-directory', `未跟踪的内嵌仓库 ${label} 不会被整体移入回收站：请手动处理`, 409)
+  }
+
   router.method('git.commit', async (body) => {
     const ctx = await repoContext(env, body)
     if (typeof body.message !== 'string' || body.message.trim() === '') throw badRequest('提交信息不能为空')
@@ -678,6 +754,7 @@ export function register(router, env) {
       const mergeHead = (await git(ctx.root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')).trim()
       if (mergeHead === '') throw new ApiError('nothing-staged', '没有已暂存的改动：请先在「未暂存」里点 + 暂存，或点击「全部暂存」后再提交', 400)
     }
+    await assertNoConflictMarkers(ctx)
     const stdout = await git(ctx.root, ['commit', '-m', body.message])
     return { ok: true, output: stdout.trim().slice(0, 4000) }
   })
@@ -688,6 +765,7 @@ export function register(router, env) {
     const hasHead = await git(ctx.root, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false)
     if (!hasHead) throw new ApiError('no-commit', '当前分支还没有提交，无法修改上一次提交', 400)
     await stagedPathsInScope(ctx)
+    await assertNoConflictMarkers(ctx)
     const message = typeof body.message === 'string' ? body.message.trim() : ''
     const args = message === '' ? ['commit', '--amend', '--no-edit'] : ['commit', '--amend', '-m', message]
     const stdout = await git(ctx.root, args)
@@ -794,6 +872,7 @@ export function register(router, env) {
       const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
       const realTarget = await realpath(target).catch(() => undefined)
       if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) throw badRequest('path is invalid')
+      await assertNotUntrackedDirectory(target, path)
       toTrash.push({ target, path })
     }
     /* 所有路径校验通过后才动磁盘，避免前几项已进回收站、后一项才报 400。 */
@@ -835,7 +914,8 @@ export function register(router, env) {
     return { ok: true }
   })
 
-  /** 撤销所有改动：先取消暂存，再删除未跟踪的新文件（含刚取消暂存的新文件），有 HEAD 时还原已跟踪文件。 */
+  /** 撤销所有改动：先取消暂存，再删除未跟踪的新文件（含刚取消暂存的新文件），有 HEAD 时还原已跟踪文件。
+      未跟踪的目录项（内嵌仓库）不进回收站，记入 skipped 由用户手动处理。 */
   router.method('git.discardAll', async (body) => {
     const ctx = await repoContext(env, body)
     const scope = scopePathspec(ctx)
@@ -854,6 +934,7 @@ export function register(router, env) {
       }
     }
     const removed = []
+    const skipped = []
     const untracked = (await git(ctx.root, ['ls-files', '--others', '--exclude-standard', '-z', '--', scope]).catch(() => '')).split('\u0000')
     for (const gitPath of untracked) {
       const path = toApiPath(ctx, gitPath)
@@ -864,6 +945,25 @@ export function register(router, env) {
       const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
       const realTarget = await realpath(target).catch(() => undefined)
       if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) continue
+      /* 目录项（内嵌仓库）不进回收站：整目录 trash 会连同其 .git 一起移走，留给用户手动处理并上报。 */
+      let info
+      try {
+        info = await lstat(target)
+      } catch {
+        info = undefined
+      }
+      if (info?.isDirectory() === true) {
+        /* 只跳过内嵌仓库；普通未跟踪目录仍按「撤销全部」的旧语义移入回收站。 */
+        let embedded = false
+        try {
+          await lstat(join(target, '.git'))
+          embedded = true
+        } catch { /* 普通目录 */ }
+        if (embedded) {
+          skipped.push(path)
+          continue
+        }
+      }
       await moveToTrash(target)
       removed.push(path)
     }
@@ -872,7 +972,7 @@ export function register(router, env) {
         await git(ctx.root, ['checkout', '--', scope], 60_000)
       })
     }
-    return { ok: true, removed }
+    return { ok: true, removed, skipped }
   })
 
   const diffArgs = (staged) => {
