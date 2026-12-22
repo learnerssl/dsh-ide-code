@@ -46,7 +46,7 @@ dsh plugin --profile web add dsh-ide-code@1.18.5
 | 能力 | 一句话 |
 | --- | --- |
 | 编辑器 | Monaco 全量体验：多标签、面包屑、状态栏、两文件对比、Git diff、⌘+点击 / F12 跳转定义，Markdown 预览 / 源码切换，图片与 PDF 直接预览 |
-| 代码智能 | 17 种语言有语义服务（JS / TS 用编辑器内置，PHP / Python 随包附带，Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL / Shell 用本机语言服务器）；22 种语言可格式化（Prettier 12 种 + 10 种外部工具） |
+| 代码智能 | 17 种语言有语义服务（JS / TS 用编辑器内置，PHP / Python 随包附带，Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL / Shell 用本机语言服务器）；28 种语言可格式化（Prettier 12 种 + 12 种外部工具 + 4 种语言服务兜底） |
 | 搜索与替换 | 全项目文本搜索（尊重 `.gitignore`），正则、包含/排除 glob、按文件 / 按行替换、单条忽略 |
 | 保存流水线 | ⌘S 依次「整理 → 自检 → 写盘」，只拦本次引入的错误；自动保存、AI 写盘一律直连 |
 | Git 与终端 | 状态 / 暂存 / 提交 / 撤销上次提交、冲突三选一，分支重命名 / 删除，stash 暂存 / 弹出 / 丢弃；xterm 多会话终端 + 终端内查找（`⌘F` / `Ctrl+F`）+ SSH 配置读取 |
@@ -82,13 +82,13 @@ dsh plugin --profile web add dsh-ide-code@1.18.5
 | Rust | `rust-analyzer`（外部） | ✓ | `rustfmt`（外部） | — | ✓ |
 | C | `clangd`（外部） | ✓ | `clang-format`（外部） | — | ✓ |
 | C++ | `clangd`（外部） | ✓ | `clang-format`（外部） | — | ✓ |
-| C# | `csharp-ls`（外部） | ✓ | — | — | ✓ |
+| C# | `csharp-ls`（外部） | ✓ | LSP 兜底 | — | ✓ |
 | Kotlin | `kotlin-language-server`（外部） | ✓ | `ktlint`（外部） | — | ✓ |
 | Swift | `sourcekit-lsp`（外部） | ✓ | `swift-format`（外部） | — | ✓ |
-| Ruby | `solargraph`（外部） | ✓ | — | — | ✓ |
+| Ruby | `solargraph`（外部） | ✓ | LSP 兜底 | — | ✓ |
 | Lua | `lua-language-server`（外部） | ✓ | `stylua`（外部） | — | ✓ |
-| Dart | `dart`（外部） | ✓ | — | — | ✓ |
-| SQL | `sqls`（外部） | ✓ | — | — | ✓ |
+| Dart | `dart`（外部） | ✓ | LSP 兜底 | — | ✓ |
+| SQL | `sqls`（外部） | ✓ | LSP 兜底 | — | ✓ |
 | Shell | `bash-language-server`（外部） | ✓ | `shfmt`（外部） | — | ✓ |
 
 <!-- LANGUAGE_MATRIX:END -->
@@ -143,7 +143,7 @@ cd dsh-ide-code && npm install --omit=dev
 - **JS/TS 实时诊断**：JS 用项目自己的 **ESLint**（自动读取 `.eslintrc.*` / `eslint.config.js` / package.json 的 eslintConfig，`globals` 里声明的全局变量不会误报；没有配置时用内置默认规则 `no-undef`）；TS 用 Host TypeScript 编译器兜底；Monaco 的自动缩进/括号引号自动闭合保持开启；
 - **PHP 语法诊断**：`.php` / `.phtml` / `.ctp` 编辑停手 650ms 后在 Host 侧跑 `php -l`，语法错误按行标红并计入状态栏问题数。本机通常没有 PHP，实际走 Docker（默认镜像 `php:8.1-cli`，可用环境变量 `IDE_PHP_IMAGE` 换版本）；Docker 不可用时静默降级为「无 PHP 诊断」，不弹错也不误报；
 - **PHP 语义层（intelephense）**：在上面语法检查之外，`.php` 还接了 intelephense 的免费档——**跳转定义（含 Cmd+点击 / F12）、悬停签名与 docblock、`(`/`,` 触发的参数提示、成员补全（`->` / `::` / `$` 触发）、查找引用（Shift+F12）、文档符号大纲、语义诊断**（未定义方法/类/变量按行标红，与语法错误同一个标记通道）。首次打开项目会整库建索引（140 个文件约 0.9 秒），索引期间定义查询会等它完成（上限 8 秒）；索引缓存在插件目录 `.ide-lsp/`，不写进用户项目。免费档**不含**折叠、inlay hints、跳实现（intelephense 的 Premium 功能，未授权）；F2 重命名优先请求标准 LSP，服务不支持时回退到插件自己的引用文本替换；
-- **文档格式化（⇧⌥F）**：Prettier 在 Host 侧跑，支持 PHP / JS / TS / JSON / CSS / SCSS / Less / HTML / Vue / Svelte / Markdown / YAML；另有外部格式化器：Python（`ruff format -`，缺省回落 `black -`）、Go（`gofmt`）、Java（`google-java-format -`）、Rust（`rustfmt --emit stdout`）、C/C++（`clang-format`）、Kotlin（`ktlint -F --stdin`）、Swift（`swift-format`）、Lua（`stylua -`）。**有选区时只格式化选区，没选区才整篇**（选区外的行一个字都不动）。Prettier 自动读取项目自己的 `.prettierrc`、`.editorconfig` 与 overrides，PHP 模板里的 `<style>` / `<script>` 内嵌块同样遵守项目配置。`.blade.php` 不格式化（Blade 指令不是合法 PHP）。格式化失败、工具缺失或类型不支持只弹提示，不改动文档；外部工具只走 stdin → stdout，不直接改写项目文件，并保留原行尾（CRLF/LF）；
+- **文档格式化（⇧⌥F）**：Prettier 在 Host 侧跑，支持 PHP / JS / TS / JSON / CSS / SCSS / Less / HTML / Vue / Svelte / Markdown / YAML；另有外部格式化器：Python（`ruff format -`，缺省回落 `black -`）、Go（`gofmt`）、Java（`google-java-format -`）、Rust（`rustfmt --emit stdout`）、C/C++（`clang-format`）、Kotlin（`ktlint -F --stdin`）、Swift（`swift-format`）、Lua（`stylua -`）；C# / Ruby / Dart / SQL 没有独立格式器时，整篇与选区都回落到对应语言服务的 `textDocument/formatting` / `textDocument/rangeFormatting`。**有选区时只格式化选区，没选区才整篇**（选区外的行一个字都不动）。Prettier 自动读取项目自己的 `.prettierrc`、`.editorconfig` 与 overrides，PHP 模板里的 `<style>` / `<script>` 内嵌块同样遵守项目配置。`.blade.php` 不格式化（Blade 指令不是合法 PHP）。格式化失败、工具缺失或类型不支持只弹提示，不改动文档；外部工具只走 stdin → stdout，不直接改写项目文件，并保留原行尾（CRLF/LF）；
 - **Emmet 缩写（Tab 展开）**：`.html` / `.css` / `.scss` / `.less` / `.js(x)` / `.ts(x)` / `.vue` / `.svelte`，以及 **`.php` 等模板文件里的 `<style>` / `<script>` / HTML 段**，输入缩写按 `Tab` 直接展开，如 `ul>li*3`、`div.card>p{hi}`、`.box`、`m10`、`p10-20`、`df`。展开在 Host 侧跑（`emmet` 包 173 KB，懒加载），客户端只做一处替换；缩进跟随编辑器设置（空格/tab 与 tabSize）并对齐光标所在行的前导缩进。**只展开"看起来真是缩写"的输入**：带 `> + ^ * . # $ [ ] { }` 等操作符、或已知 HTML 标签、或 PascalCase 组件名才展开；`hello` 这种普通单词、"当前文档单词"式输入一律不展开，按 Tab 仍是原生缩进（Emmet 本身会把任意单词变成 `<hello></hello>`，这层过滤是必需的）。补全列表打开时 Tab 仍归补全接受（绑定时挂了 `!suggestWidgetVisible`，否则会抢掉 Monaco 权重仅 190 的补全接受键）。模板文件按光标所在段选语法：`<style>` 内按 CSS、`<script>` 内按 JS/JSX、HTML 区按 HTML；光标在 `<?php … ?>` 代码段里时不展开，Tab 仍是原生缩进；
 - **模板文件的内嵌块补全与悬停**：`.php` / `.phtml` / `.ctp` / `.html` / `.vue` / `.svelte` 里，光标在 `<style>` 内按 **CSS / SCSS / LESS**（读 `lang="scss"`）给补全与悬停、在 `<script>` 内按 **JS / TS**（读 `lang="ts"`）给补全与悬停、在 HTML 区给标签与属性补全；`<?php … ?>` 段和普通文本仍交回 intelephense。以前这些位置只有语法高亮，`<style>` 里敲 CSS 会弹出 HTML 标签。服务在 Host 侧跑（`vscode-css-languageservice` / `vscode-html-languageservice` / TypeScript），一次查询约 18ms（CSS）/ 250ms（JS 冷启）；
 - **模板内嵌块的诊断与格式化**：`<style>` 里的 CSS 属性拼错（`colour: red`）、标签没闭合（`<div><span>x</div>`）现在会和 php -l、intelephense 的诊断一起标在同一通道里（原先这些位置一条警告都没有）；`<style>` / `<script>` 的**内容本身**也会参与 ⇧⌥F 格式化（php parser 不动内嵌块，插件按标签块单独过一遍 HTML 格式化再拼回去）。CSS/SCSS 的补全候选带 `$0`、`${1:}` 这类占位符时按 snippet 插入并按 Tab 跳转，不再把占位符原样写进代码；

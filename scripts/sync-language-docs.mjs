@@ -32,6 +32,7 @@ function renderMatrix() {
     let format = '—'
     if (cap.format === 'prettier') format = 'Prettier（随包）'
     else if (cap.format !== '') format = `\`${cap.format}\`（外部）`
+    else if (cap.lsp !== '' && cap.lsp !== 'ts') format = 'LSP 兜底'
     lines.push(`| ${cap.label} | ${lsp} | ${mark(cap.lint)} | ${format} | ${mark(cap.emmet)} | ${mark(cap.definition)} |`)
   }
   return [

@@ -2668,10 +2668,14 @@ G.GitPanel = function GitPanel(props) {
     return () => { cancelled = true }
   }, [workspaceRoot, repos, summaryTick, active])
 
-  /* 子目录仓库的变化不会被工作区根目录的轮询发现，面板打开时每 5s 刷新一次各仓库摘要 */
+  /* 子目录仓库的变化不会被工作区根目录的轮询发现，面板打开时每 5s 刷新一次各仓库摘要；
+     页面隐藏时不发请求，重新可见后等下一拍自然恢复。 */
   useEffect(() => {
     if (!workspaceRoot || !active) return undefined
-    const timer = window.setInterval(() => setSummaryTick((tick) => tick + 1), 5000)
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      setSummaryTick((tick) => tick + 1)
+    }, 5000)
     return () => window.clearInterval(timer)
   }, [workspaceRoot, active])
 

@@ -1135,6 +1135,132 @@ function uriPathInRoot(root, uri) {
   }
 }
 
+/** 文本的换行风格；混合换行返回 ''，调用方不做转换。 */
+function lineEndingOf(text) {
+  const crlf = (text.match(/\r\n/g) ?? []).length
+  const lf = (text.match(/\n/g) ?? []).length - crlf
+  if (crlf > 0 && lf > 0) return ''
+  return crlf > 0 ? '\r\n' : (lf > 0 ? '\n' : '')
+}
+
+/** 行首偏移表，按 \n 切行；\r\n 的 \r 属于上一行行尾，不参与列计算。 */
+function lineStartsOf(text) {
+  const starts = [0]
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) === 10) starts.push(index + 1)
+  }
+  return starts
+}
+
+function offsetAtPosition(text, starts, position) {
+  const line = Number(position?.line)
+  const character = Number(position?.character)
+  if (!Number.isInteger(line) || !Number.isInteger(character) || line < 0 || character < 0) return null
+  if (line >= starts.length) return null
+  const lineStart = starts[line]
+  const nextStart = line + 1 < starts.length ? starts[line + 1] : text.length
+  let lineEnd = nextStart
+  if (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 10) lineEnd -= 1
+  if (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1
+  return Math.min(lineStart + character, lineEnd)
+}
+
+/**
+ * 应用 textDocument/formatting 返回的 TextEdit[]（0-based，UTF-16 列）。
+ * 编辑按位置从后往前应用；重叠或越界的编辑整条跳过，不让坏编辑改坏整篇。
+ * 服务端按 LF 返回时，保持原文的 CRLF——否则 Windows 文件会被整篇改写行尾。
+ */
+export function applyFormattingEdits(content, edits) {
+  if (typeof content !== 'string') return ''
+  const source = Array.isArray(edits) ? edits : []
+  const starts = lineStartsOf(content)
+  const changes = []
+  for (const edit of source) {
+    if (edit === null || typeof edit !== 'object' || typeof edit.newText !== 'string') continue
+    const start = offsetAtPosition(content, starts, edit.range?.start)
+    const end = offsetAtPosition(content, starts, edit.range?.end)
+    if (start === null || end === null || end < start) continue
+    changes.push({ start, end, text: edit.newText })
+  }
+  changes.sort((left, right) => right.start - left.start || right.end - left.end)
+  let next = content
+  let boundary = content.length + 1
+  for (const change of changes) {
+    /* 与已应用的编辑重叠：格式化的编辑本应互不相交，出现即服务端异常，跳过。 */
+    if (change.end > boundary) continue
+    next = next.slice(0, change.start) + change.text + next.slice(change.end)
+    boundary = change.start
+  }
+  const sourceEol = lineEndingOf(content)
+  if (sourceEol === '') return next
+  if (lineEndingOf(next) === sourceEol) return next
+  /* 服务端可能只对插入位置用 LF、保留其余 CRLF：按原文风格统一，避免混合换行。 */
+  return sourceEol === '\r\n'
+    ? next.replace(/\r\n|\r|\n/g, '\r\n')
+    : next.replace(/\r\n|\r/g, '\n')
+}
+
+/** offset → LSP 位置（0-based 行列），按 UTF-16 列计算。 */
+function positionAtOffset(text, offset) {
+  const starts = lineStartsOf(text)
+  let low = 0
+  let high = starts.length - 1
+  while (low < high) {
+    const mid = (low + high + 1) >> 1
+    if (starts[mid] <= offset) low = mid
+    else high = mid - 1
+  }
+  const lineStart = starts[low]
+  let lineEnd = low + 1 < starts.length ? starts[low + 1] - 1 : text.length
+  if (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1
+  return { line: low, character: Math.max(0, Math.min(offset, lineEnd) - lineStart) }
+}
+
+async function formatViaLsp(body, env, method) {
+  if (typeof body.root !== 'string' || body.root === '' || typeof body.path !== 'string' || body.path === '') {
+    throw badRequest('root and path are required')
+  }
+  const language = typeof body.language === 'string' && body.language !== '' ? body.language : 'python'
+  const opened = await openDocument({ ...body, language }, env)
+  try {
+    const options = {
+      tabSize: Number.isInteger(body.tabSize) && body.tabSize > 0 && body.tabSize <= 16 ? body.tabSize : 2,
+      insertSpaces: body.insertSpaces !== false,
+    }
+    const params = { textDocument: { uri: opened.uri }, options }
+    if (method === 'textDocument/rangeFormatting') {
+      const start = Number(body.rangeStart)
+      const end = Number(body.rangeEnd)
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > opened.content.length || start >= end) {
+        throw new ApiError('bad-range', '选区范围无效', 400)
+      }
+      params.range = { start: positionAtOffset(opened.content, start), end: positionAtOffset(opened.content, end) }
+    }
+    const result = await opened.session.rpc.request(method, params, 20000)
+    return {
+      content: applyFormattingEdits(opened.content, result),
+      language: opened.language,
+      server: opened.server,
+      formatter: 'lsp',
+    }
+  } finally {
+    if (typeof opened.release === 'function') opened.release()
+  }
+}
+
+/**
+ * 用当前文档的语言服务格式化整篇。外部格式器缺失/不支持时由 format.js 兜底调用；
+ * 这里不判断工具是否存在，只把 LSP 的 TextEdit 应用到打开时的文档内容。
+ */
+export async function formatDocumentLsp(body, env) {
+  return formatViaLsp(body, env, 'textDocument/formatting')
+}
+
+/** 同 formatDocumentLsp，但只请求选区；TextEdit 仍按整篇应用，由服务端保证不改选区外内容。 */
+export async function formatRangeLsp(body, env) {
+  return formatViaLsp(body, env, 'textDocument/rangeFormatting')
+}
+
 function normalizeTextEdit(edit) {
   if (edit === null || typeof edit !== 'object') return null
   const range = edit.range

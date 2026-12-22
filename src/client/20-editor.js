@@ -1349,7 +1349,11 @@ function ideLineLength(model, lineNumber) {
    不必往浏览器塞约 1.1MB 的 standalone 打包产物。
    同理，DocumentRangeFormattingEditProvider 是 editor.action.formatSelection 的前提，
    有选区时只格式化选区，没有选区才是整篇。 */
-const IDE_FORMAT_LANGUAGES = IDE_FORMAT_LANGUAGES_LIST
+/* LSP 兜底：没有独立外部格式器的语言（C#/Ruby/Dart/SQL 等）也会注册 provider，
+   由 Host 在 format-tool-missing / unsupported-language 时转给语言服务；
+   整篇与选区都走同一条兜底，所以两张注册表取同一个并集。 */
+const IDE_FORMAT_LANGUAGES = Array.from(new Set([...IDE_FORMAT_LANGUAGES_LIST, ...IDE_LSP_LANGUAGE_SET]))
+const IDE_RANGE_FORMAT_LANGUAGES = IDE_FORMAT_LANGUAGES
 
 /* Emmet 按 Tab 展开的语言。与 Host `host/emmet.js` 的 SYNTAX_OF_LANGUAGE 保持一致：
    这里多一门就多一次无效请求，少一门则该语言按 Tab 只会缩进。
@@ -1561,14 +1565,20 @@ function ideRegisterFormattingInfrastructure(monaco) {
     for (const language of IDE_FORMAT_LANGUAGES) {
       try {
         slots.add(monaco.languages.registerDocumentFormattingEditProvider(language, {
-          displayName: 'Prettier',
+          displayName: 'Prettier / LSP',
           async provideDocumentFormattingEdits(model, options, token) {
             const info = pathOfModel(model)
             if (info === null) return []
             const before = model.getValue()
             const version = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
             try {
-              const result = await G.api('format.document', { root: info.root, path: info.path, content: before })
+              const result = await G.api('format.document', {
+                root: info.root,
+                path: info.path,
+                content: before,
+                tabSize: options?.tabSize,
+                insertSpaces: options?.insertSpaces,
+              })
               if (!ideFormatRequestIsCurrent(model, version, token)) return []
               const after = result !== null && result !== undefined && typeof result.content === 'string' ? result.content : null
               if (after === null || after === before) return []
@@ -1587,11 +1597,11 @@ function ideRegisterFormattingInfrastructure(monaco) {
     /* 选区格式化：Host 端返回的仍是整篇文本，但只有跨过选区的行会变，
        所以这里整篇替换也是安全的 —— 未选中的部分文字完全一致。
        不自己算 text 差分，避免客户端再实现一遍行/字符比对。 */
-    for (const language of IDE_FORMAT_LANGUAGES) {
+    for (const language of IDE_RANGE_FORMAT_LANGUAGES) {
       if (typeof monaco.languages.registerDocumentRangeFormattingEditProvider !== 'function') break
       try {
         slots.add(monaco.languages.registerDocumentRangeFormattingEditProvider(language, {
-          displayName: 'Prettier (selection)',
+          displayName: 'Prettier / LSP (selection)',
           async provideDocumentRangeFormattingEdits(model, range, options, token) {
             const info = pathOfModel(model)
             if (info === null) return []
@@ -1601,7 +1611,7 @@ function ideRegisterFormattingInfrastructure(monaco) {
             const endOffset = model.getOffsetAt(range.getEndPosition())
             if (endOffset <= startOffset) return []
             try {
-              const result = await G.api('format.range', { root: info.root, path: info.path, content: before, rangeStart: startOffset, rangeEnd: endOffset })
+              const result = await G.api('format.range', { root: info.root, path: info.path, content: before, rangeStart: startOffset, rangeEnd: endOffset, tabSize: options?.tabSize, insertSpaces: options?.insertSpaces })
               if (!ideFormatRequestIsCurrent(model, version, token)) return []
               const after = result !== null && result !== undefined && typeof result.content === 'string' ? result.content : null
               if (after === null || after === before) return []
@@ -1987,6 +1997,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     }
     const before = model.getValue()
     const version = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
+    const modelOptions = typeof model.getOptions === 'function' ? model.getOptions() : null
+    const formatOptions = modelOptions === null
+      ? {}
+      : { tabSize: modelOptions.tabSize, insertSpaces: modelOptions.insertSpaces }
     const useRange = selection !== null && selection !== undefined && !selection.isEmpty()
     /* 留一条诊断：用户报「按了没反应」时，靠这条区分「快捷键没触发」和「触发了但没改动」 */
     try {
@@ -2006,9 +2020,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           content: before,
           rangeStart: startOffset,
           rangeEnd: endOffset,
+          ...formatOptions,
         })
       } else {
-        result = await G.api('format.document', { root: info.root, path: info.path, content: before })
+        result = await G.api('format.document', { root: info.root, path: info.path, content: before, ...formatOptions })
       }
     } catch (error) {
       try {
@@ -3235,6 +3250,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                     return true
                   } catch {
                     return false
+                  }
+                },
+                /* 命令面板的「格式化文档」：直接走 Host，不经过 Monaco 的冲突仲裁。 */
+                format: () => {
+                  try {
+                    return ideFormatModel(instance.getModel(), instance.getSelection(), undefined, () => instance.getModel())
+                  } catch {
+                    return Promise.resolve(false)
                   }
                 },
                 /* 当前选区（供「插入选区引用」用）：没有选中文本时返回 null */

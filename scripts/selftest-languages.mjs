@@ -21,8 +21,8 @@ import {
 } from '../shared/languages.js'
 import { languageOf } from '../host/fs.js'
 import { resolvePath } from '../host/code.js'
-import { externalFormatterStatus, externalTargetOf, formatDocument, parserOf } from '../host/format.js'
-import { dropSessions, lspConfigPath, missingServerHint, registerLsp } from '../host/lsp.js'
+import { externalFormatterStatus, externalTargetOf, formatDocument, formatRange, parserOf } from '../host/format.js'
+import { applyFormattingEdits, dropSessions, lspConfigPath, missingServerHint, registerLsp } from '../host/lsp.js'
 import { resolveExecutable } from '../host/process-utils.js'
 
 let passed = 0
@@ -55,6 +55,21 @@ await test('LSP / definition / lint / format 列表从矩阵派生且不含内�
   assert.ok(IDE_FORMAT_LANGUAGES_LIST.includes('go'))
   assert.ok(!IDE_FORMAT_LANGUAGES_LIST.includes('astro'))
   assert.ok(IDE_LINT_LANGUAGES_LIST.includes('python'))
+})
+await test('LSP 格式化 TextEdit 应用：按行列替换、保留 CRLF、跳过越界编辑', () => {
+  const source = 'foo\r\nbar\r\n'
+  const replaced = applyFormattingEdits(source, [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, newText: 'let' }])
+  assert.equal(replaced, 'let\r\nbar\r\n')
+  const full = applyFormattingEdits(source, [{ range: { start: { line: 0, character: 0 }, end: { line: 2, character: 0 } }, newText: 'x\ny\n' }])
+  assert.equal(full, 'x\r\ny\r\n')
+  const multi = applyFormattingEdits('abcdef', [
+    { range: { start: { line: 0, character: 4 }, end: { line: 0, character: 6 } }, newText: 'EF' },
+    { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } }, newText: 'AB' },
+  ])
+  assert.equal(multi, 'ABcdEF')
+  const skipped = applyFormattingEdits('abc', [{ range: { start: { line: 5, character: 0 }, end: { line: 5, character: 0 } }, newText: 'x' }])
+  assert.equal(skipped, 'abc')
+  assert.equal(applyFormattingEdits('abc', []), 'abc')
 })
 await test('方言扩展名显式映射，不再落到 html / ini', () => {
   assert.deepEqual(IDE_DIALECT_BY_EXTENSION, { vue: 'vue', svelte: 'svelte', astro: 'astro', toml: 'toml' })
@@ -343,7 +358,9 @@ try {
       '    if (buffer.length < headerEnd + 4 + length) break',
       '    const message = JSON.parse(buffer.slice(headerEnd + 4, headerEnd + 4 + length).toString("utf8"))',
       '    buffer = buffer.slice(headerEnd + 4 + length)',
-      '    if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { definitionProvider: true, completionProvider: { triggerCharacters: ["."] }, renameProvider: true, codeActionProvider: true, workspaceSymbolProvider: true } } })',
+      '    if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { definitionProvider: true, completionProvider: { triggerCharacters: ["."] }, renameProvider: true, codeActionProvider: true, workspaceSymbolProvider: true, documentFormattingProvider: true, documentRangeFormattingProvider: true } } })',
+      '    if (message.method === "textDocument/formatting") { send({ jsonrpc: "2.0", id: message.id, result: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "// formatted\\n" }] }); return }',
+      '    if (message.method === "textDocument/rangeFormatting") { send({ jsonrpc: "2.0", id: message.id, result: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } }, newText: "Class" }] }); return }',
       '    if (message.method === "textDocument/definition") {',
       '      if (message.params.position.line === 4) {',
       '        const outside = pathToFileURL(process.argv[3]).href',
@@ -441,6 +458,24 @@ try {
       assert.equal(completions.items[1].insertTextFormat, 1)
       assert.equal(completions.items[1].textEdit, undefined)
       assert.deepEqual(completions.items[2].textEdit, { insert: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } }, replace: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } }, newText: 'fn(${1:x})' })
+      writeFileSync(configPath, JSON.stringify({
+        gopls: { command: process.execPath, args: [fakeServer, root, externalGoFile] },
+        csharp: { command: process.execPath, args: [fakeServer, root, externalGoFile] },
+      }), 'utf8')
+      const formattedCs = await formatDocument(
+        { root, path: 'main.cs', content: 'class C{}\r\n', tabSize: 4, insertSpaces: true },
+        { projects: { ensure: (value) => ({ root: value }) } },
+      )
+      assert.equal(formattedCs.formatter, 'lsp')
+      assert.equal(formattedCs.content, '// formatted\r\nclass C{}\r\n')
+      const formattedRangeCs = await formatRange(
+        { root, path: 'main.cs', content: 'class C{}\r\n', rangeStart: 0, rangeEnd: 5 },
+        { projects: { ensure: (value) => ({ root: value }) } },
+      )
+      assert.equal(formattedRangeCs.formatter, 'lsp')
+      assert.equal(formattedRangeCs.content, 'Class C{}\r\n')
+      assert.equal(formattedCs.content, '// formatted\r\nclass C{}\r\n')
+
       rmSync(externalDir, { recursive: true, force: true })
       const source = 'package main\n\nfunc main() {}\n'
       const renamed = await routes['lsp.rename']({ root, path: 'main.go', language: 'go', content: source, line: 3, column: 10, newName: 'run' })

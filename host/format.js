@@ -444,10 +444,41 @@ async function runPrettier(content, parser, absolute, config) {
 }
 
 /**
- * 格式化整篇文档。
+ * 外部格式器缺失/不支持时，能否改用该语言的语言服务兜底。
+ * 返回用于 LSP 的语言标识；不可兜底返回空串。
+ */
+function lspFallbackLanguage(body, error) {
+  if (!(error instanceof ApiError)) return ''
+  if (error.code !== 'format-tool-missing' && error.code !== 'unsupported-language') return ''
+  const language = typeof body.path === 'string' ? languageOf(body.path) : ''
+  const server = IDE_LANGUAGE_CAPABILITIES[language]?.lsp ?? ''
+  return server !== '' && server !== 'ts' ? language : ''
+}
+
+/**
+ * 格式化整篇文档；外部格式器缺失时，若该语言有语言服务则用 LSP 的
+ * textDocument/formatting 兜底（C# / Ruby / Dart / SQL 等没有独立格式器的语言）。
  * @returns {Promise<{content: string}>} 格式化后的完整文本
  */
 export async function formatDocument(body, env) {
+  try {
+    return await formatDocumentWithFormatter(body, env)
+  } catch (error) {
+    const language = lspFallbackLanguage(body, error)
+    if (language !== '') {
+      try {
+        /* 动态 import：lsp.js 也在运行时 import 本文件查外部格式器状态，静态引用会成环。 */
+        const lsp = await import('./lsp.js')
+        return await lsp.formatDocumentLsp({ ...body, language }, env)
+      } catch {
+        /* LSP 不可用或格式化失败：抛出原始错误，外部工具缺失的提示更直接。 */
+      }
+    }
+    throw error
+  }
+}
+
+async function formatDocumentWithFormatter(body, env) {
   const { absolute, parser, external, root } = prepare(body, env)
   /* blade 只保留高亮：整篇/选区格式化都原样返回，不能落到 PHP parser 改写模板。 */
   if (/\.blade\.php$/i.test(absolute)) return { content: body.content }
@@ -632,6 +663,23 @@ function keepOnlySelectedHunks(original, formatted, selStartLine, selEndLine) {
  * @returns {Promise<{content: string, changed: boolean}>}
  */
 export async function formatRange(body, env) {
+  try {
+    return await formatRangeWithFormatter(body, env)
+  } catch (error) {
+    const language = lspFallbackLanguage(body, error)
+    if (language !== '') {
+      try {
+        const lsp = await import('./lsp.js')
+        return await lsp.formatRangeLsp({ ...body, language }, env)
+      } catch {
+        /* LSP 不可用或格式化失败：抛出原始错误。 */
+      }
+    }
+    throw error
+  }
+}
+
+async function formatRangeWithFormatter(body, env) {
   const { absolute, parser, external, root } = prepare(body, env)
   const original = body.content
   if (/\.blade\.php$/i.test(absolute)) return { content: original, changed: false }

@@ -4942,6 +4942,14 @@ G.IdeApp = function IdeApp(props) {
       }
       if (activePath !== null) void saveFileWithPipeline(activePath)
     },
+    formatDocument: () => {
+      const controller = G.__ideEditorController
+      if (controller !== null && controller !== undefined && controller.scope === 'file' && typeof controller.format === 'function') {
+        void controller.format()
+        return
+      }
+      G.bus.emit('editor:command', 'editor.action.formatDocument')
+    },
     clearTerminal: () => {
       if (ui.terminalOpen !== true) {
         patchUi({ terminalOpen: true })

@@ -960,6 +960,7 @@ G.COMMAND_ENTRIES = [
   ['save', 'shortcuts.save', 'common', ['保存', '保存文件', '存盘']],
   ['refresh', 'palette.refresh', 'common', ['刷新', '刷新文件', '重新加载文件树']],
   ['shortcuts', 'palette.shortcuts', 'common', ['快捷键', '帮助', '上手指南', '键盘快捷键']],
+  ['formatDocument', 'palette.formatDocument', 'edit', ['格式化', '整理', '格式化文档', 'format']],
   ['insertSelectionRef', 'palette.insertSelectionRef', 'edit', ['插入选区', '发给 AI', '发给ai', '引用选区', '选中代码']],
   ['deleteLine', 'palette.deleteLine', 'edit', ['删除行', '删行', '删除当前行']],
   ['selectAllOccurrences', 'palette.selectAllOccurrences', 'edit', ['选中所有匹配', '全选匹配', '选中相同项']],
