@@ -1,5 +1,36 @@
 # 更新日志
 
+## 1.19.0（2026-12-23）
+
+### 新增
+
+- **无障碍**：`refToast` 与错误横幅补 `role`/`aria-live`；搜索开关补 `aria-pressed`/`aria-label`；编辑器标签栏补 `tablist`/`tab` 语义与面板关联；三处右键菜单补 `role`/`tabIndex` 并接入既有焦点 hook；聊天删除、搜索替换、Git 图谱与任务项的键盘可达与可访问名称补齐。
+- **可读性**：活动栏图标悬浮提示带键位与徽章数量（Git 更改数、问题错误数），状态栏诊断计数可点开问题面板。
+- **AI 回合**：回合 diff 支持单块撤销（`diff.revertTurnHunk`），新建文件在最后一块撤销后删除空文件；单文件/整轮/按块撤销不再覆盖用户中途保存的文件。
+- **Git**：提交支持 `--amend`（`git.amendCommit`）。
+- **语言服务**：新增 Shell（`bash-language-server` + `shfmt`）及 YAML/TOML/ObjC 能力矩阵；外置格式化器缺失或不支持时，C#/Ruby/Dart/SQL 等回落 LSP `textDocument/formatting`、`rangeFormatting`，命令面板新增格式化入口。
+- **诊断状态**：`lsp.diagnostics` 新增 `checked`，未拿到针对当前内容的推送时标「未检查」而非「干净」；服务下发 settings；`⌘T` 缺服务时给出提示。
+- **文案与快捷键**：运行期残留提示/气泡收敛到 zh/en 字典，快捷键目录说明细化。
+
+### 修复
+
+- **Git**：`git` 子进程共享 `gitEnv` 并剔除重定向变量；内嵌仓库与目录丢弃保护、暂存删除 diff、`git.fileVersion` 按原始字节判非 UTF-8；操作取消后终止进程，错误不再误判或误删分支引用。
+- **终端**：超 1MB 输入返回未送达并在 WS 回传 `dropped`，xterm 协议应答补全，SSH `Host` 多别名解析，探针异常路径不再泄漏 PTY，会话 root 归一与消息回填。
+- **编辑器**：属性引号内 `>` 不再截断开标签，分组 `use` 插入点按语句结束偏移计算；空预览不再弹整理确认框，`Modal` 在输入法组字期不响应 Esc，替换确认数与实际写入范围绑定；批量替换按搜索可见范围封顶且忽略项不占配额。
+- **文件与工作区**：反斜杠与 POSIX 盘符文件名、macOS 大小写路径、上传名首尾空格、搜索 `matched` 字段、子目录 `.gitignore`；异步切项目竞态、入口工作区被二次 apply 覆盖标签、文件选择器晚到响应重开弹窗、虚拟 diff 标签插入不存在的 `@` 引用。
+- **跨平台**：Windows 子进程统一 `windowsHide`；GUI 启动 PATH 补 Homebrew/版本管理器目录，Windows 盘符/`ctrlc`/进程树解析加固；只读文件保存在两端一致拒绝并给可读错误。
+- **客户端**：diff 与文件标签去重，关闭脏标签先保存再关闭；`Cmd/Ctrl+点击` 只对 IDE 定义语言报「未找到定义」；快捷键目录改派比对去掉平台分隔符；面板尺寸回退与复制失败假成功修正。
+
+### 性能
+
+- **Host**：按根的 `(mtime,size,mode)` → hash 表复用未变文件的快照哈希（2 秒稳定期防 mtime 粒度漏写）；按段诊断内嵌块；缓存 `tsc` 与子模块；回收闲置会话；`classIndex` 文件头读取改 8 路有界并发且解析保持原顺序。
+- **Client**：消息分段与消息视图 `memo` 缓存，流式重绘不再重算；拖拽观察批量处理；配色短路。
+
+### 测试
+
+- 新增 `selftest-a11y-landing`、`selftest-chat-render`、`selftest-deep-audit-r11` 与 `selftest-audit4-{fold,panels,path,portability,shortcuts,winportability}` 共 9 个套件并入 `npm test`，由 48 组增至 57 组；`selftest-client` 413 / `selftest-host` 539 / `selftest-languages` 24 / `test-editor` 129，全绿。
+- React 测试桩补 `memo` 以匹配真实 React；`.codegraph/` 索引目录加入忽略。
+
 ## 1.18.5（2026-12-21）
 
 ### 修复

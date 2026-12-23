@@ -14,6 +14,7 @@
 | `host/write-lock.js`（1.18.1） | 项目写入的共享串行队列（保存、重命名、新建、删除、复制、粘贴、上传、回收站与回合撤销） | 独立于带 `?ide=` 热加载入口，保证入口与静态加载的 `turns.js` 使用同一份锁，不出现 ESM 实例分裂 |
 | `src/client/62-workbench.js` | ⌘P / ⌘⇧P / ⌥⇧T 共用的选择器弹层，以及模糊匹配、冲突文本合并、任务清单解析、终端链接解析等纯函数 | 三个选择器只差数据源，UI 与键盘行为共用一份；纯函数放在能直接被自测加载的模块里 |
 | `scripts/render-icon.py`（1.9.6） | 用 Pillow 按 `icon.svg` 的同一份几何重画 `docs/icon-180.png` / `icon-512.png` | 本机没有 cairosvg / rsvg，4 倍超采样再降采样，保证位图与矢量一致可重复生成 |
+| `host/git-env.js`（1.19.0） | 统一的 `gitEnv`：所有 git 子进程共享同一环境并剔除 `GIT_DIR` 等重定向变量 | 裁剪逻辑曾分散在 `git.js` 与 `turns.js`，漏一处就让快照指向错误仓库；抽到 Host 侧单点，两条链路同时复用 |
 
 ## 改过的既有文件
 
@@ -28,7 +29,7 @@
 | `src/client/20-editor.js`、`46-gitgraph.js`、`50-panels.js`、`58b-drag-ref.js`、`85-shortcuts.js`、`90-app.js` | 编辑器与面板接线、Git 图、拖拽引用、快捷键、问题面板 |
 | `src/client/99-main.js` | `inject` 补 `uiSession.sessionStatus`（DSH 0.2.2-rc.2 起必需）、入口与面板标题 |
 | `locale/en.json`、`locale/zh.json` | 文案补齐与品牌文案统一 |
-| `scripts/selftest-client.mjs`、`scripts/selftest-host.mjs`、`scripts/test-editor.mjs` | 为上述改动补的断言（当前 402 / 531 / 23 / 126；另有 44 个回归套件，`npm test` 共 48 组） |
+| `scripts/selftest-client.mjs`、`scripts/selftest-host.mjs`、`scripts/test-editor.mjs` | 为上述改动补的断言（当前 413 / 539 / 24 / 129；另有 53 个回归套件，`npm test` 共 57 组） |
 | `docs/KNOWN-PITFALLS.md` | 补上本轮踩到的坑与排查入口 |
 | `package.json` | 新增依赖与脚本（`build:client`、`test`） |
 | `host/fs.js`、`host/git.js`（1.8.0） | `fs.files` 文件清单路由（⌘P，30 秒缓存）；`isConflictStatus()` 冲突判定被两个 porcelain 解析器共用，`git.status` 的改动项新增 `conflict` 字段 |
@@ -45,7 +46,7 @@
 ## 测试
 
 ```sh
-npm test        # 48 组：selftest-client + selftest-host + 各回归套件
+npm test        # 57 组：selftest-client + selftest-host + 各回归套件
 ```
 
 断言都是 `assert` 式的纯 Node 脚本，不引框架；跑不绿就别提交 `client.js`。
