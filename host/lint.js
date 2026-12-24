@@ -6,7 +6,7 @@
  * importScripts 自定义协议资源会失败，导致语法/语义诊断时有时无；Host 侧
  * 编译结果稳定，且可以随插件依赖（typescript）一起分发。
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -184,6 +184,15 @@ async function diagnoseWithTsc(body, env, content) {
         const resolved = resolution.resolvedModule?.resolvedFileName
         if (typeof resolved !== 'string' || resolved === '') continue
         if (!inside(root, resolved)) continue
+        /* 项目内指向外部的软链要按真实路径再挡一次：词法 inside 放行、TS 会继续往里解析，
+         外部文件的类型声明能影响当前文件诊断（同源缺陷在 ts-definition 已修）。 */
+        let realResolved = resolved
+        try {
+          realResolved = realpathSync(resolved)
+        } catch {
+          /* 解析结果不可读时退回词法判定，不让一条坏 import 中断其它诊断 */
+        }
+        if (!inside(realRoot, realResolved)) continue
         const key = canonical(resolved)
         if (seen.has(key)) continue
         seen.add(key)

@@ -1231,14 +1231,16 @@ export function applyFormattingEdits(content, edits) {
   const source = Array.isArray(edits) ? edits : []
   const starts = lineStartsOf(content)
   const changes = []
-  for (const edit of source) {
+  for (const [index, edit] of source.entries()) {
     if (edit === null || typeof edit !== 'object' || typeof edit.newText !== 'string') return content
     const start = offsetAtPosition(content, starts, edit.range?.start)
     const end = offsetAtPosition(content, starts, edit.range?.end)
     if (start === null || end === null || end < start) return content
-    changes.push({ start, end, text: edit.newText })
+    changes.push({ start, end, text: edit.newText, index })
   }
-  changes.sort((left, right) => right.start - left.start || right.end - left.end)
+  /* 从后往前应用；同位置同长度的多条插入按服务端数组顺序落地，
+     所以同分时用原始下标倒序排，应用完即恢复成原顺序。 */
+  changes.sort((left, right) => right.start - left.start || right.end - left.end || right.index - left.index)
   let boundary = content.length + 1
   for (const change of changes) {
     /* 与已应用的编辑重叠：格式化的编辑本应互不相交，出现即服务端异常，整批拒绝。 */

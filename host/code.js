@@ -248,7 +248,8 @@ async function phpClassPaths(root, fqcn) {
   const psr4 = await psr4Map(root)
   const paths = []
   for (const [prefix, dir] of Object.entries(psr4)) {
-    if (name !== prefix && !name.startsWith(`${prefix}\\`)) continue
+    /* 空前缀是 PSR-4 的根映射（"": "src/"），匹配所有 FQCN，不能当「不匹配」跳过。 */
+    if (prefix !== '' && name !== prefix && !name.startsWith(`${prefix}\\`)) continue
     const rest = name.slice(prefix.length).replace(/^\\/, '').replace(/\\/g, '/')
     if (rest === '') continue
     const base = dir === '' ? rest : `${dir}/${rest}`

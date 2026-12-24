@@ -1550,6 +1550,7 @@ export function register(router, env) {
       ? body.paths.filter((item) => typeof item === 'string' && item !== '').slice(0, 200)
       : null
     let candidates = []
+    let listedTruncated = false
     if (pathsFilter !== null) {
       for (const raw of pathsFilter) {
         try {
@@ -1563,11 +1564,13 @@ export function register(router, env) {
     } else {
       const listed = await listProjectCandidates(root, project, 20000)
       candidates = listed.files.filter((rel) => pathFilter(rel))
+      /* 候选清单本身被截断时，匹配可能落在未扫描的文件里；不往下传就等于静默漏改。 */
+      listedTruncated = listed.truncated === true
     }
     const replacedFiles = []
     const failed = []
     let replacedCount = 0
-    let truncated = false
+    let truncated = listedTruncated
     /* 搜索结果每文件只给 50 个匹配；超过这个数替换掉用户看不见的匹配，确认数就没意义了。 */
     const maxPerFile = 50
     for (const rel of candidates) {

@@ -7,6 +7,7 @@
  */
 import { extract, markup, resolveConfig, stylesheet } from 'emmet'
 import ts from 'typescript'
+import { getDefaultCSSDataProvider } from 'vscode-css-languageservice'
 import { ApiError } from './context.js'
 import { kindAt, segmentsOf } from './segments.js'
 
@@ -146,13 +147,33 @@ function insideOpenTag(content, offset) {
   return lastOpen > lastClose
 }
 
+/** CSS 属性名白名单：来自 CSS 语言服务的属性数据，懒加载一次。
+ *  Emmet 对不认识的属性名和「合法但没默认值」的缩写（bdrs → border-radius: ;）
+ *  都产出空值，只有属性名白名单能把两者分开。 */
+let cssPropertyNames = null
+function knownCssProperty(rawName) {
+  if (cssPropertyNames === null) {
+    cssPropertyNames = new Set()
+    try {
+      const provider = getDefaultCSSDataProvider()
+      for (const property of provider.provideProperties()) {
+        if (typeof property?.name === 'string' && property.name !== '') cssPropertyNames.add(property.name.toLowerCase())
+      }
+    } catch {
+      /* 数据源异常时退化为只放行带默认值的展开，宁可少展开也不乱展开 */
+    }
+  }
+  return rawName.startsWith('-') || cssPropertyNames.has(rawName.toLowerCase())
+}
+
 /** stylesheet 缩写是否值得展开。
- *  Emmet 对不认识的属性名会产出 `hello: ;`（值为空），据此判定为无效缩写。 */
+ *  Emmet 对不认识的属性名会产出 `hello: ;`（值为空）；合法但无默认值的缩写
+ *  （bdrs / bdsp / animn）同样产出空值，用属性名白名单区分，不能一律拒绝。 */
 function plausibleStylesheet(abbreviation, expanded) {
   if (typeof expanded !== 'string' || expanded === '') return false
-  /* 值是空的（`hello: ;` / `id: ;`）说明 Emmet 没认出这条属性 */
-  if (/^[\s\S]*:\s*;\s*$/.test(expanded)) return false
-  return true
+  const emptyValue = /^([^:]*):\s*;\s*$/.exec(expanded)
+  if (emptyValue === null) return true
+  return knownCssProperty(emptyValue[1].trim())
 }
 
 function syntaxOf(language) {

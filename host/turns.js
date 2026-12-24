@@ -1027,7 +1027,9 @@ export function register(router, env) {
     /* 已按块撤销的文件以 hunkAdjusted 快照为准；整文件已恢复的显示为空 diff。 */
     const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
     const adjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted[path] : undefined
-    const effectiveRight = restoredPaths.has(path) ? undefined : adjusted ?? final
+    /* 整文件已恢复时右栏取 baseline：内容已回到起点，diff 自然为空，
+    不能传 undefined——那会让 readSide 返回空串，整份基线显示成「全删」。 */
+    const effectiveRight = restoredPaths.has(path) ? baseline : adjusted ?? final
     const [left, right] = await Promise.all([readSide(baseline), readSide(effectiveRight)])
     /* 文件在回合结束时已被删除、或快照不是文本时，没有可反向应用的块。 */
     const hunks = effectiveRight === undefined || effectiveRight === null ? [] : turnHunks(left, right)

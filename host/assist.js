@@ -518,6 +518,10 @@ async function addMissingUseActions(body, content) {
      endOffset 才是整条语句结束处；按 line 插会插进分组内部，语法直接坏掉。 */
   if (uses.length > 0) candidates.push(Math.max(0, lineOfOffset(starts, uses[uses.length - 1].endOffset - 1)))
   if (namespaceMatch !== null) candidates.push(lineOfOffset(starts, namespaceMatch.index + namespaceMatch[0].length - 1))
+  /* `declare(strict_types=1);` 必须是文件里的第一条语句：没有 namespace 时若把 use
+     插在 `<?php` 之后，就会落在 declare 前面，PHP 直接报 strict_types 位置错误。 */
+  const declareMatch = /\bdeclare\s*\(\s*strict_types\s*=\s*1\s*\)\s*;/.exec(code)
+  if (declareMatch !== null) candidates.push(lineOfOffset(starts, declareMatch.index + declareMatch[0].length - 1))
   if (phpRanges.length > 0) candidates.push(lineOfOffset(starts, phpRanges[0][0]))
   const lineIndex = candidates.find((value) => inPhp(lineEnd(value)))
   if (lineIndex === undefined) return []
