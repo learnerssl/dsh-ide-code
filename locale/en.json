@@ -59,7 +59,7 @@
     "stage": "Stage",
     "unstage": "Unstage",
     "stageAll": "Stage all",
-    "commitPlaceholder": "Commit message (Ctrl+Enter to commit)",
+    "commitPlaceholder": "Commit message (Ctrl+Shift+Enter to commit)",
     "commit": "Commit",
     "committed": "Committed",
     "refresh": "Refresh"

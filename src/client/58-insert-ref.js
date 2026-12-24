@@ -43,15 +43,14 @@ G.mentionOfPath = function mentionOfPath(path) {
   return needsQuote ? `@"${JSON.stringify(rel).slice(1, -1)}"` : `@${rel}`
 }
 
-/** 两个工作区路径是否指向同一目录（Windows 盘符/路径大小写不敏感，尾斜杠不算差异）。 */
+/** 两个工作区路径是否指向同一目录（只有 Windows 大小写不敏感，尾斜杠不算差异）。 */
 G.sameWorkspacePath = function sameWorkspacePath(left, right) {
   const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
-  /* macOS 默认文件系统大小写不敏感；Linux 仍按字面比较。尾部分隔符各平台都不影响同一目录。 */
-  const mac = typeof G.isMacPlatform === 'function' && G.isMacPlatform() === true
+  /* 宿主已用 realpath 规范化项目根；macOS APFS 可区分大小写，不能对 macOS 折叠大小写。 */
   const norm = (value) => {
     const text = String(value ?? '').trim()
     const path = (win ? text.replace(/\\/g, '/') : text).replace(/\/+$/u, '')
-    return win || mac ? path.toLowerCase() : path
+    return win ? path.toLowerCase() : path
   }
   const a = norm(left)
   const b = norm(right)

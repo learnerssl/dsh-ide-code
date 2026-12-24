@@ -2406,7 +2406,7 @@ G.IdeApp = function IdeApp(props) {
   /**
    * 只负责写盘（自动保存、批量替换前刷盘、流水线通过后都走这里）。
    * options.content 给了就用它（流水线整理后的文本），否则取编辑器缓冲。
-   * 流水线本身不在这里：自动保存绝不触发整理/自检（见 00-core.js 的 G.savePipeline 注释）。
+   * 流水线本身不在这里：自动保存仅在用户开启「自动保存时整理/自检」后才走 saveFileWithPipeline。
    */
   const saveFile = useCallback(async (path, options) => {
     if (project === null) return false
@@ -2572,8 +2572,8 @@ G.IdeApp = function IdeApp(props) {
   }, [project, saveFile])
 
   /**
-   * 显式 ⌘S 的唯一入口：整理 → 自检 → 通过才写盘（见 00-core.js 的 G.savePipeline）。
-   * 只有这里会跑流水线；700ms 自动保存、批量替换前刷盘、AI 外部刷新都直接调 saveFile。
+   * 显式 ⌘S 与开启 opt-in 后的 700ms 自动保存入口：整理 → 自检 → 通过才写盘（见 00-core.js 的 G.savePipeline）。
+   * 默认只有这里会跑流水线；批量替换前刷盘、AI 外部刷新都直接调 saveFile。
    */
   const saveFileWithPipeline = useCallback(async (path) => {
     if (project === null) return
@@ -3816,8 +3816,10 @@ G.IdeApp = function IdeApp(props) {
 
   /* 自动保存：dirty 后 700ms 静默保存（普通文件 / 工作树 diff / 两文件对比） */
   const saveFileRef = useRef(null)
+  const saveFileWithPipelineRef = useRef(null)
   const saveCompareRef = useRef(null)
   saveFileRef.current = saveFile
+  saveFileWithPipelineRef.current = saveFileWithPipeline
   saveCompareRef.current = saveCompareTab
   const autoSaveTimersRef = useRef(new Map())
   useEffect(() => {
@@ -3833,6 +3835,7 @@ G.IdeApp = function IdeApp(props) {
         timers.delete(tab.path)
         const isCompare = tab.kind === 'diff' && tab.diff !== null && tab.diff !== undefined && tab.diff.compare === true
         if (isCompare) void saveCompareRef.current?.(tab.path)
+        else if (G.savePipeline?.autoEnabled?.() === true && G.savePipeline?.enabled?.() === true) void saveFileWithPipelineRef.current?.(tab.path)
         else void saveFileRef.current?.(tab.path)
       }, 700)
       timers.set(tab.path, timer)
@@ -3855,7 +3858,7 @@ G.IdeApp = function IdeApp(props) {
       for (const timer of timers.values()) window.clearTimeout(timer)
       timers.clear()
     }
-  }, [tabs, pipelinePrefs.format, pipelinePrefs.lint])
+  }, [tabs, pipelinePrefs.format, pipelinePrefs.lint, pipelinePrefs.auto])
 
   /* 关窗/刷新前的最后一道保险：把仍脏的缓冲尽力写盘。
      pagehide 只给一次同步机会，异步请求可能被浏览器掐断——真正靠得住的是上面的 700ms 自动保存。 */
@@ -5923,7 +5926,7 @@ G.IdeApp = function IdeApp(props) {
       }, t('ai.turnsTitle')),
       /* 保存流水线开关：点一下切「整理 / 自检」，两个都关就退回原来的纯写盘 */
       typeof G.savePipeline?.read === 'function'
-        ? h('span', { className: 'ide-status-item', title: t('editor.pipelineLabel') }, G.Icon ? h(G.Icon, { name: 'filter', size: 11 }) : null,
+        ? h('span', { className: 'ide-status-item', title: t('editor.pipelineLabel') }, G.Icon ? h(G.Icon, { name: 'sparkles', size: 11 }) : null,
             h('button', {
               type: 'button',
               className: 'ide-status-item',
@@ -5948,6 +5951,18 @@ G.IdeApp = function IdeApp(props) {
                 setPipelinePrefs(next)
               },
             }, t('editor.pipelineStatLint')),
+            h('button', {
+              type: 'button',
+              className: 'ide-status-item',
+              'data-on': pipelinePrefs.auto === true ? '' : undefined,
+              style: { border: 0, background: 'transparent', color: pipelinePrefs.auto === true ? 'var(--ide-accent)' : 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 3px', opacity: pipelinePrefs.auto === true ? 1 : 0.5 },
+              title: t('editor.autoPipeline'),
+              onClick: () => {
+                const next = { ...pipelinePrefs, auto: pipelinePrefs.auto !== true }
+                G.savePipeline.write(next)
+                setPipelinePrefs(next)
+              },
+            }, t('editor.autoPipeline')),
             /* 阈值入口：以前只能手抠 localStorage，界面上完全看不出能配。
                放一个显示当前阈值的按钮，点了在弹窗里改。 */
             h('button', {

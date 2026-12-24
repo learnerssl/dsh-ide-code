@@ -303,14 +303,13 @@ G.ideTermLinksIn = function ideTermLinksIn(text) {
   return out.sort((a, b) => a.start - b.start)
 }
 
-/** 终端路径换算的平台差异：Windows 归一分隔符；Windows/macOS 比较项目根时忽略大小写。 */
+/** 终端路径换算的平台差异：Windows 归一分隔符并忽略大小写；macOS APFS 可区分大小写，宿主已规范化项目根。 */
 function ideTermPathPlatform() {
   try {
     const nav = typeof navigator !== 'undefined' && navigator !== null ? navigator : null
     const hint = nav === null ? '' : `${typeof nav.platform === 'string' ? nav.platform : ''} ${typeof nav.userAgent === 'string' ? nav.userAgent : ''}`
     const windows = typeof G.isWindowsPlatform === 'function' ? G.isWindowsPlatform() === true : /win/i.test(hint)
-    const mac = typeof G.isMacPlatform === 'function' ? G.isMacPlatform() === true : /mac/i.test(hint)
-    return { windows, foldCase: windows || mac }
+    return { windows, foldCase: windows }
   } catch {
     return { windows: false, foldCase: false }
   }

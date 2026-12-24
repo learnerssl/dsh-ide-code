@@ -1360,7 +1360,8 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
       check('sameWorkspacePath 非 Windows 保留大小写并忽略尾斜杠', G3.sameWorkspacePath('/Users/A/Repo/', '/Users/A/Repo') === true && G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/repo') === false)
       check('sameWorkspacePath 非 Windows 不把字面反斜杠当分隔符', G3.sameWorkspacePath('/Users/me/p\\A', '/Users/me/p/A') === false)
       G3.isMacPlatform = () => true
-      check('sameWorkspacePath darwin 忽略大小写', G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/repo') === true && G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/other') === false)
+      /* macOS APFS 可大小写敏感：宿主已用 realpath 归一化，客户端不再无条件折叠 */
+      check('sameWorkspacePath darwin 保留大小写并忽略尾斜杠', G3.sameWorkspacePath('/Users/A/Repo', '/Users/A/repo') === false && G3.sameWorkspacePath('/Users/A/Repo/', '/Users/A/Repo') === true)
     } finally {
       G3.isWindowsPlatform = wins
       G3.isMacPlatform = macs

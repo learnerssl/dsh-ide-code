@@ -59,7 +59,7 @@
     "stage": "暂存",
     "unstage": "取消暂存",
     "stageAll": "全部暂存",
-    "commitPlaceholder": "提交信息（Ctrl+Enter 提交）",
+    "commitPlaceholder": "提交信息（Ctrl+Shift+Enter 提交）",
     "commit": "提交",
     "committed": "已提交",
     "refresh": "刷新"

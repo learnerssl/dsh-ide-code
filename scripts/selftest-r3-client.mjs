@@ -25,7 +25,7 @@ const turns = readFileSync(new URL('../host/turns.js', import.meta.url), 'utf8')
 check('回合快照字典读取归一化为空原型对象', /Object\.assign\(Object\.create\(null\), side\)/.test(turns) && (turns.match(/normalizeManifestSides\(await readJson/g) ?? []).length >= 3)
 check('pending reveal 写入带项目根并在应用前核对', (editor.match(/pendingRevealRef\.current = \{ path, line, column, focus, root: modelsRootRef\.current \}/g) ?? []).length === 2 && /pending\.root !== undefined && pending\.root !== modelsRootRef\.current/.test(editor) && /pending\.root === modelsRootRef\.current/.test(editor))
 check('applyProject 在改根前无条件清理弹窗与 banner', /setModal\(null\)\s*setModalError\(''\)\s*setModalPending\(false\)\s*setBanner\(''\)\s*setBannerAction\(null\)\s*const previousRoot/.test(app))
-check('自动保存监听格式化/检查偏好', /\[tabs, pipelinePrefs\.format, pipelinePrefs\.lint\]/.test(app))
+check('自动保存监听格式化/检查偏好及自动保存流水线开关', /\[tabs, pipelinePrefs\.format, pipelinePrefs\.lint, pipelinePrefs\.auto\]/.test(app))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exitCode = 1

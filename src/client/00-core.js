@@ -452,6 +452,10 @@ const DICT_ZH = {
   'explorer.loading': '读取目录…',
   'explorer.openProjectFirst': '请先选择工作区',
   'explorer.collapseAll': '全部折叠',
+  'git.blameShow': '显示 Git Blame',
+  'git.blameHide': '隐藏 Git Blame',
+  'git.blameNone': '此文件暂无 Git Blame 信息',
+  'git.blameError': 'Git Blame 失败：{error}',
   'git.branch': '分支',
   'git.changes': '更改',
   'git.noRepo': '当前工作区不是 Git 仓库',
@@ -462,8 +466,8 @@ const DICT_ZH = {
   'git.noChanges': '工作区干净',
   'git.stage': '暂存',
   'git.unstage': '取消暂存',
-  'git.commitPlaceholder': '提交信息（Ctrl+Enter 提交）',
-  'git.commitPlaceholderMac': '提交信息（⌘Enter 提交）',
+  'git.commitPlaceholder': '提交信息（Ctrl+Shift+Enter 提交）',
+  'git.commitPlaceholderMac': '提交信息（⌘⇧↵ 提交）',
   'git.commit': '提交',
   'git.amend': '修订',
   'git.amendCancel': '取消修订',
@@ -628,6 +632,7 @@ const DICT_ZH = {
   'editor.pipelineLabel': '保存流水线',
   'editor.pipelineStatFormat': '整理',
   'editor.pipelineStatLint': '自检',
+  'editor.autoPipeline': '自动保存时整理/自检',
   'editor.pipelinePreviewHint': '预览阈值 {lines} 行 / {ratio}%（点击修改）',
   'editor.pipelineLimitsTitle': '保存流水线 · 预览阈值',
   'editor.pipelineLimitsBody': '「整理」改动行数与占全文比例**同时**满足时才弹预览；行数填 0 表示永不预览。',
@@ -1168,6 +1173,10 @@ const DICT_EN = {
   'explorer.loading': 'Reading folder…',
   'explorer.openProjectFirst': 'Choose a workspace first',
   'explorer.collapseAll': 'Collapse all',
+  'git.blameShow': 'Show Git Blame',
+  'git.blameHide': 'Hide Git Blame',
+  'git.blameNone': 'No Git blame info for this file',
+  'git.blameError': 'Git blame failed: {error}',
   'git.branch': 'Branch',
   'git.changes': 'Changes',
   'git.noRepo': 'This workspace is not a Git repository',
@@ -1178,8 +1187,8 @@ const DICT_EN = {
   'git.noChanges': 'Working tree clean',
   'git.stage': 'Stage',
   'git.unstage': 'Unstage',
-  'git.commitPlaceholder': 'Commit message (Ctrl+Enter to commit)',
-  'git.commitPlaceholderMac': 'Commit message (⌘Enter to commit)',
+  'git.commitPlaceholder': 'Commit message (Ctrl+Shift+Enter to commit)',
+  'git.commitPlaceholderMac': 'Commit message (⌘⇧↵ to commit)',
   'git.commit': 'Commit',
   'git.amend': 'Amend',
   'git.amendCancel': 'Cancel amend',
@@ -1344,6 +1353,7 @@ const DICT_EN = {
   'editor.pipelineLabel': 'Save pipeline',
   'editor.pipelineStatFormat': 'Format',
   'editor.pipelineStatLint': 'Self-check',
+  'editor.autoPipeline': 'Format & lint on autosave',
   'editor.pipelinePreviewHint': 'Preview over {lines} lines / {ratio}% (click to change)',
   'editor.pipelineLimitsTitle': 'Save pipeline · preview threshold',
   'editor.pipelineLimitsBody': 'Preview only when both the changed-line count and the share of the file are met; set lines to 0 to never preview.',
@@ -1988,6 +1998,11 @@ G.languageOfPath = function languageOfPath(path) {
   if (lower.endsWith('.blade.php')) return 'blade'
   if (lower.endsWith('.html.liquid')) return 'liquid'
   if (lower.endsWith('.j2.html')) return 'jinja'
+  if (/^\.?gitignore$/i.test(lower) || /^\.env(?:\.|$)/i.test(lower)) return 'plaintext'
+  /* 以点开头的 JSON/INI/R 配置文件名（Monaco/json 默认支持这些） */
+  if (/^\.(?:babelrc|eslintrc|jshintrc|jscsrc|bowerrc)$/i.test(lower)) return 'json'
+  if (/^\.gitconfig$/i.test(lower)) return 'ini'
+  if (/^\.rprofile$/i.test(lower)) return 'r'
   const dot = lower.lastIndexOf('.')
   if (dot <= 0) return 'plaintext'
   /* 复用 shared/languages.js 的单一来源（构建时内联进客户端），不再每次调用重建 233 键映射 */
@@ -2222,24 +2237,28 @@ G.savePipeline = {
   read() {
     try {
       const raw = localStorage.getItem(IDE_PIPELINE_KEY)
-      if (raw === null || raw === '') return { format: true, lint: true }
+      if (raw === null || raw === '') return { format: true, lint: true, auto: false }
       const parsed = JSON.parse(raw)
       return {
         format: parsed?.format !== false,
         lint: parsed?.lint !== false,
+        auto: parsed?.auto === true,
       }
     } catch {
-      return { format: true, lint: true }
+      return { format: true, lint: true, auto: false }
     }
   },
   write(next) {
     try {
-      localStorage.setItem(IDE_PIPELINE_KEY, JSON.stringify({ format: next?.format !== false, lint: next?.lint !== false }))
+      localStorage.setItem(IDE_PIPELINE_KEY, JSON.stringify({ format: next?.format !== false, lint: next?.lint !== false, auto: next?.auto === true }))
       /* 自检开关变了，缓存里的基线结果就不再代表当前口径 */
       ideBaselineCache.clear()
     } catch {
       /* 隐私模式忽略 */
     }
+  },
+  autoEnabled() {
+    return this.read().auto === true
   },
   formatEnabled() {
     return this.read().format === true
@@ -2716,6 +2735,7 @@ html[data-ide] [data-menu-backing]{z-index:2147483059!important}
 .ide-strength-range{
   -webkit-mask-image:linear-gradient(90deg, transparent 0%, rgba(0,0,0,.12) 6%, rgba(0,0,0,.55) 16%, #000 34%, #000 100%);
   mask-image:linear-gradient(90deg, transparent 0%, rgba(0,0,0,.12) 6%, rgba(0,0,0,.55) 16%, #000 34%, #000 100%)}
+.ide-blame-inline{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--ide-text-dim);opacity:0.55;pointer-events:none;margin-left:18px}
 .ide-backdrop-scrim{position:absolute;inset:0;
   background:linear-gradient(90deg, var(--liang-mask-strong, transparent) 0%, var(--liang-mask-soft, transparent) 38%, transparent 66%),
              linear-gradient(var(--liang-mask-base, transparent), var(--liang-mask-base, transparent))}
