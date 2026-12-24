@@ -4000,7 +4000,8 @@ G.IdeApp = function IdeApp(props) {
           if (!G.sameWorkspacePath(liveRoot, targetPath)) await openProjectPath(targetPath)
           return
         }
-        /* 会话属于别的工作区：切到目标工作区最近的会话，再对齐项目根 */
+        /* 会话属于别的工作区：先对齐项目根（脏文件保存失败会中止），再切右侧 AI 会话，避免左右错乱 */
+        if (targetPath !== '') await openProjectPath(targetPath)
         try {
           const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
           const value = await G.api('workspaces.sessions', { path: targetPath, currentSessionId: '' })
@@ -4010,7 +4011,6 @@ G.IdeApp = function IdeApp(props) {
         } catch {
           /* ignore */
         }
-        if (targetPath !== '') await openProjectPath(targetPath)
       } catch (error) {
         setBanner(G.errorText(error))
       }
@@ -4024,6 +4024,8 @@ G.IdeApp = function IdeApp(props) {
     const generation = sessionGenerationRef.current
     const candidates = tabs.filter((tab) => tab !== null && typeof tab.path === 'string'
       && tab.external !== true
+      /* 脏标签的外部文件即使被删也要留着：直接 dropEditorBuffer 会静默销毁未保存内容 */
+      && tab.dirty !== true
       && !tab.path.startsWith('~')
       && tab.kind !== 'graph'
       && tab.kind !== 'history'
@@ -4337,6 +4339,10 @@ G.IdeApp = function IdeApp(props) {
     sessionPinnedRef.current = false
     const service = workspaceService()
     try {
+      /* 先对齐项目根：脏文件保存失败会中止，此时右侧 AI 会话必须留在原工作区 */
+      if (service !== undefined && service !== null && typeof workspace.path === 'string' && workspace.path !== '') {
+        await openProjectPath(workspace.path)
+      }
       if (service !== undefined && service !== null && typeof service.openWorkspace === 'function' && typeof workspace.id === 'string') {
         await service.openWorkspace(workspace.id)
       }
@@ -4358,9 +4364,6 @@ G.IdeApp = function IdeApp(props) {
         } catch {
           /* 会话切换失败不阻塞工作区切换 */
         }
-      }
-      if (typeof workspace.path === 'string' && workspace.path !== '') {
-        await openProjectPath(workspace.path)
       }
       closeWorkspaceDialog()
     } catch (error) {
@@ -5607,7 +5610,14 @@ G.IdeApp = function IdeApp(props) {
   const uiTheme = theme
   const managedWorktrees = worktreeState.items.filter((entry) => entry !== null && typeof entry === 'object' && entry.managed === true)
   const statusBranch = project?.isGit === true && gitStatus?.branch ? gitStatus.branch : null
-  const lineCount = activeTab === null || activeTab.kind === 'graph' || activeTab.kind === 'history' ? 0 : String(activeTab.content ?? '').split('\n').length
+  /* 状态栏行号：整文件渲染期高频计算，只数 \n，避免 split 生成整份行数组 */
+  const lineCount = useMemo(() => {
+    if (activeTab === null || activeTab.kind === 'graph' || activeTab.kind === 'history') return 0
+    const content = String(activeTab.content ?? '')
+    let count = 1
+    for (let i = 0; i < content.length; i += 1) if (content.charCodeAt(i) === 10) count += 1
+    return count
+  }, [activeTab?.content, activeTab?.kind])
   const languageHint = languagePresentation(languageStatus)
 
   return h(

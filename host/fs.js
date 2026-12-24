@@ -92,7 +92,8 @@ export function languageOf(path) {
   if (/^\.rprofile$/i.test(base)) return 'r'
   const dot = base.lastIndexOf('.')
   if (dot <= 0) return 'plaintext'
-  return LANG_BY_EXT[base.slice(dot + 1).toLowerCase()] ?? 'plaintext'
+  const ext = base.slice(dot + 1).toLowerCase()
+  return Object.hasOwn(LANG_BY_EXT, ext) ? LANG_BY_EXT[ext] : 'plaintext'
 }
 
 /** 项目根内的相对路径解析（拒绝绝对路径、.. 逃逸与符号链接逃逸）。 */
@@ -998,7 +999,14 @@ export function register(router, env) {
     /* 回合进行中用户亲自保存：让 turns 记进 userPaths，撤销该回合时不覆盖这次编辑。
        必须在路径写锁释放之后调用（turns 取 root 锁，而撤销是 root 锁→路径写锁，持锁调用会锁序反转）。 */
     if (env.turns !== null && typeof env.turns === 'object' && typeof env.turns.noteUserWrite === 'function') {
-      await env.turns.noteUserWrite(root, body.path).catch(() => undefined)
+      /* 必须传规范相对路径：body.path 可能带 ./ 或 Win 反斜杠，noteUserWrite 会静默拒绝。 */
+      const canonical = await resolveProjectPath(root, body.path).catch(async (error) => {
+        /* 新建文件在写入前还不存在：canonical=true 会报 not-found，按 create 解析其规范绝对路径。 */
+        return error?.code === 'not-found' ? await resolveProjectPath(root, body.path, { create: true }).catch(() => null) : null
+      })
+      if (canonical !== null) {
+        await env.turns.noteUserWrite(root, relativePath(root, canonical)).catch(() => undefined)
+      }
     }
     return result
   })

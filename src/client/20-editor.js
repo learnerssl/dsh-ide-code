@@ -1652,18 +1652,22 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           async provideLinkedEditingRanges(model, position) {
             const info = pathOfModel(model)
             if (info === null) return null
+            const content = model.getValue()
+            const versionId = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
             let result = null
             try {
               result = await G.api('embedded.tagRanges', {
                 root: info.root,
                 path: info.path,
                 language,
-                content: model.getValue(),
+                content,
                 offset: model.getOffsetAt(position),
               })
             } catch {
               return null
             }
+            /* await 期间模型可能已变：旧偏移不能映射到新内容 */
+            if (!ideModelStillActive(model, null, versionId) || model.getValue() !== content) return null
             const list = Array.isArray(result?.ranges) ? result.ranges : []
             /* 只有一处说明没有配对的闭标签，交给编辑器原样插入 */
             if (list.length < 2) return null
@@ -3002,6 +3006,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       }
       setExtraPending(true)
       setExtraError('')
+      /* 弹窗打开到提交之间模型可能已变：先锁住版本与内容，请求回来先核对旧行列是否还有效 */
+      const renameVersion = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
+      const renameContent = model.getValue()
       /* 重命名请求在途时用户可能继续编辑：记录请求前所有已打开文档的版本，
          响应回来只应用到版本未变化的模型，避免按旧行列改坏新内容。 */
       const openVersionsBefore = new Map()
@@ -3095,11 +3102,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             line: dialog.position.lineNumber,
             column: dialog.position.column,
             language: dialog.language,
-            content: model.getValue(),
+            content: renameContent,
             newName: name,
           })
         } catch (error) {
           lspError = error
+        }
+        if (!ideFormatRequestIsCurrent(model, renameVersion, null) || model.getValue() !== renameContent) {
+          throw new Error(G.t('problems.renameStale'))
         }
         const lspEdits = Array.isArray(lspResult?.edits) ? lspResult.edits : []
         if (lspEdits.length > 0) {
@@ -3129,8 +3139,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           column: dialog.position.column,
           language: dialog.language,
           includeDeclaration: true,
-          content: model.getValue(),
+          content: renameContent,
         })
+        if (!ideFormatRequestIsCurrent(model, renameVersion, null) || model.getValue() !== renameContent) {
+          throw new Error(G.t('problems.renameStale'))
+        }
         const matches = Array.isArray(result?.matches) ? result.matches : []
         /* LSP 至少会返回声明本身；只返回 1 条（就是声明）也算成功重命名 */
         if (matches.length === 0) throw new Error(G.t('problems.renameNone'))
@@ -3175,17 +3188,18 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       setExtraPending(true)
       setExtraError('')
       const version = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
+      const wrapContent = model.getValue()
       try {
         const result = await G.api('emmet.wrap', {
           root: info.root,
           path: info.path,
           language: dialog.language,
-          content: model.getValue(),
+          content: wrapContent,
           start: dialog.start,
           end: dialog.end,
           abbreviation: abbr,
         })
-        if (!ideFormatRequestIsCurrent(model, version, null) || !ideModelStillActive(model, editor, version)) return
+        if (!ideFormatRequestIsCurrent(model, version, null) || !ideModelStillActive(model, editor, version) || model.getValue() !== wrapContent) return
         const expanded = typeof result?.content === 'string' ? result.content : ''
         if (expanded === '') throw new Error('Emmet 没有产出内容')
         const indent = ideLineIndentAt(model, dialog.start)

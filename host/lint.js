@@ -17,7 +17,7 @@ import { ESLint } from 'eslint'
 import ts from 'typescript'
 
 import { ApiError, badRequest } from './context.js'
-import { resolveExecutable, spawnExternal, spawnSyncExternal } from './process-utils.js'
+import { killProcessTree, resolveExecutable, spawnExternal, spawnSyncExternal } from './process-utils.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 
 const IGNORED_CODES = new Set([
@@ -708,7 +708,7 @@ function runPhpLint(content) {
     const timer = setTimeout(() => {
       dockerConfirmedAvailable = false
       try {
-        child.kill('SIGKILL')
+        killProcessTree(child)
       } catch {
         /* ignore */
       }

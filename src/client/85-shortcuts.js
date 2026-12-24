@@ -190,6 +190,8 @@ G.installShortcutBridge = function installShortcutBridge() {
       /* 诊断失败不影响快捷键 */
     }
     if (event.defaultPrevented === true) return
+    /* 系统按键重复不能反复触发关标签/清终端/删行等破坏性 handler */
+    if (event.repeat === true) return
     const handlers = ideShortcutHandlers
     if (handlers === null) return
     let action = null

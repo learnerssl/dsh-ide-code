@@ -143,12 +143,12 @@ const I18N_KEYS = [
   check(`${I18N_KEYS.length} 个 i18n key ZH/EN 双向正确`, dirty.length === 0, dirty.join(','))
 }
 
-/* ── 5) context.ensure() darwin 折叠有 canonical !== '' 守卫 ───────────── */
+/* ── 5) context.ensure() darwin 用 realpath.native 精确查表，仅 win32 折叠 ── */
 {
   const body = extractFn(contextSrc, '  ensure(root) {')
-  check('ensure darwin 折叠仅在 realpath 成功后启用',
-    /process\.platform === 'darwin'/.test(body)
-      && /process\.platform === 'darwin' && canonical !== ''/.test(body)
+  check('ensure darwin 仅用 realpath.native 归一而不折叠大小写',
+    /realpathSync\.native\(candidate\)/.test(body)
+      && !/toLowerCase\(\)/.test(body.split("process.platform === 'win32'")[0])
       && /process\.platform === 'win32'/.test(body),
     body.slice(0, 500))
 }

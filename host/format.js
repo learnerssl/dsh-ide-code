@@ -362,7 +362,7 @@ async function formatOneBlock(job, original, content, absolute, config = {}) {
       ...config,
       parser: 'html',
       filepath: absolute,
-    })).replace(/\n+$/, '')
+    })).replace(/(?:\r\n|\n)+$/g, '')
   } catch {
     /* 落到只格式化内层 */
   }

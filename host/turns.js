@@ -356,7 +356,7 @@ async function readManifest(root, turnId) {
 function normalizeManifestSides(manifest) {
   if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) return manifest
   const normalize = (side) => (side !== null && typeof side === 'object' && !Array.isArray(side) ? Object.assign(Object.create(null), side) : side)
-  return { ...manifest, baseline: normalize(manifest.baseline), final: normalize(manifest.final) }
+  return { ...manifest, baseline: normalize(manifest.baseline), final: normalize(manifest.final), hunkAdjusted: normalize(manifest.hunkAdjusted) }
 }
 
 async function writeManifest(root, manifest) {
@@ -763,18 +763,23 @@ async function installRestoreTempOnWindows(abs, temp, cleanupTemp) {
   }
 }
 
-async function restoreLocked(root, turnId, rawPath) {
-  const manifest = await readManifest(root, turnId)
-  if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
-  if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
-  /* 与其它会话并行时，整工作区快照的 changed 不能代表本会话的改动；
-     撤销会把另一个会话的成果一并撤掉，宁可拒绝也不假装可精确回退。 */
+/** 整文件恢复与按块撤销共用：其它会话仍在改这个工作区时一律拒绝撤销，不覆盖并行成果。 */
+async function assertNoActiveTurn(root) {
   for (const item of await readActivePointers(root)) {
     if (await readActive(root, item.sessionId) !== null) {
       throw new ApiError('turn-active', '有 AI 会话仍在修改这个工作区，等结束后再撤销', 409)
     }
     await clearActive(root, item.sessionId)
   }
+}
+
+async function restoreLocked(root, turnId, rawPath) {
+  const manifest = await readManifest(root, turnId)
+  if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
+  if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
+  /* 与其它会话并行时，整工作区快照的 changed 不能代表本会话的改动；
+     撤销会把另一个会话的成果一并撤掉，宁可拒绝也不假装可精确回退。 */
+  await assertNoActiveTurn(root)
   /* 先报「还有会话在改」，再报重叠归属：并行期间用户最该看到的是等待，而不是历史重叠。 */
   if (manifest.overlap === true) throw new ApiError('turn-overlap', '这个 AI 回合与另一个会话在时间上重叠，改动无法归属，已禁止撤销；请按文件手工核对后再处理', 409)
   /* 兼容旧 manifest：收尾时没写过 overlap 的历史回合，按当时的其它回合时间段重新判断。 */
@@ -925,6 +930,11 @@ async function restoreLocked(root, turnId, rawPath) {
   return { ok: true, restored, status: manifest.status, userEdited: skippedUserEdited }
 }
 
+function toManifestPath(rel) {
+  const normalized = process.platform === 'win32' ? String(rel).replace(/\\/g, '/') : String(rel)
+  return normalized.replace(/^\.\//, '').replace(/\/+$/, '')
+}
+
 /**
  * 用户（编辑器保存）在某个 roots 的 AI 回合进行中亲自写了文件：记进所有 active manifest 的 userPaths，
  * 让 turnRestore/turnRestoreHunk 拒绝覆盖。调用点必须已经释放路径写锁——这里只取 root 锁，
@@ -940,9 +950,11 @@ export async function noteUserWrite(root, path) {
   await withLock(root, async () => {
     const active = (await listManifests(root)).filter((manifest) => manifest.status === 'active')
     for (const manifest of active) {
+      /* 统一路径形态（./、Win 反斜杠）后再比对，避免 noteUserWrite 记为另一个 key 导致撤销覆盖用户保存。 */
+      const canonical = toManifestPath(path)
       const userPaths = Array.isArray(manifest.userPaths) ? manifest.userPaths : []
-      if (userPaths.includes(path)) continue
-      manifest.userPaths = [...userPaths, path]
+      if (userPaths.some((item) => typeof item === 'string' && toManifestPath(item) === canonical)) continue
+      manifest.userPaths = [...userPaths, canonical]
       await writeManifest(root, manifest)
     }
   })
@@ -1040,7 +1052,11 @@ export function register(router, env) {
     const manifest = await readManifest(root, turnId)
     if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
     if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
+    await assertNoActiveTurn(root)
     if (manifest.overlap === true) throw new ApiError('turn-overlap', '这个 AI 回合与另一个会话在时间上重叠，改动无法归属，已禁止撤销；请按文件手工核对后再处理', 409)
+    if (manifest.overlap === undefined && await overlapsOtherTurn(root, manifest, Number(manifest.finishedAt) || Date.now())) {
+      throw new ApiError('turn-overlap', '这个 AI 回合与另一个会话在时间上重叠，改动无法归属，已禁止撤销；请按文件手工核对后再处理', 409)
+    }
     const entry = Array.isArray(manifest.changed) ? manifest.changed.find((item) => item.path === path) : null
     if (entry === undefined || entry === null) throw new ApiError('turn-path-not-found', '这个文件不在该回合的改动里', 404)
     const restoredPaths = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
@@ -1098,7 +1114,7 @@ export function register(router, env) {
         const empty = Buffer.alloc(0)
         const hash = sha256(empty)
         await withBlobLock(() => ensureBlob(hash, empty))
-        const hunkAdjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted : {}
+        const hunkAdjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted : Object.create(null)
         hunkAdjusted[path] = { hash, size: 0, mode: currentEntry.mode }
         manifest.hunkAdjusted = hunkAdjusted
         await writeManifest(root, manifest)
@@ -1123,7 +1139,7 @@ export function register(router, env) {
       const hash = sha256(bytes)
       await withBlobLock(() => ensureBlob(hash, bytes))
       const adjustedEntry = { hash, size: bytes.length, mode: currentEntry.mode }
-      const hunkAdjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted : {}
+      const hunkAdjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted : Object.create(null)
       hunkAdjusted[path] = adjustedEntry
       manifest.hunkAdjusted = hunkAdjusted
       await writeManifest(root, manifest)

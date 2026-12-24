@@ -2421,11 +2421,12 @@ G.GitRepoDetail = function GitRepoDetail(props) {
             style: { left: headMenu.x, top: headMenu.y, position: 'fixed', minWidth: 210 },
             onMouseDown: (event) => event.stopPropagation(),
           },
-          unstaged.length > 0
+          /* 冲突文件必须走解决弹窗：直接 git.stage 会用带标记内容清掉 unmerged 状态 */
+          unstaged.some((item) => item.conflict !== true)
             ? h(G.MenuItem, {
                 icon: 'plus',
                 label: t('git.stageAll'),
-                onClick: menuAction(() => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: unstaged.map((item) => item.path) }) })),
+                onClick: menuAction(() => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: unstaged.filter((item) => item.conflict !== true).map((item) => item.path) }) })),
               })
             : null,
           staged.length > 0
@@ -2498,6 +2499,12 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                 label: t('git.unstage'),
                 onClick: menuAction(() => void act(async () => { await G.api('git.unstage', { root, repo: repoParam, paths: [rowMenu.change.path] }) })),
               })
+            : rowMenu.change.conflict === true
+              ? h(G.MenuItem, {
+                  icon: 'merge',
+                  label: t('git.resolveConflict'),
+                  onClick: menuAction(() => setConflict(changeWithRepo(rowMenu.change))),
+                })
             : h(G.MenuItem, {
                 icon: 'plus',
                 label: t('git.stage'),

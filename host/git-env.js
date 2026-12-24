@@ -19,7 +19,10 @@ export function gitEnv() {
   const env = { ...process.env }
   for (const key of GIT_REDIRECT_KEYS) delete env[key]
   for (const key of Object.keys(env)) {
-    if (key.startsWith('GIT_CONFIG_KEY_') || key.startsWith('GIT_CONFIG_VALUE_')) delete env[key]
+    /* GIT_CONFIG_PARAMETERS / GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM 与 *_KEY_/*_VALUE_ 同样
+       可注入 core.worktree / core.hooksPath / core.sshCommand，必须一并剔除；
+       GIT_CONFIG_NOSYSTEM 只是禁用系统配置，保留。 */
+    if (key.startsWith('GIT_CONFIG_') && key !== 'GIT_CONFIG_NOSYSTEM') delete env[key]
   }
   env.GIT_TERMINAL_PROMPT = '0'
   env.GIT_OPTIONAL_LOCKS = '1'

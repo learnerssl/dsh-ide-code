@@ -452,11 +452,23 @@ export async function readPending(file = PENDING_FILE) {
 async function ackPending(token) {
   /* 空/缺失 token 不能当作「确认当前请求」：调用方漏传时删掉 pending 会静默丢掉一次打开。 */
   if (typeof token !== 'string' || token === '') return { ok: false, reason: 'missing-token' }
-  const info = await stat(PENDING_FILE).catch(() => null)
-  if (info === null) return { ok: false, reason: 'missing' }
-  const current = `${Math.round(info.mtimeMs)}:${info.size}`
-  if (token !== current) return { ok: false, reason: 'stale' }
-  await rm(PENDING_FILE, { force: true }).catch(() => {})
+  /* stat→rm 之间 opener 可能写入下一次打开请求；先原子移开再核对 token，
+     token 不匹配就放回（或保留新文件），避免把新请求一并删掉。 */
+  const claimed = `${PENDING_FILE}.ack-${process.pid}-${Date.now()}`
+  try {
+    await rename(PENDING_FILE, claimed)
+  } catch {
+    return { ok: false, reason: 'missing' }
+  }
+  const info = await stat(claimed).catch(() => null)
+  const current = info === null ? '' : `${Math.round(info.mtimeMs)}:${info.size}`
+  if (token !== current) {
+    const newer = await stat(PENDING_FILE).catch(() => null)
+    if (newer === null) await rename(claimed, PENDING_FILE).catch(() => {})
+    await rm(claimed, { force: true }).catch(() => {})
+    return { ok: false, reason: 'stale' }
+  }
+  await rm(claimed, { force: true }).catch(() => {})
   return { ok: true }
 }
 

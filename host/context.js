@@ -238,18 +238,17 @@ export class ProjectRegistry {
       let candidate = root
       try { candidate = resolve(normalize(root)) } catch { /* 非法路径保持原样，下面按未打开处理 */ }
       found = this.#projects.get(candidate)
-      if (found === undefined && (process.platform === 'win32' || process.platform === 'darwin')) {
-        /* darwin 的 APFS 常大小写不敏感但保留输入大小写；realpath 失败不给不存在的路径开折叠后门。 */
-        let canonical = ''
+      if (found === undefined && process.platform === 'darwin') {
+        /* APFS 可大小写敏感：realpath.native 只消除别名/大小写展示差异，绝不折叠大小写。 */
         try {
-          canonical = realpathSync(candidate)
+          const canonical = realpathSync.native(candidate)
           found = this.#projects.get(canonical)
-        } catch { /* realpath 失败时仅 Windows 保留历史折叠 */ }
-        if (found === undefined && (process.platform === 'win32' || (process.platform === 'darwin' && canonical !== ''))) {
-          const lower = (canonical === '' ? candidate : canonical).toLowerCase()
-          for (const [key, project] of this.#projects) {
-            if (resolve(normalize(key)).toLowerCase() === lower) { found = project; break }
-          }
+        } catch { /* realpath 失败时不给不存在的路径开后门 */ }
+      } else if (found === undefined && process.platform === 'win32') {
+        /* Windows 路径大小写不敏感，沿用历史折叠。 */
+        const lower = candidate.toLowerCase()
+        for (const [key, project] of this.#projects) {
+          if (resolve(normalize(key)).toLowerCase() === lower) { found = project; break }
         }
       }
     }

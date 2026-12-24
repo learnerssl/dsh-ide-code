@@ -113,7 +113,7 @@ attempt('applyEol 双向归一', () => {
   const body = seg(main, "const ack = await G.api('open.ack'", 0, 400)
   check('open.ack 成功后才写 lastToken', /ack\?\.ok\s*===\s*true/.test(body) && /lastToken\s*=\s*token/.test(body), body)
   const ack = extractFn(openWith, 'async function ackPending(')
-  check('open.ack 空 token 拒绝且不删 pending', /typeof token !== 'string' \|\| token === ''/.test(ack) && /reason: 'missing-token'/.test(ack) && ack.indexOf('missing-token') < ack.indexOf('rm(PENDING_FILE') && /token !== current/.test(ack), ack)
+  check('open.ack 空 token 拒绝且不删 pending', /typeof token !== 'string' \|\| token === ''/.test(ack) && /reason: 'missing-token'/.test(ack) && ack.indexOf('missing-token') < ack.indexOf('rename(PENDING_FILE') && /token !== current/.test(ack), ack)
 }
 /* 8) 隐藏弹窗可见性 */
 {
