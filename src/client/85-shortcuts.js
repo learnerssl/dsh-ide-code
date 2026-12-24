@@ -114,7 +114,8 @@ G.shortcutAction = function shortcutAction(event) {
     if (key === 'b') return 'toggleSidebar'
     if (key === 'w') return 'closeTab'
     if (key === 'l') return 'selectAllOccurrences'
-    if (isBackquote) return 'newTerminal'
+    /* macOS 上 ⌘⇧` 属系统「反向切换窗口」，IDE 不能抢占；新终端按文档用 ⌃⇧`。 */
+    if (isBackquote) return mac === true ? null : 'newTerminal'
     if (slashKey) return 'shortcuts'
     if (key === 'enter' || code === 'Enter' || code === 'NumpadEnter') return 'commit'
     return null

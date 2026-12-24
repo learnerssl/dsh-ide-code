@@ -1928,7 +1928,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       tabSize: 2,
       insertSpaces: true,
       /* 用户偏好放在最后覆盖上面三个默认值（字号/换行总会带，Tab 宽度只在显式设定时带） */
-      ...G.editorPrefs.toOptions(),
+      ...G.editorPrefs.toOptions(G.editorPrefs.read()),
       renderWhitespace: 'selection',
       fixedOverflowWidgets: true,
       padding: { top: 8, bottom: 8 },
@@ -4532,7 +4532,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           overviewRulerBorder: false,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
           /* diff 视图跟随同一份显示偏好，改字号后左右两栏不会跟主编辑器不一致 */
-          ...G.editorPrefs.toOptions(),
+          ...G.editorPrefs.toOptions(G.editorPrefs.read()),
           scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
         })
         instance.setModel({ original: originalModel, modified: modifiedModel })

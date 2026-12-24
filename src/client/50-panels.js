@@ -2366,7 +2366,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                     onResolve: change.conflict === true ? () => setConflict(changeWithRepo(change)) : undefined,
                     onOpen: () => props.onOpenDiff?.(changeWithRepo(change)),
                     onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange }),
-                    onRevert: () => {
+                    /* 冲突条目是 unmerged pathspec：git restore/checkout 都会拒绝，只留冲突解决入口。 */
+                    onRevert: change.conflict === true ? undefined : () => {
                       if (change.untracked === true
                         && window.confirm(t('git.deleteUntrackedConfirm').replace('{path}', change.path)) !== true) return
                       void act(async () => G.api('git.discard', { root, repo: repoParam, paths: [change.path] }))
@@ -2510,7 +2511,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                 label: t('git.stage'),
                 onClick: menuAction(() => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: [rowMenu.change.path] }) })),
               }),
-          rowMenu.change.staged !== true
+          rowMenu.change.staged !== true && rowMenu.change.conflict !== true
             ? h(G.MenuItem, {
                 icon: 'undo',
                 label: rowMenu.change.untracked === true ? t('git.deleteUntrackedFile') : t('git.discardFile'),

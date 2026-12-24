@@ -148,6 +148,21 @@
             continue
           }
         }
+        /* 三重标记先处理：`***foo***` 若先走双标记分支，`**` 会吃到尾部 `***` 的前两个字符，
+           输出 `<strong>*foo</strong>**`。 */
+        if ((ch === '*' || ch === '_') && text[i + 1] === ch && text[i + 2] === ch
+          && !(ch === '_' && /[A-Za-z0-9]/.test(text[i - 1] ?? '') && /[A-Za-z0-9]/.test(text[i + 3] ?? ''))) {
+          const marker = ch + ch + ch
+          const close = findClose(text, i + 3, marker)
+          if (close > i + 3) {
+            const inner = text.slice(i + 3, close)
+            if (inner.trim() !== '') {
+              out += `<strong><em>${inline(inner, ctx, depth + 1)}</em></strong>`
+              i = close + 3
+              continue
+            }
+          }
+        }
         if (ch === '*' || ch === '_') {
           const double = text[i + 1] === ch
           const marker = double ? ch + ch : ch

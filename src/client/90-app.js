@@ -743,6 +743,8 @@ G.IdeApp = function IdeApp(props) {
   sessionWorkspaceMismatchRef.current = sessionWorkspaceMismatch
   /* 拖拽/粘贴模块没有 React 状态可读，用单向只读桥接同一判定，避免绕过 workspaceMismatch 守卫 */
   G.ideRefWorkspaceMismatch = sessionWorkspaceMismatch === true
+  /* IDE 卸载后经典模式仍在用这个全局；不复位会让引用插入一直被误判为跨工作区。 */
+  useEffect(() => () => { G.ideRefWorkspaceMismatch = false }, [])
   /* 只列出「当前工作区」的会话：经典模式里会话归属工作区，切换工作区后历史应隔离 */
   const recentSessions = useMemo(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
@@ -2910,6 +2912,8 @@ G.IdeApp = function IdeApp(props) {
     if (others.length === 0) return
     if (others.some((tab) => tab.dirty === true) && window.confirm(t('editor.closeOthersConfirm')) !== true) return
     for (const tab of others) {
+      /* 丢弃缓冲前先把最新内容备份成草稿：与「不保存关闭」保持同一恢复路径。 */
+      if (tab.dirty === true) void backupDraftNowRef.current?.(tab.path)
       rememberClosedTab(tab)
       dropEditorBuffer(tab.path)
     }
@@ -2922,6 +2926,8 @@ G.IdeApp = function IdeApp(props) {
     if (tabs.length === 0) return
     if (tabs.some((tab) => tab.dirty === true) && window.confirm(t('editor.closeAllConfirm')) !== true) return
     for (const tab of tabs) {
+      /* 同上：关闭全部也不能把未保存内容直接丢掉。 */
+      if (tab.dirty === true) void backupDraftNowRef.current?.(tab.path)
       rememberClosedTab(tab)
     }
     clearEditorBuffers()
