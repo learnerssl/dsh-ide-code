@@ -45,6 +45,6 @@
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（当前主计数 `selftest-client` 402 / `selftest-host` 531 / `selftest-languages` 23 / `test-editor` 126，其余回归套件全部通过）；
+- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（当前主计数 `selftest-client` 413 / `selftest-host` 539 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/`；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。

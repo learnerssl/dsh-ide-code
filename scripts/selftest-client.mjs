@@ -311,7 +311,8 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
     G0.shortcutAction(mod({ key: 'g', code: 'KeyG', shiftKey: true })) === 'panelGit' &&
     G0.shortcutAction(mod({ key: 'h', code: 'KeyH', shiftKey: true })) === 'panelSsh')
   check('shortcut: Cmd/Ctrl+Shift+F = panelSearch', G0.shortcutAction(mod({ key: 'f', code: 'KeyF', shiftKey: true })) === 'panelSearch')
-  check('shortcut: Shift+Cmd/Ctrl+` = newTerminal', G0.shortcutAction(mod({ code: 'Backquote', shiftKey: true })) === 'newTerminal')
+  /* macOS 的 ⌘⇧` 属系统「反向切换窗口」，IDE 不能抢占；文档给出的新终端键是 ⌃⇧` */
+  check('shortcut: Shift+Cmd/Ctrl+` = newTerminal（非 macOS）', G0.shortcutAction(mod({ code: 'Backquote', shiftKey: true })) === (mac ? null : 'newTerminal'))
   check('shortcut: Cmd/Ctrl+/ = toggle line comment', G0.shortcutAction(mod({ key: '/', code: 'Slash' })) === 'commentLine')
   check('shortcut: Cmd/Ctrl+Shift+/ = shortcuts help', G0.shortcutAction(mod({ key: '/', code: 'Slash', shiftKey: true })) === 'shortcuts')
   check('shortcut: Cmd/Ctrl+T = workspace symbol', G0.shortcutAction(mod({ key: 't', code: 'KeyT' })) === 'workspaceSymbol')
