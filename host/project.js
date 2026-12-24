@@ -1,22 +1,33 @@
 /**
  * 项目：打开 / 新建 / 校验。只有这里登记过的目录，fs/git/terminal 才允许访问。
  */
+import { realpathSync } from 'node:fs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
 import { debugLog } from './dev.js'
 import { assertNoWindowsReservedSegment } from './fs.js'
 
-/** 工作区注册表路径与打开路径可能大小写/尾分隔符不同；Windows 与 macOS 默认文件系统不区分大小写。 */
+/** 工作区注册表路径与打开路径可能分隔符/尾斜杠不同；win32 大小写不敏感，macOS 以 realpath 实际大小写为准。 */
 export function sameWorkspacePath(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string' || left === '' || right === '') return false
-  const foldCase = process.platform === 'win32' || process.platform === 'darwin'
+  const win32 = process.platform === 'win32'
   const normalize = (value) => {
-    const text = process.platform === 'win32' ? value.replace(/\\/g, '/') : value
-    const stripped = text.replace(/\/+$/u, '')
-    return foldCase ? stripped.toLowerCase() : stripped
+    const text = win32 ? value.replace(/\\/g, '/') : value
+    return text.replace(/\/+$/u, '')
   }
-  return normalize(left) === normalize(right)
+  const a = normalize(left)
+  const b = normalize(right)
+  if (win32) return a.toLowerCase() === b.toLowerCase()
+  if (process.platform === 'darwin') {
+    /* APFS 可格式化为大小写敏感；realpath 归一到磁盘实际大小写，失败也不给不存在的路径开折叠后门。 */
+    try {
+      return realpathSync.native(a) === realpathSync.native(b)
+    } catch {
+      return a === b
+    }
+  }
+  return a === b
 }
 
 async function describeDirectory(rawPath) {

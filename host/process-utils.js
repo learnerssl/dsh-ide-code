@@ -53,7 +53,15 @@ function managerDirs(platform, home, env) {
   if (platform === 'win32') {
     const roaming = env.APPDATA ?? join(home, 'AppData', 'Roaming')
     const local = env.LOCALAPPDATA ?? join(home, 'AppData', 'Local')
-    return [join(roaming, 'npm'), join(local, 'pnpm'), join(local, 'Yarn', 'bin')]
+    const dirs = [join(roaming, 'npm'), join(local, 'pnpm'), join(local, 'Yarn', 'bin')]
+    /* nvm-windows 把 node.exe 直接放在 %APPDATA%\nvm\v* 下，同样按版本号降序取最新 */
+    try {
+      const versions = readdirSync(join(roaming, 'nvm'))
+        .filter((name) => /^v\d+/.test(name))
+        .sort((left, right) => right.localeCompare(left, 'en', { numeric: true }))
+      for (const version of versions) dirs.push(join(roaming, 'nvm', version))
+    } catch { /* 未装 nvm-windows */ }
+    return dirs
   }
   return []
 }

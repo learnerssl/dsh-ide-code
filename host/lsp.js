@@ -15,7 +15,7 @@
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync, realpathSync, statSync } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -475,7 +475,53 @@ function intelephenseStorage() {
   } catch {
     /* 目录不可写时交给服务自己处理 */
   }
+  const active = [...sessions.values()]
+  void pruneIntelephenseCache(base, {
+    protectedDirs: active.flatMap((session) => session.cacheDirs ?? []),
+    /* 复用旧缓存目录时可能已无新目录生成；连带保护活跃会话期间写过的目录。 */
+    minMtime: active.length === 0 ? Infinity : Math.min(...active.map((s) => s.touchedAt ?? Infinity)) - 60_000,
+  })
   return base
+}
+
+/** 只保留最新 maxDirs 个哈希目录；清理失败绝不抛给调用方。 */
+export async function pruneIntelephenseCache(base, {
+  maxDirs = 32,
+  now = Date.now(),
+  minMtime = Infinity,
+  readDirFn = readdir,
+  statFn = (target) => stat(target),
+  rmFn = (target) => rm(target, { recursive: true, force: true }),
+  protectedDirs = [],
+} = {}) {
+  try {
+    const names = (await readDirFn(base)).filter((name) => /^[0-9a-f]{8}$/i.test(name))
+    const protectedSet = new Set(protectedDirs.map((dir) => basename(dir)))
+    const entries = await Promise.all(names.map(async (name) => {
+      try {
+        return { name, mtime: Number((await statFn(join(base, name)))?.mtimeMs) || 0 }
+      } catch {
+        return { name, mtime: now }
+      }
+    }))
+    entries.sort((a, b) => b.mtime - a.mtime || (a.name < b.name ? 1 : -1))
+    const keep = new Set([
+      ...protectedSet,
+      ...entries.filter((entry) => entry.mtime >= minMtime).map((entry) => entry.name),
+      ...entries.slice(0, maxDirs).map((entry) => entry.name),
+    ])
+    const stale = entries.filter((entry) => !keep.has(entry.name))
+    await Promise.all(stale.map(async (entry) => {
+      try {
+        await rmFn(join(base, entry.name))
+      } catch {
+        /* 单个目录删不掉（占用/权限）不影响会话 */
+      }
+    }))
+    return stale.length
+  } catch {
+    return 0
+  }
 }
 
 const terminating = new WeakMap()
@@ -582,8 +628,15 @@ async function startSession(root, language, launch, key, isCancelled = () => fal
     if (launch.initializationOptions !== null && typeof launch.initializationOptions === 'object') {
       params.initializationOptions = { ...(params.initializationOptions ?? {}), ...launch.initializationOptions }
     }
+    const storage = server === 'intelephense' ? params.initializationOptions.storagePath : ''
+    const before = storage !== '' ? new Set(await readdir(storage).catch(() => [])) : new Set()
     await rpc.request('initialize', params, 30000)
     rpc.notify('initialized', {})
+    if (storage !== '') {
+      /* 记录本次会话实际生成的缓存目录，后续清理不能动活跃会话。 */
+      const after = await readdir(storage).catch(() => [])
+      session.cacheDirs = after.filter((name) => !before.has(name)).map((name) => join(storage, name))
+    }
     return true
   })()
   session.ready.catch(() => {
@@ -1722,6 +1775,34 @@ function normalizeLspWorkspaceSymbols(root, result) {
  * 仅返回有外部服务映射的语言（内置 TS/JS 不走外部 workspace/symbol）；
  * 同一服务只保留第一个语言，例如 C 与 C++ 共用 clangd，避免重复拉起/请求。
  */
+const WORKSPACE_LANGUAGE_SIGNALS = {
+  php: { markers: ['composer.json'], extensions: ['.php'] },
+  python: { markers: ['pyproject.toml', 'setup.py', 'requirements.txt', 'pytest.ini'], extensions: ['.py'] },
+  go: { markers: ['go.mod'], extensions: ['.go'] },
+  rust: { markers: ['Cargo.toml'], extensions: ['.rs'] },
+  java: { markers: ['pom.xml', 'build.gradle', 'settings.gradle', 'build.sbt'], extensions: ['.java'] },
+  kotlin: { markers: ['build.gradle.kts', 'settings.gradle.kts'], extensions: ['.kt'] },
+  csharp: { markerPattern: /\.(sln|csproj)$/i, extensions: ['.cs'] },
+  c: { markers: ['compile_commands.json', 'CMakeLists.txt'], extensions: ['.c', '.cc', '.cpp', '.cxx', '.h', '.hpp'] },
+  ruby: { markers: ['Gemfile'], extensions: ['.rb'] },
+  swift: { markers: ['Package.swift'], extensions: ['.swift'] },
+  dart: { markers: ['pubspec.yaml'], extensions: ['.dart'] },
+  lua: { markers: ['.luarc.json', '.stylua.toml', 'stylua.toml'], extensions: ['.lua'] },
+  sql: { extensions: ['.sql'] },
+  shell: { markers: ['.bashrc', '.zshrc', '.bash_profile', '.zprofile', '.envrc'], extensions: ['.sh', '.bash', '.zsh', '.fish'] },
+  yaml: { markers: ['.yamllint', '.yamllint.yml', '.yamllint.yaml', 'docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'], extensions: ['.yaml', '.yml'] },
+  toml: { markers: ['.taplo.toml', 'taplo.toml'], extensions: ['.toml'] },
+  'objective-c': { markers: ['Podfile'], extensions: ['.m', '.mm'] },
+}
+const LEGACY_DETECTED_LANGUAGES = [
+  'php', 'python', 'go', 'rust', 'java', 'kotlin', 'csharp', 'c', 'ruby', 'swift', 'dart', 'lua', 'sql',
+]
+const DETECTED_LANGUAGE_ORDER = [
+  ...LEGACY_DETECTED_LANGUAGES,
+  ...IDE_LSP_LANGUAGES_LIST.filter((language) =>
+    WORKSPACE_LANGUAGE_SIGNALS[language] && !LEGACY_DETECTED_LANGUAGES.includes(language)),
+]
+
 export async function detectedWorkspaceLanguages(root) {
   let names
   try {
@@ -1731,8 +1812,16 @@ export async function detectedWorkspaceLanguages(root) {
     return []
   }
   const has = (name) => names.includes(name)
-  const hasAny = (list) => list.some((name) => has(name))
-  const hasExt = (...extensions) => names.some((name) => extensions.some((extension) => name.toLowerCase().endsWith(extension)))
+  /* 专属标记文件（pyproject.toml/Cargo.toml/pubspec.yaml/.stylua.toml 等）归各自语言，不触发通用 yaml/toml 探测 */
+  const claimedMarkers = new Set(Object.values(WORKSPACE_LANGUAGE_SIGNALS).flatMap((signal) => signal.markers ?? []))
+  const hasSignal = (signal) => {
+    if (signal.markerPattern && names.some((name) => signal.markerPattern.test(name))) return true
+    if ((signal.markers ?? []).some(has)) return true
+    const extensions = signal.extensions ?? []
+    if (extensions.length === 0) return false
+    return names.some((name) =>
+      !claimedMarkers.has(name) && extensions.some((extension) => name.toLowerCase().endsWith(extension)))
+  }
   const out = []
   const seenServers = new Set()
   const add = (language) => {
@@ -1741,19 +1830,9 @@ export async function detectedWorkspaceLanguages(root) {
     seenServers.add(server)
     out.push(language)
   }
-  if (has('composer.json') || hasExt('.php')) add('php')
-  if (hasAny(['pyproject.toml', 'setup.py', 'requirements.txt', 'pytest.ini']) || hasExt('.py')) add('python')
-  if (has('go.mod') || hasExt('.go')) add('go')
-  if (has('Cargo.toml') || hasExt('.rs')) add('rust')
-  if (hasAny(['pom.xml', 'build.gradle', 'settings.gradle', 'build.sbt']) || hasExt('.java')) add('java')
-  if (hasAny(['build.gradle.kts', 'settings.gradle.kts']) || hasExt('.kt')) add('kotlin')
-  if (names.some((name) => /\.(sln|csproj)$/i.test(name)) || hasExt('.cs')) add('csharp')
-  if (hasAny(['compile_commands.json', 'CMakeLists.txt']) || hasExt('.c', '.cc', '.cpp', '.cxx', '.h', '.hpp')) add('c')
-  if (has('Gemfile') || hasExt('.rb')) add('ruby')
-  if (has('Package.swift') || hasExt('.swift')) add('swift')
-  if (has('pubspec.yaml') || hasExt('.dart')) add('dart')
-  if (hasAny(['.luarc.json', '.stylua.toml', 'stylua.toml']) || hasExt('.lua')) add('lua')
-  if (hasExt('.sql')) add('sql')
+  for (const language of DETECTED_LANGUAGE_ORDER) {
+    if (WORKSPACE_LANGUAGE_SIGNALS[language] && hasSignal(WORKSPACE_LANGUAGE_SIGNALS[language])) add(language)
+  }
   return out
 }
 

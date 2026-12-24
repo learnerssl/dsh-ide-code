@@ -255,6 +255,15 @@ export function terminalShellArgs(platform = process.platform, shell = '') {
   return /^(powershell|pwsh)$/i.test(terminalTitleFor(shell)) ? ['-NoLogo'] : []
 }
 
+/** Windows 默认代码页（cmd 437/936）会让 UTF-8 输出乱码；切到 65001 与 UTF-8 编码再交给 PTY 解码。 */
+export function terminalUtf8Args(platform = process.platform, shell = '') {
+  if (platform !== 'win32') return []
+  if (/^(powershell|pwsh)$/i.test(terminalTitleFor(shell))) {
+    return ['-NoExit', '-Command', '[Console]::OutputEncoding=[Console]::InputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8']
+  }
+  return ['/K', '@chcp 65001 >nul']
+}
+
 /** 终端标签标题：shell 可执行文件名（兼容 PATH 分隔符差异，去掉 .exe）。 */
 export function terminalTitleFor(shellPath) {
   const base = String(shellPath ?? '').split(/[\\/]/).filter(Boolean).at(-1) ?? ''

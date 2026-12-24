@@ -232,7 +232,8 @@ try {
   console.log('sameWorkspacePath: 尾分隔符与大小写')
   {
     check('忽略尾部分隔符', sameWorkspacePath('/Users/A/Repo/', '/Users/A/Repo') === true)
-    const folded = process.platform === 'darwin' || process.platform === 'win32'
+    /* macOS APFS 可大小写敏感：realpath 归一到磁盘实际大小写，不无条件折叠 */
+    const folded = process.platform === 'win32'
     check(`大小写折叠（${process.platform}）`, sameWorkspacePath('/Users/A/Repo', '/Users/a/repo') === folded)
     check('空路径不相等', sameWorkspacePath('', '/Users/A') === false)
   }

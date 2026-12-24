@@ -41,6 +41,7 @@ import {
   resolveShellPath,
   TERMINAL_GRACE_MS,
   TERMINAL_TYPE,
+  terminalUtf8Args,
   terminalShellArgs,
   terminalTitleFor,
 } from './terminal-pty.js'
@@ -490,7 +491,7 @@ export function register(router, env) {
       let handle
       try {
         handle = await subprocess.spawnTerminal({
-          argv: [shellPath, ...terminalShellArgs(process.platform, shellPath)],
+          argv: [shellPath, ...terminalShellArgs(process.platform, shellPath), ...terminalUtf8Args(process.platform, shellPath)],
           cwd: project.root,
           env: (() => {
             const env = filteredEnvironment(process.env)
@@ -578,7 +579,7 @@ export function register(router, env) {
       const shellPath = await resolveShellPath({ preferred: undefined, env: process.env }).catch(() => defaultShellPath(process.platform, process.env))
       try {
         handle = await subprocess.spawnTerminal({
-          argv: [shellPath, ...terminalShellArgs(process.platform, shellPath)],
+          argv: [shellPath, ...terminalShellArgs(process.platform, shellPath), ...terminalUtf8Args(process.platform, shellPath)],
           cwd,
           env: filteredEnvironment(process.env),
           rows: 24,

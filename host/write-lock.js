@@ -23,10 +23,9 @@ const queueWriteMany = (keys, task) => {
   const acquire = (index) => (index === ordered.length ? task() : queueWrite(ordered[index], () => acquire(index + 1)))
   return acquire(0)
 }
-/* 锁键按平台大小写规则归并：Darwin/Windows 默认大小写不敏感，POSIX 保留原样。 */
+/* 锁键按平台大小写规则归并：Windows 默认大小写不敏感；macOS 由 realpath 归一，敏感卷不折叠。 */
 function normalizeLockKey(key) {
   if (process.platform === 'win32') return key.replace(/\\/g, '/').replace(/\/+$/u, '').toLowerCase()
-  if (process.platform === 'darwin') return key.replace(/\/+$/u, '').toLowerCase()
   return key
 }
 /* 已存在路径用 realpath；尚不存在的目标用 realpath(父目录)+叶子，与后续创建的路径对齐。 */
