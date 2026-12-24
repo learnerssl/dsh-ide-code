@@ -525,8 +525,11 @@ export async function resolvePath(body, env) {
   }
   const listedCandidates = await listCandidates(root, null)
   /* 只保留解析后仍在根内的真实文件；根外 symlink 不作为可跳转/引用路径返回 */
+  const hintMatches = (candidate) => candidate === hint || candidate.endsWith(`/${hint}`) || candidate.split('/').pop() === hint
   const candidates = []
   for (const candidate of listedCandidates) {
+    /* 先用 hint 预筛，避免对最多 3000 个候选逐个 realpath；pool 的优先级与排序不变 */
+    if (!hintMatches(candidate)) continue
     const actual = await realpath(join(root, candidate)).catch(() => undefined)
     if (actual !== undefined && insideProject(realRoot, actual)) candidates.push(candidate)
   }

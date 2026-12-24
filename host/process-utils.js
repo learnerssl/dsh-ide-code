@@ -66,7 +66,14 @@ function managerDirs(platform, home, env) {
   return []
 }
 
+let lastDirsKey = ''
+let lastDirs = []
+
 function dirsWith(root, platform = process.platform, env = process.env) {
+  /* 一次 lsp.status 会连续解析 18 个 LSP + 11 个格式化器，目录表相同；
+     单条缓存的键覆盖本函数读到的全部 env 字段，环境变化立即失效，不跨请求复用解析结果。 */
+  const key = JSON.stringify([root, platform, env.PATH, env.Path, env.HOME, env.USERPROFILE, env.APPDATA, env.LOCALAPPDATA])
+  if (key === lastDirsKey) return lastDirs
   const home = homeDir(platform, env)
   const dirs = []
   if (typeof root === 'string' && root !== '') dirs.push(join(root, 'node_modules', '.bin'))
@@ -81,7 +88,9 @@ function dirsWith(root, platform = process.platform, env = process.env) {
   dirs.push(...managerDirs(platform, home, env))
   /* dotnet tool install -g 的默认全局目录：macOS/Windows GUI 进程的 PATH 常没有它 */
   dirs.push(join(home, '.dotnet', 'tools'))
-  return [...new Set(dirs)]
+  lastDirsKey = key
+  lastDirs = [...new Set(dirs)]
+  return lastDirs
 }
 
 /** 解析命令为可执行文件绝对路径；找不到返回 ''。 */

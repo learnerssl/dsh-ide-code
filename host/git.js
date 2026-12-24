@@ -896,6 +896,7 @@ export function register(router, env) {
     const removed = []
     const tracked = []
     const toTrash = []
+    const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
     for (const { gitPath, path } of requested) {
       /* 用不带 --error-unmatch 的陈列：未跟踪路径只返回空输出（成功），
          而索引损坏、超时等真实 git 失败会抛出，不能把它们都当成「未跟踪」移进回收站。 */
@@ -911,7 +912,6 @@ export function register(router, env) {
       if (target === ctx.apiBase || !within(ctx.apiBase, target)) throw badRequest('path is invalid')
       /* 纯词法检查拦不住「项目内指向项目外的目录软链」：移入回收站前校验解析软链后的真实目标，
          外部真实文件绝不能被移走 */
-      const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
       const realTarget = await realpath(target).catch(() => undefined)
       if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) throw badRequest('path is invalid')
       await assertNotUntrackedDirectory(target, path)
@@ -978,13 +978,13 @@ export function register(router, env) {
     const removed = []
     const skipped = []
     const untracked = (await git(ctx.root, ['ls-files', '--others', '--exclude-standard', '-z', '--', scope]).catch(() => '')).split('\u0000')
+    const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
     for (const gitPath of untracked) {
       const path = toApiPath(ctx, gitPath)
       if (path === undefined) continue
       const target = resolve(ctx.apiBase, path)
       if (target === ctx.apiBase || !within(ctx.apiBase, target)) continue
       /* 与 git.discard 同一道软链检查：项目内指向外部目录的软链不能被移进回收站 */
-      const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
       const realTarget = await realpath(target).catch(() => undefined)
       if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) continue
       /* 目录项（内嵌仓库）不进回收站：整目录 trash 会连同其 .git 一起移走，留给用户手动处理并上报。 */
