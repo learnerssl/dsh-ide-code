@@ -504,6 +504,48 @@ function parseLineHistory(text) {
   return commits
 }
 
+const BLAME_MAX_LINES = 10000
+
+/** 解析 `git blame --line-porcelain`：按最终行号顺序产出每行归属，超限返回 truncated。 */
+export function parseGitBlamePorcelain(text, { maxLines = BLAME_MAX_LINES } = {}) {
+  const lines = []
+  let current = null
+  let offset = 0
+  for (const raw of String(text).split('\n')) {
+    if (raw.startsWith('\t')) {
+      if (current === null) continue
+      if (lines.length >= maxLines) return { lines, truncated: true }
+      lines.push({
+        line: current.finalLine + offset,
+        hash: current.hash,
+        short: current.hash.slice(0, 8),
+        author: current.author,
+        date: current.date,
+        summary: current.summary,
+      })
+      offset += 1
+      continue
+    }
+    const header = /^([0-9a-f]{40,64}) (\d+) (\d+)(?: (\d+))?$/.exec(raw)
+    if (header) {
+      current = { hash: header[1], finalLine: Number(header[3]), author: '', date: '', summary: '' }
+      offset = 0
+      continue
+    }
+    if (current === null) continue
+    const sep = raw.indexOf(' ')
+    if (sep < 0) continue
+    const key = raw.slice(0, sep)
+    const value = raw.slice(sep + 1)
+    if (key === 'author') current.author = value
+    else if (key === 'author-time') {
+      const seconds = Number(value)
+      current.date = Number.isFinite(seconds) ? new Date(seconds * 1000).toISOString() : ''
+    } else if (key === 'summary') current.summary = value
+  }
+  return { lines, truncated: false }
+}
+
 /** 查找工作区内所有 Git 仓库（不只看根目录）。跳过依赖/构建目录，限制深度与数量。 */
 const REPO_SKIP_DIRS = new Set([
   'node_modules', 'dist', 'build', 'out', 'target', '.next', '.turbo', '.cache', 'coverage',
@@ -1141,7 +1183,7 @@ export function register(router, env) {
   /* 按行范围追历史：git log -L 由 Git 自己跨过 rename/移动，返回每个触及该行的提交及其补丁。
      哨兵 @@C@@ 避开补丁自身的 @@ hunk 头（实测 hunk 头形如 `@@ -2,1 +2,1 @@`）。
      行号按最新提交的文件计算，编辑器有未保存改动时可能错位。 */
-  router.method('git.lineHistory', async (body) => {
+  const resolveLineHistoryRepo = async (body) => {
     const project = await projectOf(env, body)
     /* 前端传工作区相对路径；仓库根由文件所在目录自己推导，嵌套仓库不需要前端再传 repo */
     /* 首尾空格在 POSIX 是合法文件名字符，trim 会把路径改成另一个文件；仅按是否全空白判空 */
@@ -1165,7 +1207,13 @@ export function register(router, env) {
       repo = project.root
     }
     const gitPath = relative(root, abs).split(sep).join('/')
-    if (gitPath === '' || gitPath.startsWith('../') || isAbsolute(gitPath)) return { commits: [], error: 'path 不在该仓库内' }
+    const error = gitPath === '' || gitPath.startsWith('../') || isAbsolute(gitPath) ? 'path 不在该仓库内' : ''
+    return { root, repo, apiPath, gitPath, error }
+  }
+  router.method('git.lineHistory', async (body) => {
+    const resolved = await resolveLineHistoryRepo(body)
+    if (resolved.error !== '') return { commits: [], error: resolved.error }
+    const { root, gitPath, apiPath, repo } = resolved
     const start = Number.isInteger(body.start) && body.start > 0 ? body.start : 1
     const end = Number.isInteger(body.end) && body.end >= start ? body.end : start
     const limit = Number.isInteger(body.limit) && body.limit > 0 ? Math.min(body.limit, 100) : 30
@@ -1180,6 +1228,22 @@ export function register(router, env) {
       return { commits: [], error: error instanceof Error ? error.message : String(error) }
     }
     return { commits: parseLineHistory(text), path: apiPath, repo }
+  })
+
+  /* 逐行 blame：porcelain 每行完整带 author/author-time/summary，超长文件截断返回已解析部分。 */
+  router.method('git.blame', async (body) => {
+    const resolved = await resolveLineHistoryRepo(body)
+    const { apiPath: path, repo } = resolved
+    if (resolved.error !== '') return { lines: [], path, repo, error: resolved.error }
+    let text
+    try {
+      /* git 2.55 的 --no-color 在 blame 里与 --no-color-lines/--no-color-by-age 歧义；porcelain 走管道本身无颜色 */
+      text = await git(resolved.root, ['blame', '--line-porcelain', '--', resolved.gitPath], 60_000)
+    } catch (error) {
+      return { lines: [], path, repo, error: error instanceof Error ? error.message : String(error) }
+    }
+    const { lines, truncated } = parseGitBlamePorcelain(text)
+    return { lines, path, repo, error: truncated ? `blame 超过 ${BLAME_MAX_LINES} 行，已截断` : '' }
   })
 
   router.method('git.branches', async (body) => {
