@@ -2123,6 +2123,121 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     }
   }
 
+  /** 逐行 blame 装饰：只保留有效行号，hover 展示短 hash、作者、日期与提交摘要。 */
+  function ideBlameDecorations(monacoInstance, lines, maxLine) {
+    const items = Array.isArray(lines) ? lines : []
+    const decorations = []
+    const escape = (value) => String(value ?? '').replace(/[\\`*_[\]<>]/g, '\\$&')
+    for (const item of items) {
+      if (item === null || item === undefined) continue
+      const line = Number(item.line)
+      if (!Number.isInteger(line) || line < 1 || (Number.isFinite(maxLine) && line > maxLine)) continue
+      const short = String(item.short ?? '').slice(0, 8)
+      const author = String(item.author ?? '')
+      const date = String(item.date ?? '')
+      const summary = String(item.summary ?? '')
+      const first = [short, author, date].filter((part) => part !== '').map(escape).join(' · ')
+      const value = summary === '' ? first : `${first}\n\n${escape(summary)}`
+      decorations.push({
+        range: new monacoInstance.Range(line, 1, line, 1),
+        options: {
+          after: { content: ` ${short} ${author}`, inlineClassName: 'ide-blame-inline' },
+          hoverMessage: { value },
+        },
+      })
+    }
+    return decorations
+  }
+
+  /** 沿用 20-editor 的 refToast 提示，缺失时 fallback 到 G.toast / bus。 */
+  function ideBlameNotice(message) {
+    const text = typeof message === 'string' && message !== '' ? message : G.t('git.blameNone')
+    if (typeof G.refToast === 'function') G.refToast(text, 'err')
+    else if (typeof G.toast === 'function') G.toast(text, 'error')
+    else if (typeof G.bus?.emit === 'function') G.bus.emit('ide:blame-error', { message: text })
+  }
+
+  /* 每个编辑器实例只保留当前模型的一组 blame 装饰；切换标签、编辑或销毁时清空。 */
+  const IDE_BLAME_STATE = new WeakMap()
+
+  function ideBlameClear(editor, state) {
+    if (state === null || state === undefined || state.ids.length === 0) return
+    const model = state.model
+    try {
+      if (model !== null && typeof model.deltaDecorations === 'function') model.deltaDecorations(state.ids, [])
+      else if (typeof editor.deltaDecorations === 'function') editor.deltaDecorations(state.ids, [])
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 右键菜单「显示逐行 Git Blame」：再次触发清除，编辑或切换标签自动清除。 */
+  function ideBindGitBlame(monacoInstance, editor) {
+    const clear = () => {
+      const state = IDE_BLAME_STATE.get(editor) ?? null
+      if (state === null) return
+      ideBlameClear(editor, state)
+      IDE_BLAME_STATE.delete(editor)
+    }
+    try {
+      editor.addAction({
+        id: 'ide.gitBlame',
+        label: G.t('git.blameShow'),
+        contextMenuGroupId: 'navigation',
+        contextMenuOrder: 1.6,
+        run: async () => {
+          const model = typeof editor.getModel === 'function' ? editor.getModel() : null
+          if (model === null || model === undefined) return
+          const info = ideFormatTarget(model)
+          if (info === null) return
+          const current = IDE_BLAME_STATE.get(editor) ?? null
+          if (current !== null && current.model === model && current.path === info.path) {
+            clear()
+            return
+          }
+          clear()
+          const pending = { model, path: info.path, ids: [] }
+          IDE_BLAME_STATE.set(editor, pending)
+          let result
+          try {
+            result = await G.api('git.blame', { root: info.root, path: info.path })
+          } catch (error) {
+            if (IDE_BLAME_STATE.get(editor) === pending) IDE_BLAME_STATE.delete(editor)
+            ideBlameNotice(G.t('git.blameError', { error: G.errorText(error) }))
+            return
+          }
+          if (IDE_BLAME_STATE.get(editor) !== pending || editor.getModel() !== model) return
+          const error = typeof result?.error === 'string' ? result.error : ''
+          const lines = Array.isArray(result?.lines) ? result.lines : []
+          const maxLine = typeof model.getLineCount === 'function' ? model.getLineCount() : Number.POSITIVE_INFINITY
+          const decorations = error === '' ? ideBlameDecorations(monacoInstance, lines, maxLine) : []
+          if (error !== '' || decorations.length === 0) {
+            IDE_BLAME_STATE.delete(editor)
+            ideBlameNotice(error !== '' ? G.t('git.blameError', { error }) : G.t('git.blameNone'))
+            return
+          }
+          let ids = []
+          try {
+            ids = editor.deltaDecorations([], decorations)
+          } catch {
+            IDE_BLAME_STATE.delete(editor)
+            return
+          }
+          IDE_BLAME_STATE.set(editor, { model, path: info.path, ids })
+        },
+      })
+    } catch {
+      /* ignore */
+    }
+    try {
+      editor.onDidChangeModel(clear)
+      editor.onDidChangeModelContent(clear)
+      editor.onDidDispose(clear)
+    } catch {
+      /* ignore */
+    }
+  }
+
   /** Emmet：把 expanded 的换行缩进对齐到当前行。
    *  emmet 用 tab 表达层级，编辑器可能用空格；baseIndent 是光标所在行的前导空白，
    *  第一行直接接在缩写原位（不重复缩进），后续每行补 baseIndent。 */
@@ -3232,6 +3347,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             ideBindFormatDocument(monaco, instance)
             ideBindEmmet(monaco, instance)
             ideBindLineHistory(monaco, instance)
+            ideBindGitBlame(monaco, instance)
             ideBindEditorExtras(monaco, instance, extrasRef)
             try {
               try {
@@ -5053,6 +5169,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     preloadTsDependencies: idePreloadTsDependencies,
     registerFormattingInfrastructure: ideRegisterFormattingInfrastructure,
     lineHistoryRange: ideLineHistoryRange,
+    blameDecorations: ideBlameDecorations,
+    bindGitBlame: ideBindGitBlame,
     formatModel: ideFormatModel,
     formatLanguages: IDE_FORMAT_LANGUAGES,
     emmetLanguages: IDE_EMMET_LANGUAGES,
