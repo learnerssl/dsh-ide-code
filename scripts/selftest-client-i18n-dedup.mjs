@@ -6,7 +6,7 @@
  * - 注入 CSS 中不得出现整条重复规则（selector + declarations 完全相同）。
  * 用法：node scripts/selftest-client-i18n-dedup.mjs
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -71,6 +71,7 @@ const newKeys = [
   'ctx.taskStateQueued', 'ctx.taskStateRunning', 'ctx.taskExitCode', 'ctx.taskStateNoCode',
   'shortcuts.scope.commitInput', 'shortcuts.scope.clearTerminal', 'shortcuts.scope.toggleTerminal',
   'dock.quickDisabled.noComposer', 'dock.quickDisabled.mismatch', 'dock.quickDisabled.noFile',
+  'ssh.notAvailable',
 ]
 const enValues = new Map(
   [...enBody.matchAll(/^[ \t]*'([^']+)'[ \t]*:[ \t]*'((?:[^'\\]|\\.)*)'/gm)].map((match) => [match[1], match[2]]),
@@ -132,6 +133,22 @@ for (const [src, phrase, key] of staleHardcoded) {
 const r6Keys = [...new Set(staleHardcoded.map(([, , key]) => key))]
 const r6Dirty = r6Keys.filter((key) => !zhSet.has(key) || !enSet.has(key) || chinese.test(enValues.get(key) ?? ''))
 check(`r6 新增 ${r6Keys.length} 个 key 均入 DICT 且 EN 纯英文`, r6Dirty.length === 0, r6Dirty.join(','))
+
+/* ── 静态 t() 键必须都在两部字典中（缺键会直接显示原始键名） ───────────── */
+const clientFiles = readdirSync(join(root, 'src', 'client')).filter((name) => name.endsWith('.js'))
+const missingKeys = new Map()
+for (const name of clientFiles) {
+  const src = readClient(name)
+  for (const match of src.matchAll(/(?<![A-Za-z0-9_.$])(?:G\.)?t\('([^']+)'/g)) {
+    const key = match[1]
+    if (!zhSet.has(key) || !enSet.has(key)) {
+      if (!missingKeys.has(key)) missingKeys.set(key, [])
+      missingKeys.get(key).push(name)
+    }
+  }
+}
+check('静态 t() 键均存在于 DICT_ZH / DICT_EN', missingKeys.size === 0,
+  [...missingKeys.entries()].map(([key, files]) => `${key} (${files.join(',')})`).join(' | '))
 
 console.log(`\n${failed === 0 ? 'PASS' : 'FAIL'}  ${passed} passed, ${failed} failed`)
 if (failed > 0) process.exitCode = 1
