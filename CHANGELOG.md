@@ -1,5 +1,16 @@
 # 更新日志
 
+## 1.19.2（2026-12-25）
+
+### 修复
+
+- **Host**：`ssh.config` 的 `Include` 指令支持带引号且含空格的路径，不再把引号与空格切碎导致分片主机被静默忽略。
+- **客户端**：补齐 `ssh.notAvailable` 中英文字典文案，并在自测中静态校验 `t()` 引用的键全部存在。
+
+### 测试
+
+- `scripts/selftest-host.mjs` 新增 Include 带引号含空格路径断言（`selftest-host` 539 → 540）；`scripts/selftest-client-i18n-dedup.mjs` 新增字典键完整性断言。
+
 ## 1.19.1（2026-12-24）
 
 ### 修复

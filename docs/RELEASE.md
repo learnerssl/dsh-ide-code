@@ -33,7 +33,7 @@
 6. **验证发布**（元数据约 2–3 分钟才传播，`npm view` 短暂显示旧版属正常；核对 latest 与目标版本 tarball shasum）：
    ```sh
    curl -s https://registry.npmjs.org/dsh-ide-code \
-     | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions["1.19.0"]))})"
+     | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions["1.19.2"]))})"
    ```
    把 `index.json` 的 `publishTimestamp` 回填为上传时间（秒级 epoch），提交并推送。
 7. **更新本机 profile**（发布后按目标版本安装；24 小时内的新版本写死版本号，避免市场等待期）：
@@ -45,6 +45,6 @@
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（当前主计数 `selftest-client` 413 / `selftest-host` 539 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
+- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（当前主计数 `selftest-client` 413 / `selftest-host` 540 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/`；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。

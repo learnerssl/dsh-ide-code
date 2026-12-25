@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-413%20%2F%20539%20%2F%2024%20%2F%20129-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-413%20%2F%20540%20%2F%2024%20%2F%20129-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.19.1
+dsh plugin --profile desktop add dsh-ide-code@1.19.2
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.1
+dsh plugin --profile web add dsh-ide-code@1.19.2
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -99,9 +99,9 @@ dsh plugin --profile web add dsh-ide-code@1.19.1
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.19.1
+dsh plugin --profile desktop add dsh-ide-code@1.19.2
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.1
+dsh plugin --profile web add dsh-ide-code@1.19.2
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -116,7 +116,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.1.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.2.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
@@ -254,6 +254,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.19.2**：修复 `ssh.config` 的 `Include` 带引号含空格路径展开，补齐 `ssh.notAvailable` 中英文字典并加静态键自测；其余功能与 1.19.1 兼容。
 - **1.19.1**：第十四轮全功能深度审计落地的 13 处确证缺陷（Host 7 + 客户端 6）与文案一致性修复，补 r14 套件（23 项全绿）；1.19.0 的功能面向下兼容。
 - **1.19.0**：无障碍补齐（`aria-live`/`tablist`/菜单焦点）、活动栏提示带键位与徽章数、状态栏诊断计数可点开问题面板；回合 diff 单块撤销、Git `--amend`、Shell 语言与 YAML/TOML/ObjC、LSP 格式化兜底与「未检查」诊断标注；修复 git 环境隔离、终端 1MB 输入与 PTY 泄漏、编辑器替换范围与 IME 组字、Windows 控制台与只读文件保存、路径与工作区竞态；host 快照哈希复用与类索引并发。补 a11y/audit4/r11 共 9 个套件（57 组全绿）。
 - **1.18.5**：第十轮全功能深度审计落地：diff 暂存前刷盘且不丢并发输入、`applyEol` 双向归一、软链目录/快照、终端断线重连与工作区串扰、gitEnv 与输出上限、非 UTF-8 搜索与差异预览、冲突 BOM、无提示空回复、隐藏弹窗判定、编辑器预览与滚动、输入法组字等；`.pyi` 映射到 Python；补 r5/r8/r9/r10 回归套件（48 组全绿）。
