@@ -2568,6 +2568,11 @@ try {
   const expandedSsh = await ssh.expandSshConfig('Include config.d/*.conf\nHost direct\n  HostName direct.example.com\n', sshIncludeDir)
   const expandedHosts = ssh.parseSshConfig(expandedSsh)
   check('ssh_config Include 通配分片被展开', expandedHosts.some((host) => host.alias === 'work') && expandedHosts.some((host) => host.alias === 'direct'), JSON.stringify(expandedHosts))
+  mkdirSync(join(sshIncludeDir, 'config spaces'), { recursive: true })
+  writeFileSync(join(sshIncludeDir, 'config spaces', 'space.conf'), 'Host spaced\n  HostName spaced.example.com\n')
+  const quotedSsh = await ssh.expandSshConfig('Include "config spaces/*.conf"\nHost direct\n  HostName direct.example.com\n', sshIncludeDir)
+  const quotedHosts = ssh.parseSshConfig(quotedSsh)
+  check('ssh_config Include 带引号含空格路径被展开', quotedHosts.some((host) => host.alias === 'spaced') && quotedHosts.some((host) => host.alias === 'direct'), JSON.stringify(quotedHosts))
   /* Windows 文件关联打开：命令行必须带 %1 与带引号的脚本路径 */
   const winCommand = openWith.windowsOpenCommand('C:\\Users\\x\\IdeCodeOpen\\open.ps1')
   check('windows open-with 命令行含 %1 与脚本', winCommand.includes('"%1"') && winCommand.includes('-File "C:\\Users\\x\\IdeCodeOpen\\open.ps1"'), winCommand)

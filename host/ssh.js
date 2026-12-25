@@ -106,7 +106,8 @@ export async function expandSshConfig(text, baseDir, depth = 0, seen = new Set()
       out.push(line)
       continue
     }
-    const patterns = line.replace(/^\s*Include\s*(?:=\s*)?/i, '').split('#')[0].trim().split(/\s+/)
+    const patterns = (line.replace(/^\s*Include\s*(?:=\s*)?/i, '').split('#')[0].trim().match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [])
+      .map((pattern) => pattern.replace(/^(["'])(.*)\1$/, '$2'))
     for (const pattern of patterns) {
       if (pattern === '') continue
       const expanded = pattern.startsWith('~')
