@@ -358,6 +358,18 @@ async function readySearch(env, initialTree) {
   check('半暂存文件在已暂存/未暂存两列都出现', halfRows.some((n) => n.props.staged === true) && halfRows.some((n) => n.props.staged !== true), JSON.stringify(halfRows.map((n) => n.props)));
   const conflictRow = find(tree, (n) => n.type === 'GitChangeRow' && n.props?.change?.path === 'conflict.txt');
   check('冲突行不提供直接 stage 动作', conflictRow !== undefined && typeof conflictRow.props.onAction !== 'function', JSON.stringify(conflictRow?.props));
+
+// 8. 变更行键盘可达：行容器不吞点击，打开 diff 的命中区是内层真 button
+{
+  const env = mountComponent(sliceComponent(panelsSrc, 'GitChangeRow', 'SshPanel'), 'GitChangeRow');
+  let opened = 0;
+  const vnode = env.component({ change: { path: 'a.js', status: 'M' }, staged: false, onOpen: () => { opened += 1 } });
+  const rowBox = find(vnode, (n) => n.type === 'div' && typeof n.props?.className === 'string' && n.props.className === 'ide-git-change');
+  const openBtn = find(vnode, (n) => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className === 'ide-git-open');
+  check('变更行容器不再挂 onClick（避免行与按钮双触发）', rowBox !== undefined && typeof rowBox.props.onClick !== 'function', JSON.stringify(rowBox?.props));
+  check('打开 diff 的命中区是可聚焦 button 且能触发 onOpen', openBtn !== undefined && textOf(openBtn).includes('a.js') && (openBtn.props.onClick(), opened === 1), JSON.stringify(openBtn?.props));
+  check('变更行内不出现嵌套 button（button 套 button 非法）', find(openBtn, (n) => n.type === 'button' && n !== openBtn) === undefined);
+}
 }
 
 const failed = results.filter((r) => !r.pass);

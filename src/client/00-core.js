@@ -295,6 +295,9 @@ const DICT_ZH = {
   'problems.wrapTitle': 'Emmet 包裹选区',
   'problems.wrapDescription': '输入缩写，例如 div / ul>li / section.card',
   'problems.wrapDone': '已包裹选区',
+  'problems.notInProject': '当前文件不在项目内',
+  'problems.wrapEmptyAbbr': '缩写不能为空',
+  'problems.wrapEmptyResult': 'Emmet 没有产出内容',
   'dock.missingTitle': '未连接到 DSH 会话',
   'dock.missingHint': '未找到官方会话面板（可能没有选中会话）。点击「新建会话」或「重试连接」。',
   'dock.missingNotice': '未连接到 DSH 会话，暂用内置轻量对话',
@@ -574,6 +577,8 @@ const DICT_ZH = {
   'terminal.close': '关闭终端',
   'terminal.exited': '进程已退出',
   'terminal.inputTooLarge': '输入过大，未送达',
+  'terminal.inputUndelivered': '终端输入未送达，请重新输入',
+  'terminal.assetLoadFailed': '终端资源加载失败：{src}',
   'terminal.session': '终端',
   'terminal.title': '终端',
   'terminal.findPlaceholder': '查找终端内容',
@@ -767,6 +772,7 @@ const DICT_ZH = {
   'files.batchTooLarge': '文件总大小过大（base64 后约 {mb}MB），超过单次上传请求上限',
   'files.writing': '正在写入 {n} 个文件…',
   'files.pasteFailed': '粘贴失败：{error}',
+  'files.readFailed': '文件读取失败',
   'files.f2Multi': '多选时 F2 只重命名当前项：{path}',
   'git.changeTitle': '{path}（点击查看改动对比）',
   'ref.noWorkspace': '还没有打开工作区，无法把文件转成 @ 引用',
@@ -1015,6 +1021,9 @@ const DICT_EN = {
   'problems.wrapTitle': 'Wrap with Emmet',
   'problems.wrapDescription': 'Type an abbreviation, e.g. div / ul>li / section.card',
   'problems.wrapDone': 'Selection wrapped',
+  'problems.notInProject': 'This file is not inside the project',
+  'problems.wrapEmptyAbbr': 'Abbreviation cannot be empty',
+  'problems.wrapEmptyResult': 'Emmet produced no output',
   'dock.missingTitle': 'Not connected to a DSH session',
   'dock.missingHint': 'The official conversation panel was not found (maybe no session is selected). Press “New session” or “Retry connection”.',
   'dock.missingNotice': 'Not connected to a DSH session — using the built-in lightweight chat',
@@ -1294,6 +1303,8 @@ const DICT_EN = {
   'terminal.close': 'Close terminal',
   'terminal.exited': 'Process exited',
   'terminal.inputTooLarge': 'Input too large; not sent',
+  'terminal.inputUndelivered': 'Terminal input was not delivered; type it again',
+  'terminal.assetLoadFailed': 'Failed to load terminal asset: {src}',
   'terminal.session': 'Terminal',
   'terminal.title': 'TERMINAL',
   'terminal.findPlaceholder': 'Find in terminal',
@@ -1487,6 +1498,7 @@ const DICT_EN = {
   'files.batchTooLarge': 'Total file size too large (about {mb}MB after base64), exceeding the single-upload limit',
   'files.writing': 'Writing {n} files…',
   'files.pasteFailed': 'Paste failed: {error}',
+  'files.readFailed': 'Failed to read the file',
   'files.f2Multi': 'With multiple items selected, F2 renames only the current item: {path}',
   'git.changeTitle': '{path} (click to view the diff)',
   'ref.noWorkspace': 'No workspace is open, cannot turn files into @ references',
@@ -2961,7 +2973,9 @@ html[data-platform=darwin][data-fullscreen] .ide-titlebar{height:44px;padding-le
 .ide-textarea{width:100%;min-height:64px;resize:vertical;padding:7px 9px;border-radius:7px;border:1px solid var(--ide-border-strong);
   background:var(--ide-layer);color:var(--ide-text);font:inherit;font-size:12px;outline:none}
 .ide-textarea:focus{border-color:var(--ide-accent)}
-.ide-git-change{display:flex;align-items:center;gap:7px;height:26px;padding:0 8px;cursor:pointer;border-radius:6px;min-width:0}
+.ide-git-change{display:flex;align-items:center;gap:7px;height:26px;padding:0 8px;border-radius:6px;min-width:0}
+.ide-git-open{display:flex;align-items:center;gap:7px;flex:1 1 auto;height:100%;min-width:0;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.ide-git-open:focus-visible{outline:2px solid var(--ide-accent);outline-offset:-2px}
 .ide-git-change:hover{background:var(--ide-hover)}
 .ide-git-status{width:15px;flex:0 0 auto;text-align:center;font-weight:700;font-size:11px;color:var(--ide-accent)}
 .ide-git-status[data-kind="D"]{color:var(--dsw-alias-state-error-primary)}

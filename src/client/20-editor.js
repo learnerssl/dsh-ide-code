@@ -3001,7 +3001,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       const model = editor === null ? null : editor.getModel()
       const info = model === null ? null : ideFormatTarget(model)
       if (monaco === null || model === null || info === null) {
-        setExtraError('当前文件不在项目内，无法重命名')
+        setExtraError(G.t('problems.notInProject'))
         return
       }
       setExtraPending(true)
@@ -3174,7 +3174,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       if (dialog === null || dialog.type !== 'wrap') return
       const abbr = String(abbreviation ?? '').trim()
       if (abbr === '') {
-        setExtraError('缩写不能为空')
+        setExtraError(G.t('problems.wrapEmptyAbbr'))
         return
       }
       const monaco = monacoRef.current
@@ -3182,7 +3182,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       const model = editor === null ? null : editor.getModel()
       const info = model === null ? null : ideFormatTarget(model)
       if (monaco === null || model === null || info === null) {
-        setExtraError('当前文件不在项目内')
+        setExtraError(G.t('problems.notInProject'))
         return
       }
       setExtraPending(true)
@@ -3201,7 +3201,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         })
         if (!ideFormatRequestIsCurrent(model, version, null) || !ideModelStillActive(model, editor, version) || model.getValue() !== wrapContent) return
         const expanded = typeof result?.content === 'string' ? result.content : ''
-        if (expanded === '') throw new Error('Emmet 没有产出内容')
+        if (expanded === '') throw new Error(G.t('problems.wrapEmptyResult'))
         const indent = ideLineIndentAt(model, dialog.start)
         /* 缩进单位跟编辑器设置一致（insertSpaces / tabSize 已在 model 选项里） */
         const unit = monaco.editor.EditorOption !== undefined && typeof model.getOptions === 'function'

@@ -471,7 +471,7 @@ G.Explorer = function Explorer(props) {
       const comma = text.indexOf(',')
       resolve(comma >= 0 ? text.slice(comma + 1) : '')
     }
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.onerror = () => reject(reader.error ?? new Error(t('files.readFailed')))
     reader.readAsDataURL(file)
   })
 
@@ -2825,17 +2825,25 @@ G.GitChangeRow = function GitChangeRow(props) {
     'div',
     {
       className: 'ide-git-change',
-      title: G.t('git.changeTitle', { path: change.path }),
-      onClick: () => props.onOpen?.(),
-      onContextMenu: (event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        props.onContextMenu?.(event, change)
-      },
-      style: { cursor: 'pointer' },
     },
-    h('span', { className: 'ide-git-status', 'data-kind': displayStatus }, displayStatus),
-    h('span', { className: 'ide-git-path', style: { flex: '1 1 auto' } }, change.path),
+    /* 打开 diff 的命中区做成真 button：键盘聚焦后 Enter/Space 即开，右键菜单仍挂在这里。
+       行容器不能是 button（里面还有暂存/还原/解决冲突的按钮），所以只让这条路径可聚焦。 */
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'ide-git-open',
+        title: G.t('git.changeTitle', { path: change.path }),
+        onClick: () => props.onOpen?.(),
+        onContextMenu: (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          props.onContextMenu?.(event, change)
+        },
+      },
+      h('span', { className: 'ide-git-status', 'data-kind': displayStatus }, displayStatus),
+      h('span', { className: 'ide-git-path' }, change.path),
+    ),
     typeof props.onResolve === 'function'
       ? h(
           'button',
@@ -2858,7 +2866,7 @@ G.GitChangeRow = function GitChangeRow(props) {
           {
             type: 'button',
             className: 'ide-iconbtn',
-            title: props.revertLabel ?? '还原该文件的改动',
+            title: props.revertLabel ?? t('git.discardFile'),
             disabled: props.pending,
             onClick: (event) => {
               event.stopPropagation()

@@ -129,7 +129,7 @@ function ideTermLoadScript(id, src) {
     if (existing.dataset.loaded === '1') return Promise.resolve()
     return new Promise((resolve, reject) => {
       existing.addEventListener('load', () => resolve(), { once: true })
-      existing.addEventListener('error', () => reject(new Error(`无法加载脚本：${src}`)), { once: true })
+      existing.addEventListener('error', () => reject(new Error(G.t('terminal.assetLoadFailed', { src }))), { once: true })
     })
   }
   return new Promise((resolve, reject) => {
@@ -143,7 +143,7 @@ function ideTermLoadScript(id, src) {
     }, { once: true })
     script.addEventListener('error', () => {
       script.remove()
-      reject(new Error(`无法加载脚本：${src}`))
+      reject(new Error(G.t('terminal.assetLoadFailed', { src })))
     }, { once: true })
     document.head.append(script)
   })
@@ -672,7 +672,7 @@ function IdeTerminalView(props) {
           ideTermDebug('terminal-io', `input-failed ${G.errorText(error)}`)
           /* 失败输入不重发：Host 可能已收到只是响应丢失，重发会重复；且后续按键可能已成功，
              重发会打乱同一 shell 的字符顺序。明确提示用户重新输入。 */
-          setNoticeSafe('终端输入未送达，请重新输入')
+          setNoticeSafe(t('terminal.inputUndelivered'))
           scheduleReconnect()
         })
     }
