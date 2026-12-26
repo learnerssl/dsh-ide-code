@@ -21,7 +21,7 @@ function check(name, cond, detail) {
 {
   const partsDir = join(ROOT, 'src', 'client')
   const shared = read('shared/languages.js').replace(/^export\s+/gm, '')
-  const source = [shared, ...['00-core.js', '10-icons.js', '20-editor.js'].map((n) => read(`src/client/${n}`))].join('\n')
+  const source = [shared, ...['00-core.js', '05-i18n.js', '10-icons.js', '20-editor.js'].map((n) => read(`src/client/${n}`))].join('\n')
   const react = {
     createElement: () => null,
     useState: () => [null, () => {}],
@@ -71,7 +71,7 @@ function check(name, cond, detail) {
 
 /* ── 静态 3：用户可见错误文案走 i18n 字典，EN 纯英文 ─────────────────── */
 {
-  const core = read('src/client/00-core.js')
+  const core = read('src/client/05-i18n.js')
   const dict = (name) => {
     const from = core.indexOf(`const ${name} = {`)
     const to = core.indexOf('\n}', from)

@@ -11,7 +11,6 @@ import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import * as assets from '../host/assets.js'
-import * as chat from '../host/chat.js'
 import * as code from '../host/code.js'
 import * as dev from '../host/dev.js'
 import * as fs from '../host/fs.js'
@@ -160,7 +159,7 @@ const projectDir = join(sandbox, 'demo-project')
 const router = makeRouter()
 const env = { ctx: { get: () => undefined }, projects: new ProjectRegistry() }
 env.draftDir = join(sandbox, 'draft-store')
-for (const module of [assets, project, fs, git, ssh, terminal, chat, code, dev]) module.register(router, env)
+for (const module of [assets, project, fs, git, ssh, terminal, code, dev]) module.register(router, env)
 
 try {
   console.log('project.create / project.open')
@@ -2629,7 +2628,6 @@ try {
   }
   check('project asset requires root param', assetNoRoot)
   check('ws channel registered', router.sockets.some((item) => item.channel === 'terminal'))
-  check('chat stream registered', router.streams.has('chat.stream'))
   check('api method count', router.methods.size >= 20, String(router.methods.size))
 
   /* 桌面壳 dsh-app:// 页面：自定义 HTTP 路由会被 DSH 默认鉴权和来源围栏拦下（纯文本 unauthorized/403），

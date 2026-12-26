@@ -29,7 +29,6 @@ const term = read('src/client/30-terminal.js')
 const workbench = read('src/client/62-workbench.js')
 const format = read('host/format.js')
 const turns = read('host/turns.js')
-const chat = read('src/client/40-chat.js')
 const main = read('src/client/99-main.js')
 const dialog = read('src/client/59-dialog-layer.js')
 const editor = read('src/client/20-editor.js')
@@ -100,13 +99,6 @@ attempt('applyEol 双向归一', () => {
 {
   const body = extractFn(turns, 'async function gitOut(')
   check('gitOut 剔除 GIT_DIR/WORK_TREE/INDEX_FILE', /GIT_DIR/.test(body) && /GIT_WORK_TREE/.test(body) && /GIT_INDEX_FILE/.test(body), body)
-}
-/* 6) 空回复占位不写回历史 */
-{
-  const body = seg(chat, 'IDE_CHAT_LABELS.emptyReply, empty: true', 0, 80)
-  check('空回复消息打 empty 标记', /empty:\s*true/.test(body), body)
-  const req = seg(chat, 'function ideChatRequestMessages(', 0, 900)
-  check('ideChatRequestMessages 跳过 empty', /message\.empty\s*===\s*true/.test(req), req.slice(-500))
 }
 /* 7) open.ack 失败不写 lastToken */
 {

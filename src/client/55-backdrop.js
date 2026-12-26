@@ -212,11 +212,11 @@ G.useSkinBackdrop = function useSkinBackdrop() {
     }
     sync()
     /* 同 60-dock：强制布局的兜底轮询，事件已覆盖绝大多数变化 */
-    const timer = window.setInterval(sync, 700)
+    const stop = G.setVisibleInterval(sync, 700)
     window.addEventListener('resize', sync)
     return () => {
       disposed = true
-      window.clearInterval(timer)
+      stop()
       window.removeEventListener('resize', sync)
     }
   }, [])

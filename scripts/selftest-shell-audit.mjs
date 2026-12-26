@@ -14,7 +14,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const code = readFileSync(join(root, 'client.js'), 'utf8')
 const appSrc = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
 const shortcutsSrc = readFileSync(join(root, 'src/client/85-shortcuts.js'), 'utf8')
-const chatSrc = readFileSync(join(root, 'src/client/40-chat.js'), 'utf8')
 const pkgName = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name
 
 let passed = 0
@@ -585,12 +584,6 @@ function extractCallback(src, marker) {
 
 /* ── 6. 键盘可达性与自检 timer 的模式守卫（源码文本 + 回调行为） ─────── */
 {
-  /* 历史删除按钮默认 display:none，键盘聚焦子按钮时须借 :focus-within 显示 */
-  check('40-chat 历史删除按钮：:focus-within 时显示',
-    /\.ide-chat-history-item:focus-within\s+\.ide-chat-history-del\s*\{\s*display:\s*(?:inline-flex|flex)\s*\}/.test(chatSrc)
-      && /\.ide-chat-history-del\s*\{[^}]*\bdisplay:\s*none\b/.test(chatSrc),
-    '缺少 .ide-chat-history-item:focus-within .ide-chat-history-del{display:inline-flex}')
-
   /* v3 ⌘/ 自检 timer：退出 IDE 后不得把按键派发给经典模式原生 resolve */
   const v3Marker = "window.sessionStorage.getItem('ide-shortcut-selftest-v3')"
   const v3At = shortcutsSrc.indexOf(v3Marker)

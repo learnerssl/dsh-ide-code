@@ -3,7 +3,6 @@
  * 第五轮深度审计落地特征测试：i18n 英文残留 + 双端边缘一致性。
  * 用源码提取 + VM 驱动真实函数/回调，失败即回归。
  *  1) 英文 locale 下 quick prompts 的 prompt 走 G.t
- *  2) IDE_CHAT_LABELS 走 G.t
  *  3) ideRenameIssue 错误串走 G.t
  *  4) DICT_ZH / DICT_EN 对称且新增 EN 值纯英文
  *  5) context.ensure() 的 darwin lowercase 折叠仅在 realpath 成功时启用
@@ -20,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')
 const coreSrc = read('src/client/00-core.js')
-const chatSrc = read('src/client/40-chat.js')
+const i18nSrc = read('src/client/05-i18n.js')
 const editorSrc = read('src/client/20-editor.js')
 const appSrc = read('src/client/90-app.js')
 const panelSrc = read('src/client/50-panels.js')
@@ -74,14 +73,14 @@ function extractUseCallback(src, name) {
 function run(fnSrc, ctx) { return vm.runInNewContext(`(${fnSrc})`, ctx) }
 
 /* ── DICT 抽取 ─────────────────────────────────────────────────────────── */
-function dictBody(marker, endMarker) {
-  const start = coreSrc.indexOf(marker)
+function dictBody(src, marker, endMarker) {
+  const start = src.indexOf(marker)
   const from = start + marker.length
-  const end = coreSrc.indexOf(endMarker, from)
-  return coreSrc.slice(from, end)
+  const end = src.indexOf(endMarker, from)
+  return src.slice(from, end)
 }
-const zhBody = dictBody('const DICT_ZH = {', '\nconst DICT_EN = {')
-const enBody = dictBody('const DICT_EN = {', '\nG.translate = function translate')
+const zhBody = dictBody(i18nSrc, 'const DICT_ZH = {', '\nconst DICT_EN = {')
+const enBody = dictBody(i18nSrc, 'const DICT_EN = {', '\nG.translate = function translate')
 const keys = (body) => [...body.matchAll(/^[ \t]*'([^']+)'[ \t]*:/gm)].map((m) => m[1])
 const zhKeys = keys(zhBody), enKeys = keys(enBody)
 const zhSet = new Set(zhKeys), enSet = new Set(enKeys)
@@ -90,7 +89,6 @@ const enValues = new Map([...enBody.matchAll(/^[ \t]*'([^']+)'[ \t]*:[ \t]*'((?:
 
 const I18N_KEYS = [
   'chat.quickExplainPrompt', 'chat.quickBugPrompt', 'chat.quickCommentPrompt', 'chat.quickRefactorPrompt',
-  'chat.notReady', 'chat.emptyReply', 'chat.stopped', 'chat.ctrlHint', 'chat.openFileHint', 'chat.newConversation', 'chat.clearHint',
   'problems.renameEmpty', 'problems.renameInvalidChars', 'problems.renameReservedName',
 ]
 
@@ -106,13 +104,6 @@ const I18N_KEYS = [
   const promptsZh = vm.runInNewContext(`(${arr})`, { G: { t: zhT } })
   check('quick prompts 至少 4 条均有 promptKey 且使用 G.t', prompts.length >= 4 && prompts.every((a) => typeof a.prompt === 'string' && a.prompt !== '' && !/[\u4e00-\u9fff]/.test(a.prompt)), JSON.stringify(prompts.map((a) => a.prompt)))
   check('quick prompts 中文回退仍为中文', promptsZh.every((a) => /[\u4e00-\u9fff]/.test(a.prompt)))
-}
-
-/* ── 2) IDE_CHAT_LABELS 走 G.t ────────────────────────────────────────── */
-{
-  const enT = (key) => enValues.get(key) ?? key
-  const labels = vm.runInNewContext(`(${extractFn(chatSrc, 'const IDE_CHAT_LABELS = {').replace('const IDE_CHAT_LABELS = ', '')})`, { G: { t: enT } })
-  check('IDE_CHAT_LABELS 英文无中文', Object.values(labels).every((v) => typeof v === 'string' && !/[\u4e00-\u9fff]/.test(v)), JSON.stringify(labels))
 }
 
 /* ── 3) ideRenameIssue 错误串走 G.t ───────────────────────────────────── */

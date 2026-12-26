@@ -135,6 +135,7 @@ function mountComponent(componentText, name) {
     /* 真入口里由 50-panels/90-app 定义；这里只挂载面板组件。 */
     useModalFocus: noop,
     useExplorerMenuFocus: noop,
+    setVisibleInterval: (fn) => { window.setInterval(fn); return noop },
   };
   const window = {
     innerWidth: 1200, innerHeight: 800,

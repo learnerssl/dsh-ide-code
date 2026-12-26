@@ -2694,11 +2694,8 @@ G.GitPanel = function GitPanel(props) {
      页面隐藏时不发请求，重新可见后等下一拍自然恢复。 */
   useEffect(() => {
     if (!workspaceRoot || !active) return undefined
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      setSummaryTick((tick) => tick + 1)
-    }, 5000)
-    return () => window.clearInterval(timer)
+    const stop = G.setVisibleInterval(() => setSummaryTick((tick) => tick + 1), 5000)
+    return stop
   }, [workspaceRoot, active])
 
   const handleStatus = (value) => {

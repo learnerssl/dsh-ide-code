@@ -12,7 +12,7 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
   let lastWorkspaceKey = ''
   let observer = null
   let scanTimer = 0
-  let pollTimer = 0
+  let pollTimer = null
   let diagLogged = false
 
   const log = (message) => {
@@ -175,7 +175,7 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
   } catch {
     observer = null
   }
-  pollTimer = window.setInterval(() => {
+  pollTimer = G.setVisibleInterval(() => {
     try {
       if (typeof G.mode?.get === 'function' && G.mode.get() === true) return
       if (document.querySelector('[role="menu"]') !== null) scan()
@@ -184,8 +184,8 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
     }
   }, 500)
   return () => {
-    if (pollTimer !== 0) window.clearInterval(pollTimer)
-    pollTimer = 0
+    pollTimer?.()
+    pollTimer = null
     if (observer !== null) observer.disconnect()
     observer = null
     if (scanTimer !== 0) window.clearTimeout(scanTimer)

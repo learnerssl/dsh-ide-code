@@ -13,7 +13,7 @@ assert.match(editorSource, /G\.api\('git\.blame'/)
 assert.match(editorSource, /inlineClassName:\s*'ide-blame-inline'/)
 assert.match(readFileSync(join(partsDir, '00-core.js'), 'utf8'), /\.ide-blame-inline\{/)
 
-const PARTS = ['00-core.js', '10-icons.js', '18-markdown.js', '20-editor.js', '55-backdrop.js', '58-insert-ref.js', '58b-drag-ref.js']
+const PARTS = ['00-core.js', '05-i18n.js', '10-icons.js', '18-markdown.js', '20-editor.js', '55-backdrop.js', '58-insert-ref.js', '58b-drag-ref.js']
 const shared = readFileSync(join(root, 'shared', 'languages.js'), 'utf8').replace(/^export\s+/gm, '')
 const source = shared + PARTS.map((name) => readFileSync(join(partsDir, name), 'utf8')).join('\n')
 

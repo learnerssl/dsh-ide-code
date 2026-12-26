@@ -5,7 +5,6 @@ import { readFileSync } from 'node:fs'
 const root = new URL('../', import.meta.url)
 const read = (p) => readFileSync(new URL(p, root), 'utf8')
 const panels = read('src/client/50-panels.js')
-const chat = read('src/client/40-chat.js')
 const ssh = read('host/ssh.js')
 const insertRef = read('src/client/58-insert-ref.js')
 
@@ -39,16 +38,6 @@ const assignedFn = (src, marker, name, stubs) => {
   check('渲染预算不足时整文件丢弃，不留半截文件', out.files.length === 2 && out.files.some((f) => f.path === 'b.ts') === false && out.total === 3, JSON.stringify(out))
   check('确认框计数取 renderedView', /count:\s*renderedView\?\.total\b/.test(panels) && /files:\s*\(renderedView\?\.files\s*\?\?\s*\[\]\)\.length/.test(panels))
   check('applyReplace 不吞 truncated', /value\?\.truncated\s*===\s*true/.test(panels) && /setReplaceError\(/.test(panels))
-}
-
-/* 2. 空回复标志跨持久化裁剪保留 */
-{
-  const G = { t: (s) => s }
-  const trim = assignedFn(chat, 'function ideChatTrimConversation', 'ideChatTrimConversation', {
-    IDE_CHAT_MESSAGE_LIMIT: 1000, IDE_CHAT_MESSAGE_CHAR_LIMIT: 10000, ideChatNewId: () => 'id', G,
-  })
-  const out = trim({ messages: [{ id: 'a', role: 'assistant', content: '空回复', at: 1, empty: true }] })
-  check('trim 保留 empty:true', out.messages[0].empty === true, JSON.stringify(out.messages[0]))
 }
 
 /* 3. Astro frontmatter 标为 TS */

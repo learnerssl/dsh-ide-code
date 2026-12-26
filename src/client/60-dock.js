@@ -129,7 +129,7 @@ function ideCreateChatFollowKeeper() {
   let scroller = null
   let observer = null
   let resizeObserver = null
-  let interval = null
+  let stopFollow = null
   let frame = 0
   let retryTimer = 0
   let forceUntil = 0
@@ -234,7 +234,7 @@ function ideCreateChatFollowKeeper() {
       resizeObserver = null
     }
     /* 兜底：即使没有 DOM 变更事件，跟随期间也低频检查一次（异步高度变化） */
-    interval = window.setInterval(() => {
+    stopFollow = G.setVisibleInterval(() => {
       if (shouldFollow()) schedule()
     }, 700)
     next.addEventListener('wheel', onWheel, { passive: true })
@@ -253,9 +253,9 @@ function ideCreateChatFollowKeeper() {
       window.clearTimeout(retryTimer)
       retryTimer = 0
     }
-    if (interval !== null) {
-      window.clearInterval(interval)
-      interval = null
+    if (stopFollow !== null) {
+      stopFollow()
+      stopFollow = null
     }
     observer?.disconnect()
     observer = null
@@ -700,7 +700,7 @@ G.ChatDock = function ChatDock(props) {
     run()
     /* 300ms 一次 getComputedStyle+两次 getBoundingClientRect 是持续强制布局；宿主尺寸变化
        主要由 ResizeObserver / 拖拽事件驱动，轮询只兜「布局无事件地变化」的漏网情况，700ms 够用 */
-    const timer = window.setInterval(run, 700)
+    const stop = G.setVisibleInterval(run, 700)
     let resizeObserver = null
     if (typeof ResizeObserver === 'function') {
       resizeObserver = new ResizeObserver(run)
@@ -711,7 +711,7 @@ G.ChatDock = function ChatDock(props) {
     window.addEventListener('resize', onWindowResize)
     return () => {
       disposed = true
-      window.clearInterval(timer)
+      stop()
       observer?.disconnect()
       resizeObserver?.disconnect()
       window.removeEventListener('resize', onWindowResize)
@@ -837,15 +837,8 @@ G.ChatDock = function ChatDock(props) {
       missing
         ? h(
             'div',
-            { className: 'ide-dock-fallback' },
-            h(G.ChatPanel, {
-              project: props.project ?? null,
-              activeFile: props.activeFile ?? null,
-              selection: props.selection ?? null,
-              theme,
-              width: props.width,
-              onInsertCode: props.onInsertCode,
-            }),
+            { className: 'ide-dock-fallback', style: { flex: '0 0 auto', padding: '4px 8px' } },
+            h(G.Button, { primary: true, icon: 'plus', onClick: newSession }, t('dock.newSession')),
           )
         : phase === 'searching'
           ? h(
@@ -964,12 +957,12 @@ G.UsageDock = function UsageDock(props) {
     }
 
     apply()
-    const timer = window.setInterval(apply, 500)
+    const stop = G.setVisibleInterval(apply, 500)
     const onResize = () => apply()
     window.addEventListener('resize', onResize)
     return () => {
       disposed = true
-      window.clearInterval(timer)
+      stop()
       window.removeEventListener('resize', onResize)
       restore()
     }
@@ -1079,7 +1072,7 @@ G.OverlayHost = function OverlayHost(props) {
       }
     }
     apply()
-    const timer = window.setInterval(apply, 800)
+    const stop = G.setVisibleInterval(apply, 800)
     let observer = null
     if (typeof MutationObserver === 'function') {
       /* 只监听语义属性；绝对不能监听 body 的 style/class ——
@@ -1089,7 +1082,7 @@ G.OverlayHost = function OverlayHost(props) {
       observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-platform'] })
     }
     return () => {
-      window.clearInterval(timer)
+      stop()
       observer?.disconnect()
       try {
         document.documentElement.removeAttribute('data-ide')

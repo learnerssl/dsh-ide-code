@@ -175,7 +175,7 @@ function expand(vnode, depth = 0) {
 }
 
 /* ── 3. 在沙箱中执行拼接后的 factory ───────────────────────────────────── */
-const parts = ['00-core.js', '10-icons.js', '30-terminal.js']
+const parts = ['00-core.js', '05-i18n.js', '10-icons.js', '30-terminal.js']
 const sharedSource = readFileSync(join(packageRoot, 'shared', 'languages.js'), 'utf8').replace(/^export\s+/gm, '')
 const header = `window.__ModuleLoader__.load({
   id: 'dsh-ide-code',

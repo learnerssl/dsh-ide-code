@@ -33,10 +33,8 @@ const httpRoutes = []
 const upgradeRoutes = []
 const effects = []
 
-/* 假 Host 服务：subprocess（PTY 回显）与 llm（流式两段式输出）。
-   让 host/terminal.js 与 host/chat.js 的完整路径在无 Harness 环境下也能端到端验证。 */
+/* 假 Host 服务：subprocess（PTY 回显），让 host/terminal.js 在无 Harness 环境下也能端到端验证。 */
 const fakeTerminals = new Map()
-const fakeLlmRequests = []
 const fakeSubprocess = {
   async terminalEnvironment() {
     return { defaultShell: '/bin/zsh' }
@@ -64,30 +62,10 @@ const fakeSubprocess = {
     return handle
   },
 }
-const fakeLlm = {
-  stream(options) {
-    fakeLlmRequests.push(options)
-    return (async function* stream() {
-      yield { type: 'block-start', index: 0, blockType: 'text' }
-      yield { type: 'text-delta', index: 0, text: '你好，' }
-      yield { type: 'text-delta', index: 0, text: '这是IDE AI。' }
-      yield { type: 'block-end', index: 0, block: { type: 'text', text: '你好，这是IDE AI。' } }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    })()
-  },
-}
-const fakeDefaultModel = {
-  currentSelection() {
-    return { provider: 'deepseek-official', model: 'deepseek-flash' }
-  },
-}
-
 const ctx = {
   on() { return () => {} },
   get(name) {
     if (name === 'subprocess') return fakeSubprocess
-    if (name === 'llm') return fakeLlm
-    if (name === 'agentDefaultModel') return fakeDefaultModel
     return undefined
   },
   effect(fn) {
@@ -196,29 +174,6 @@ try {
   const traversal = await fetch(`${base}/ide-code/asset/monaco/..%2f..%2f..%2fpackage.json`)
   check('asset traversal rejected', traversal.status === 404 || traversal.status === 403, String(traversal.status))
 
-  /* chat.info / SSE */
-  const info = await api('chat.info', {})
-  check('chat.info ok', info.status === 200 && info.payload.ok === true, JSON.stringify(info.payload))
-  const streamResponse = await fetch(`${base}/ide-code/api/chat.stream`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }], context: { root, path: 'src/app.ts', content: 'x' } }),
-  })
-  check('chat.stream sse content-type', streamResponse.status === 200 && (streamResponse.headers.get('content-type') ?? '').includes('text/event-stream'), String(streamResponse.status))
-  const reader = streamResponse.body?.getReader()
-  let firstFrame = ''
-  if (reader !== undefined) {
-    const { value } = await reader.read()
-    firstFrame = value === undefined ? '' : Buffer.from(value).toString('utf8')
-    await reader.cancel().catch(() => {})
-  }
-  check('chat.stream emits sse frame', firstFrame.startsWith('data: '), firstFrame.slice(0, 120))
-  const rest = reader === undefined ? '' : ''
-  void rest
-  check('chat.stream sends llm delta', firstFrame.includes('"type":"delta"') || firstFrame.includes('"type": "delta"'), firstFrame.slice(0, 160))
-  check('chat.stream called ctx.llm.stream', fakeLlmRequests.length === 1 && fakeLlmRequests[0].provider === 'deepseek-official', JSON.stringify(fakeLlmRequests.map((item) => ({ provider: item.provider, model: item.model }))))
-  check('chat.stream prompt embeds context', typeof fakeLlmRequests[0]?.messages?.[0]?.content?.[0]?.text === 'string' && fakeLlmRequests[0].messages[0].content[0].text.includes('src/app.ts'), 'prompt missing file context')
-
   /* 终端：create + WS 往返（假 PTY 回显 input） */
   const terminalCreated = await api('terminal.create', { root, cols: 80, rows: 24 })
   if (terminalCreated.status === 200 && terminalCreated.payload.ok === true) {
@@ -266,7 +221,7 @@ try {
 
   /* 鉴权围栏：模拟 connection 拒绝 */
   ctx.connection.requestRejection = () => 401
-  const denied = await api('chat.info', {})
+  const denied = await api('terminal.list', { root })
   check('auth fence rejects', denied.status === 401, String(denied.status))
   ctx.connection.requestRejection = () => undefined
 } finally {

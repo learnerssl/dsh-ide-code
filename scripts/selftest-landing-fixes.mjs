@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => readFileSync(join(root, rel), 'utf8')
 const core = read('src/client/00-core.js')
+const i18n = read('src/client/05-i18n.js')
 const app = read('src/client/90-app.js')
 const icons = read('src/client/10-icons.js')
 const insertRef = read('src/client/58-insert-ref.js')
@@ -57,8 +58,8 @@ check('状态栏流水线图标是 ICON_PATHS 有效键', statusIcon !== null &&
 check('状态栏含自动保存流水线开关', /t\('editor\.autoPipeline'\)/.test(status) && /auto:\s*pipelinePrefs\.auto !== true/.test(status))
 
 /* ── DICT 对称与新增 key ──────────────────────────────────────────────── */
-const zhBody = between(core, 'const DICT_ZH = {', '\nconst DICT_EN = {')
-const enBody = between(core, 'const DICT_EN = {', '\nG.translate = function translate')
+const zhBody = between(i18n, 'const DICT_ZH = {', '\nconst DICT_EN = {')
+const enBody = between(i18n, 'const DICT_EN = {', '\nG.translate = function translate')
 const keyPattern = /^[ \t]*'([^']+)'[ \t]*:/gm
 const zhKeys = [...zhBody.matchAll(keyPattern)].map((m) => m[1])
 const enKeys = [...enBody.matchAll(keyPattern)].map((m) => m[1])
@@ -82,12 +83,12 @@ for (const [key, [zh, en]] of Object.entries(expectedDict)) {
 }
 
 /* ── 提交快捷键提示 ───────────────────────────────────────────────────── */
-check('00-core 提交提示统一为 Shift 组合',
-  core.includes("'git.commitPlaceholder': '提交信息（Ctrl+Shift+Enter 提交）'")
-  && core.includes("'git.commitPlaceholderMac': '提交信息（⌘⇧↵ 提交）'")
-  && core.includes("'git.commitPlaceholder': 'Commit message (Ctrl+Shift+Enter to commit)'")
-  && core.includes("'git.commitPlaceholderMac': 'Commit message (⌘⇧↵ to commit)'")
-  && !/commitPlaceholder[^'"]*['"][^'"]*(?:Ctrl\+Enter|⌘Enter)/.test(core))
+check('i18n 提交提示统一为 Shift 组合',
+  i18n.includes("'git.commitPlaceholder': '提交信息（Ctrl+Shift+Enter 提交）'")
+  && i18n.includes("'git.commitPlaceholderMac': '提交信息（⌘⇧↵ 提交）'")
+  && i18n.includes("'git.commitPlaceholder': 'Commit message (Ctrl+Shift+Enter to commit)'")
+  && i18n.includes("'git.commitPlaceholderMac': 'Commit message (⌘⇧↵ to commit)'")
+  && !/commitPlaceholder[^'"]*['"][^'"]*(?:Ctrl\+Enter|⌘Enter)/.test(i18n))
 check('locale 提交提示同步更新',
   zhLocale.includes('"commitPlaceholder": "提交信息（Ctrl+Shift+Enter 提交）"')
   && enLocale.includes('"commitPlaceholder": "Commit message (Ctrl+Shift+Enter to commit)"'))

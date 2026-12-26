@@ -76,11 +76,11 @@ G.installDialogLayerWatch = function installDialogLayerWatch(ctx) {
   }
   sync()
   /* 兜底：某些弹窗只是切换 display（不触发 mutation attributes），低频轮询成本很低 */
-  const timer = window.setInterval(sync, 500)
+  const stop = G.setVisibleInterval(sync, 500)
   return () => {
     if (frame !== 0) window.cancelAnimationFrame(frame)
     if (observer !== null) observer.disconnect()
-    window.clearInterval(timer)
+    stop()
     document.documentElement.removeAttribute(ATTR)
   }
 }

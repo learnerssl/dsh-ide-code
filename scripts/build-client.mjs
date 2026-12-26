@@ -43,12 +43,25 @@ const versionedBody = body.replaceAll("G.BUILD = 'dev'", `G.BUILD = '${version}'
 /* 产物是「源码顺序拼接 + 压缩」：不压缩的话每个打开 DSH 的页面都要解析近 1MB 的插件代码。
    需要可读堆栈时 `node scripts/build-client.mjs --no-minify`。 */
 let output = header + versionedBody + footer
-if (process.argv.includes('--no-minify')) {
-  writeFileSync(join(root, 'client.js'), output, 'utf8')
-} else {
+if (!process.argv.includes('--no-minify')) {
   const minified = await transform(output, { minify: true, target: 'es2022', charset: 'utf8', legalComments: 'none' })
   output = minified.code
-  writeFileSync(join(root, 'client.js'), output, 'utf8')
 }
+const target = join(root, 'client.js')
+if (process.argv.includes('--check')) {
+  let current = ''
+  try {
+    current = readFileSync(target, 'utf8')
+  } catch {
+    /* 产物缺失按不一致处理，下面统一报错 */
+  }
+  if (current !== output) {
+    console.error('build-client: client.js 与 src/client 不一致，请运行 npm run build:client')
+    process.exit(1)
+  }
+  console.log(`build-client: client.js 已与源码一致（${(Buffer.byteLength(output) / 1024).toFixed(1)} KB）`)
+  process.exit(0)
+}
+writeFileSync(target, output, 'utf8')
 console.log(`build-client: ${files.length} parts -> client.js (${(Buffer.byteLength(output) / 1024).toFixed(1)} KB)`)
 if (process.argv.includes('--list')) console.log(files.join('\n'))

@@ -11,7 +11,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const code = readFileSync(join(root, 'src', 'client', '00-core.js'), 'utf8')
+const code = readFileSync(join(root, 'src', 'client', '05-i18n.js'), 'utf8')
+const coreCode = readFileSync(join(root, 'src', 'client', '00-core.js'), 'utf8')
 
 let passed = 0
 let failed = 0
@@ -25,7 +26,7 @@ function check(name, condition, detail) {
   }
 }
 
-/* ── DICT 抽取 ─────────────────────────────────────────────────────────── */
+/* ── DICT 抽取（05-i18n.js） ──────────────────────────────────────────── */
 function dictBody(marker, endMarker) {
   const start = code.indexOf(marker)
   if (start < 0) throw new Error(`未找到 ${marker}`)
@@ -82,10 +83,10 @@ check(`新增 ${newKeys.length} 个 key 的 EN 值均为纯英文`, dirty.length
 
 /* ── CSS 无整条重复规则 ────────────────────────────────────────────────── */
 const cssMarker = '/* IDE 模式下：官方 MenuSurface/Menu 弹层'
-const cssStart = code.indexOf(cssMarker)
-const cssEnd = code.indexOf('.ide-backdrop-scrim', cssStart)
+const cssStart = coreCode.indexOf(cssMarker)
+const cssEnd = coreCode.indexOf('.ide-backdrop-scrim', cssStart)
 if (cssStart < 0 || cssEnd < 0) throw new Error('未找到注入 CSS 区间')
-const cssRegion = code.slice(cssStart, cssEnd).replace(/\/\*[\s\S]*?\*\//g, '')
+const cssRegion = coreCode.slice(cssStart, cssEnd).replace(/\/\*[\s\S]*?\*\//g, '')
 const norm = (text) => text.replace(/\s+/g, ' ').trim()
 const rules = [...cssRegion.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
   .map((match) => `${norm(match[1])} { ${norm(match[2])} }`)
@@ -99,7 +100,6 @@ check(`注入 CSS 共 ${rules.length} 条规则，无整条重复`, duplicated.l
 const readClient = (name) => readFileSync(join(root, 'src', 'client', name), 'utf8')
 const dragSrc = readClient('58b-drag-ref.js')
 const workbenchSrc = readClient('62-workbench.js')
-const chatSrc = readClient('40-chat.js')
 const editorSrc = readClient('20-editor.js')
 /* 每项 = [文件源码, 不应再出现的中文短语, 应出现的 G.t key] */
 const staleHardcoded = [
@@ -110,11 +110,6 @@ const staleHardcoded = [
   [workbenchSrc, '运行 Python 测试', 'tasks.pythonTest'],
   [workbenchSrc, '运行全部 Go 包测试', 'tasks.goTest'],
   [workbenchSrc, '运行 Rust 测试', 'tasks.rustTest'],
-  [chatSrc, '本地对话历史保存失败', 'chat.saveFailed'],
-  [chatSrc, '刚刚', 'session.relative.justNow'],
-  [chatSrc, '分钟前', 'session.relative.minutes'],
-  [chatSrc, '小时前', 'session.relative.hours'],
-  [chatSrc, '响应超时：长时间没有收到 AI 回复，请重试。', 'chat.watchdogTimeout'],
   [editorSrc, "'新名字'", 'problems.renamePlaceholder'],
   [readClient('58-insert-ref.js'), '选区已截断：', 'ctx.selectionTruncated'],
   [readClient('58-insert-ref.js'), '终端选区：', 'ctx.terminalHeading'],

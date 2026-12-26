@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { createRouter, ProjectRegistry } from './host/context.js'
 
 const HOST_DIR = join(dirname(fileURLToPath(import.meta.url)), 'host')
-const MODULE_FILES = ['assets.js', 'dev.js', 'project.js', 'fs.js', 'git.js', 'turns.js', 'ssh.js', 'terminal.js', 'chat.js', 'open-with.js']
+const MODULE_FILES = ['assets.js', 'dev.js', 'project.js', 'fs.js', 'git.js', 'turns.js', 'ssh.js', 'terminal.js', 'open-with.js']
 
 /** 一次 stat 拿到「存在的入口文件 + mtime」。每个请求都会算签名，别为此 stat 两遍。 */
 function moduleStats() {

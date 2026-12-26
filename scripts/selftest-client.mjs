@@ -200,8 +200,6 @@ if (G !== undefined) {
   smoke('EditorPane (empty)', () => G.EditorPane({ tabs: [], activePath: null, theme: 'light', root: project.root, onSelectTab() {}, onCloseTab() {}, onChange() {}, onSave() {}, onCursor() {} }))
   smoke('TerminalPane', () => G.TerminalPane({ root: project.root, visible: true, height: 220, theme: 'dark', onToggleHeight() {} }))
   smoke('TerminalPane (no project)', () => G.TerminalPane({ root: null, visible: false, height: 220, theme: 'light', onToggleHeight() {} }))
-  smoke('ChatPanel (fallback)', () => G.ChatPanel({ project, activeFile: file, selection: { text: 'x = 1', path: 'src/app.ts', line: 1, column: 1 }, theme: 'dark', width: 360, onInsertCode() {} }))
-  smoke('ChatPanel (empty)', () => G.ChatPanel({ project: null, activeFile: null, selection: null, theme: 'light', width: 360, onInsertCode() {} }))
   smoke('ChatDock', () => G.ChatDock({ project, activeFile: file, selection: { text: 'x = 1', path: 'src/app.ts', line: 1, column: 1 }, theme: 'dark', width: 360, active: false, onInsertCode() {}, onClose() {} }))
   smoke('ChatDock (no project)', () => G.ChatDock({ project: null, activeFile: null, selection: null, theme: 'light', width: 360, active: true, onInsertCode() {} }))
   smoke('OverlayHost (hidden)', () => G.OverlayHost({ useSessions: () => null }))
@@ -228,7 +226,7 @@ try {
 
 /* ── 组件引用检查：h(SomeComponent) 必须是本文件的函数声明或 G.* 挂载 ───────── */
 {
-  const partFiles = ['10-icons.js', '20-editor.js', '30-terminal.js', '40-chat.js', '50-panels.js', '55-backdrop.js', '60-dock.js', '90-app.js']
+  const partFiles = ['10-icons.js', '20-editor.js', '30-terminal.js', '50-panels.js', '55-backdrop.js', '60-dock.js', '90-app.js']
   for (const file of partFiles) {
     let source = ''
     try {
@@ -1121,8 +1119,8 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
 {
   const appSource = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
   check('terminal task submit uses CR (cross-platform)', appSource.includes('${task.id}\\r') && !appSource.includes('${task.id}\\n'), 'terminal:send payload')
-  const coreSource = readFileSync(join(root, 'src/client/00-core.js'), 'utf8')
-  const messages = [...coreSource.matchAll(/'git\.commitNeedsMessage':\s*'([^']*)'/g)].map((match) => match[1])
+  const i18nSource = readFileSync(join(root, 'src/client/05-i18n.js'), 'utf8')
+  const messages = [...i18nSource.matchAll(/'git\.commitNeedsMessage':\s*'([^']*)'/g)].map((match) => match[1])
   check('commit hint keeps both locales', messages.length === 2, JSON.stringify(messages))
   check('commit hint is platform-neutral (no hardcoded ⌘)', messages.length === 2 && messages.every((message) => !message.includes('⌘')), JSON.stringify(messages))
 }
@@ -1419,8 +1417,9 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     check('aiConflictPrompt 空文件返回空串', G3.aiConflictPrompt('/repo', '  ') === '')
   }
   const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
+  const i18nSource = readFileSync(new URL('../src/client/05-i18n.js', import.meta.url), 'utf8')
   const newKeys = ['worktree.merge', 'worktree.mergeConfirm', 'worktree.merged', 'worktree.mergeUpToDate', 'git.aiReview', 'git.aiCommitMessage', 'git.aiNeedsStaged', 'git.aiInsertFailed', 'git.aiStagedOnlyHint', 'git.aiResolveConflict', 'git.aiConflictHint', 'ai.changesRunning', 'ai.changesTitle', 'ai.recentTurns', 'ai.turnOptionLatest', 'ai.turnOption', 'ai.restoreFile', 'ai.restoreFileConfirm', 'ai.restoreAll', 'ai.restoreAllConfirm', 'ai.restored', 'ai.restoredAll', 'ai.viewDiff', 'tasks.outputSend', 'tasks.outputSendNone', 'tasks.outputEmpty', 'tasks.outputSent', 'tasks.outputInsertFailed', 'shortcuts.commentLine', 'dock.workspaceMismatch', 'dock.switchSession', 'ref.workspaceMismatch', 'tasks.retry', 'tasks.retryDetail', 'tasks.loadFailed', 'tasks.partialFailed', 'app.enterIdeHint', 'explorer.collapseAll', 'git.currentBranchLabel', 'editor.closeOthers', 'editor.closeAll', 'editor.copyPath', 'editor.copyRelativePath', 'editor.pinTab', 'editor.closeOthersConfirm', 'editor.closeAllConfirm']
-  check('新增文案中英成对', newKeys.every((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length === 2), newKeys.filter((key) => (coreSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length !== 2).join(','))
+  check('新增文案中英成对', newKeys.every((key) => (i18nSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length === 2), newKeys.filter((key) => (i18nSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length !== 2).join(','))
   const panelSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   const aiEditorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
@@ -1431,7 +1430,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('两文件对比拒绝 binary/tooLarge/notUtf8', compareBody.includes('file.binary === true') && compareBody.includes('file.tooLarge === true') && compareBody.includes('file.notUtf8 === true') && compareBody.indexOf('editor.tooLarge') >= 0 && compareBody.indexOf('editor.notUtf8') < compareBody.indexOf('const tab = {'))
   check('Git 面板接线 AI 回合列表与撤销', panelSource.includes('G.AiTurnsPanel = function') && panelSource.includes("G.api('ai.turnState'") && panelSource.includes("G.api('ai.turnRestore'") && panelSource.includes('last.files') && panelSource.includes('ai.restoreAll') && panelSource.includes('ai.restoreFile'))
   check('AI 回合改动只读 diff 已接线且不被缺失文件清理误关', panelSource.includes('ai.viewDiff') && panelSource.includes('onOpenTurnDiff') && appSource.includes("G.api('ai.turnDiff'") && appSource.includes('openAiTurnDiff') && appSource.includes('editable: false') && appSource.includes("!tab.path.startsWith('ai-turn:')"))
-  check('快捷键注释与帮助不再共用同一动作', appSource.includes('commentLine: () => {') && appSource.includes("G.bus.emit('editor:command', 'editor.action.commentLine')") && coreSource.includes("'shortcuts.commentLine'") && coreSource.includes("'shortcuts.help'"))
+  check('快捷键注释与帮助不再共用同一动作', appSource.includes('commentLine: () => {') && appSource.includes("G.bus.emit('editor:command', 'editor.action.commentLine')") && i18nSource.includes("'shortcuts.commentLine'") && i18nSource.includes("'shortcuts.help'"))
   check('未保存选区文本随引用进入 AI 输入', aiEditorSource.includes('text: model.getValueInRange(range)') && appSource.includes('G.selectionContextText(reference, range.text)') && appSource.includes('G.selectionContextText(`${G.mentionOfPath(activePath)}${suffix} `, range.text)'))
   check('跨工作区会话有可见提示与切换入口', appSource.includes('sessionWorkspaceMismatch') && appSource.includes('workspaceMismatch: sessionWorkspaceMismatch') && appSource.includes('onSwitchSessionToProject'))
   check('引用插入统一入口拦截跨工作区会话',
@@ -1450,10 +1449,9 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('客户端按会话独立记录 AI 回合快照', appSource.includes("G.api('ai.turnBegin'") && appSource.includes("G.api('ai.turnEnd'") && appSource.includes('aiTurnWatchRef') && appSource.includes('sessions: new Map()') && appSource.includes('sessions.has(key)') && appSource.includes('status?.running === true') && !appSource.includes('previous.running === true'))
   check('工作区弹窗接线隔离工作区合回', appSource.includes("G.api('git.worktreeMerge'") && appSource.includes('mergeWorktree') && appSource.includes('worktree.mergeConfirm'))
   /* 审计落地：停靠快捷提问 + 双端路径兼容 + 性能精简（源码级断言，行为由各专项 selftest 覆盖）。 */
-  const chatSource = readFileSync(new URL('../src/client/40-chat.js', import.meta.url), 'utf8')
   const insertSource = readFileSync(new URL('../src/client/58-insert-ref.js', import.meta.url), 'utf8')
   const editorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
-  check('快捷提问单一来源且停靠与内置面板共用', Array.isArray(G3?.IDE_CHAT_QUICK_PROMPTS) && G3.IDE_CHAT_QUICK_PROMPTS.length >= 4 && G3.IDE_CHAT_QUICK_PROMPTS.every((a) => a.key && a.labelKey && a.prompt) && chatSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('onQuickPrompt') && appSource.includes('insertQuickPrompt') && appSource.includes('onQuickPrompt: insertQuickPrompt'))
+  check('快捷提问单一来源且停靠可注入', Array.isArray(G3?.IDE_CHAT_QUICK_PROMPTS) && G3.IDE_CHAT_QUICK_PROMPTS.length >= 4 && G3.IDE_CHAT_QUICK_PROMPTS.every((a) => a.key && a.labelKey && a.prompt) && dockSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('onQuickPrompt') && appSource.includes('insertQuickPrompt') && appSource.includes('onQuickPrompt: insertQuickPrompt'))
   check('停靠快捷提问只注入引用+模板不自动发送', appSource.includes('insertComposerContext(`${text}${prompt}`)') && appSource.includes('G.selectionContextText(reference, selectionForChat.text)') && dockSource.includes("props.activeFile == null") && dockSource.includes("props.workspaceMismatch === true"))
   if (typeof G3?.mentionOfPath === 'function') {
     const wins = G3.isWindowsPlatform
@@ -1482,12 +1480,12 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('旧版插入引用缓存迁移到当前项目根', dragRefSource.includes('parsed.version === void 0') && dragRefSource.includes('if (migrated) saveRefs()') && dragRefSource.includes('const root = currentRefRoot()'))
   check('流水线预览在守卫通过后才标记已预览', appSource.includes('G.savePipeline.markPreviewed(project.root, pending.path)') && !appSource.includes('G.savePipeline.markPreviewed(pending.path)'))
   check('重命名两分支共用计划校验且 stale 显式报错', editorSource.includes('applyRenamePlan') && editorSource.includes('problems.renameStale') && !editorSource.includes('ideFormatRequestIsCurrent(item.openModel, item.version, null)) return'))
-  check('崩溃取消回合携带 turnId 且复制异步不跨卸载', appSource.includes('turnId: item.turnId') && hostTurnsSource.includes('expectedTurnId') && hostTurnsSource.includes('active.turnId !== expectedTurnId') && chatSource.includes('aliveRef.current === true') && chatSource.includes('if (aliveRef.current !== true) return'))
+  check('崩溃取消回合携带 turnId 且复制异步不跨卸载', appSource.includes('turnId: item.turnId') && hostTurnsSource.includes('expectedTurnId') && hostTurnsSource.includes('active.turnId !== expectedTurnId'))
   /* 易用性 1–6：首次引导、快捷键上手指南、插入反馈、非 Git AI 改动弹窗、LSP 引导、命令别名分组。 */
   const terminalSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
   const workbenchSource = readFileSync(new URL('../src/client/62-workbench.js', import.meta.url), 'utf8')
   const usabilityCounts = new Map()
-  for (const match of coreSource.matchAll(/^\s*'((?:onboarding|shortcuts\.tab|shortcuts\.guide|ai\.turns|ai\.promptInserted|lspGuide|commands\.group)\.[^']+)':/gm)) {
+  for (const match of i18nSource.matchAll(/^\s*'((?:onboarding|shortcuts\.tab|shortcuts\.guide|ai\.turns|ai\.promptInserted|lspGuide|commands\.group)\.[^']+)':/gm)) {
     usabilityCounts.set(match[1], (usabilityCounts.get(match[1]) ?? 0) + 1)
   }
   check('易用性新增文案中英成对', usabilityCounts.size >= 30 && [...usabilityCounts.values()].every((count) => count === 2), [...usabilityCounts].filter(([, count]) => count !== 2).map(([key, count]) => `${key}:${count}`).join(','))

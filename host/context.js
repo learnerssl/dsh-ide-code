@@ -3,7 +3,7 @@
  *
  * 所有路由挂在同一个前缀 `/ide-code` 下：
  *   POST /ide-code/api/<method>   JSON 请求/响应（鉴权 + 同源）
- *   POST /ide-code/api/<stream>    SSE（chat 流式）
+ *   POST /ide-code/api/<stream>    预留的 SSE 通道
  *   GET  /ide-code/asset/<prefix>/<path>  静态资产（Monaco / xterm）
  *   WS   /ide-code/ws/<path>      终端等长连接
  *

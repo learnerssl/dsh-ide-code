@@ -1433,9 +1433,9 @@ G.IdeApp = function IdeApp(props) {
     window.addEventListener('wheel', markActivity, { capture: true, passive: true })
     window.addEventListener('focus', onVisible)
     document.addEventListener('visibilitychange', onVisible)
-    const timer = window.setInterval(tick, 1000)
+    const stop = G.setVisibleInterval(tick, 1000)
     return () => {
-      window.clearInterval(timer)
+      stop()
       window.removeEventListener('pointerdown', markActivity, true)
       window.removeEventListener('keydown', markActivity, true)
       window.removeEventListener('wheel', markActivity, true)
@@ -2203,14 +2203,14 @@ G.IdeApp = function IdeApp(props) {
         busy = false
       }
     }
-    const timer = window.setInterval(() => { void sync() }, 1600)
+    const stop = G.setVisibleInterval(() => { void sync() }, 1600)
     const onVisible = () => { if (document.visibilityState === 'visible') void sync() }
     window.addEventListener('focus', onVisible)
     document.addEventListener('visibilitychange', onVisible)
     void sync()
     return () => {
       cancelled = true
-      window.clearInterval(timer)
+      stop()
       window.removeEventListener('focus', onVisible)
       document.removeEventListener('visibilitychange', onVisible)
     }

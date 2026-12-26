@@ -26,7 +26,6 @@ const git = read('host/git.js');
 const openWith = read('host/open-with.js');
 const lsp = read('host/lsp.js');
 const lint = read('host/lint.js');
-const chat = read('host/chat.js');
 const format = read('host/format.js');
 
 // 1. 恢复终端列表只剩已退出会话时，排队任务补建存活终端
@@ -86,11 +85,6 @@ const format = read('host/format.js');
 {
   const part = slice(lint, 'export async function diagnose', 'const extension =');
   check('lint diagnose：校验解析软链后的真实路径', part.includes('realpath(absolute)'));
-}
-// 13. 聊天流每段活动都重置总超时
-{
-  const part = slice(chat, 'for (;;) {', 'if (next === ABORTED) break');
-  check('chat 流：收到活动即重置超时', part.includes('armTimeout()'));
 }
 // 14. 格式化回退错误标出实际命中的工具
 {

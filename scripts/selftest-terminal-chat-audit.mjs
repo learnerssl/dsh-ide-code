@@ -290,7 +290,6 @@ plugin.apply({
 })
 const G = windowStub.__IDE_CODE__?.G
 assert.ok(G !== undefined && typeof G.TerminalPane === 'function', '应暴露 G.TerminalPane')
-assert.ok(typeof G.ChatPanel === 'function', '应暴露 G.ChatPanel')
 
 /* ── 终端替身 ─────────────────────────────────────────────────────── */
 function createTerminalEnv(createdIds = []) {
@@ -582,106 +581,6 @@ test('终端：切换 root 后旧 root 的 list 响应被丢弃', async () => {
     await tick(root, env)
     assert.deepEqual(tabIds(root), ['NEW'])
   } finally {
-    root.unmount()
-  }
-})
-
-/* ── 聊天用例 ─────────────────────────────────────────────────────── */
-function createChatEnv() {
-  const env = {
-    streams: [],
-    async api(method) {
-      if (method === 'chat.info') return { provider: 'deepseek-official', model: 'deepseek-flash', ready: true }
-      return null
-    },
-    stream(method, body, onEvent, onEnd) {
-      env.streams.push({ method, body, onEvent, onEnd })
-      return () => {}
-    },
-  }
-  return env
-}
-
-function mountChat(env, projectRoot) {
-  G.api = env.api
-  G.stream = env.stream
-  G.insertIntoComposer = () => false
-  G.focusComposer = () => {}
-  return mount(G.ChatPanel, {
-    project: { root: projectRoot, name: projectRoot.split('/').at(-1) },
-    activeFile: null,
-    selection: null,
-    theme: 'dark',
-    onInsertCode() {},
-  })
-}
-
-function chatTextarea(root) {
-  return vnodes(root, (node) => node.type === 'textarea' && classIncludes(node, 'ide-chat-input'))[0] ?? null
-}
-
-function noticeText(root) {
-  const node = vnodes(root, (item) => classIncludes(item, 'ide-chat-notice-text'))[0]
-  return node === undefined ? '' : String(node.props.children ?? '')
-}
-
-async function typeChat(root, text) {
-  const area = chatTextarea(root)
-  assert.ok(area !== null, '应找到聊天输入框')
-  area.props.onChange({ target: { value: text } })
-  root.flush()
-}
-
-async function sendChat(root, env, text) {
-  await typeChat(root, text)
-  const area = chatTextarea(root)
-  area.props.onKeyDown({
-    key: 'Enter',
-    shiftKey: false,
-    nativeEvent: { isComposing: false },
-    preventDefault() {},
-  })
-  await tick(root)
-  assert.ok(env.streams.length > 0 && env.streams.at(-1).method === 'chat.stream', '应发起 chat.stream')
-}
-
-async function expectChatNotice(root, expected) {
-  await tick(root)
-  assert.equal(noticeText(root), expected)
-}
-
-test('聊天：项目切换 persist 失败保留失败提示；成功持久化后清除', async () => {
-  storageMap.clear()
-  failWrites = false
-  const env = createChatEnv()
-  const root = mountChat(env, '/proj/A')
-  try {
-    await tick(root)
-    await sendChat(root, env, 'hello')
-    await expectChatNotice(root, '')
-
-    failWrites = true
-    root.setProps({ project: { root: '/proj/B', name: 'B' } })
-    await tick(root)
-    assert.equal(noticeText(root), G.t('chat.saveFailed'), 'A→B 切换 persist 失败后应保留失败提示')
-
-    await sendChat(root, env, 'second')
-    assert.equal(noticeText(root), G.t('chat.saveFailed'), '发送消息 persist 失败也不应被无条件清空提示')
-
-    failWrites = false
-    root.setProps({ project: { root: '/proj/C', name: 'C' } })
-    await tick(root)
-    assert.equal(noticeText(root), '', 'B→C 切换 persist 成功后应清除失败提示')
-
-    failWrites = true
-    await sendChat(root, env, 'third')
-    assert.equal(noticeText(root), G.t('chat.saveFailed'), '后续发送 persist 失败应显示失败提示')
-    failWrites = false
-    env.streams.at(-1).onEvent({ type: 'done' })
-    await tick(root)
-    assert.equal(noticeText(root), '', '后续 persist 成功应清除失败提示')
-  } finally {
-    failWrites = false
     root.unmount()
   }
 })

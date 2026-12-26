@@ -586,6 +586,7 @@ const { G } = loadClient(runtime.react)
   /* 7.2 源码守卫（防回归；这些是结构断言，不等于行为覆盖） */
   const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
+  const i18nSource = readFileSync(new URL('../src/client/05-i18n.js', import.meta.url), 'utf8')
   const normalize = (text) => text.replace(/\s+/g, ' ')
   const sliceSource = (source, from, to) => {
     const start = source.indexOf(from)
@@ -622,9 +623,9 @@ const { G } = loadClient(runtime.react)
   check('G.Modal 支持可选的 secondary 按钮', coreSource.includes('props.secondary !== undefined && props.secondary !== null')
     && coreSource.includes('onClick: () => props.secondary.onClick()'))
   check('关闭标签相关文案 zh/en 成对',
-    coreSource.includes("'editor.saveAndClose': '保存并关闭'") && coreSource.includes("'editor.saveAndClose': 'Save and close'")
-    && coreSource.includes("'editor.closeWithoutSave': '不保存关闭'") && coreSource.includes("'editor.closeWithoutSave': 'Close without saving'")
-    && coreSource.includes("'editor.saveFailed': '保存失败，标签未关闭'") && coreSource.includes("'editor.saveFailed': 'Save failed; the tab stays open'"))
+    i18nSource.includes("'editor.saveAndClose': '保存并关闭'") && i18nSource.includes("'editor.saveAndClose': 'Save and close'")
+    && i18nSource.includes("'editor.closeWithoutSave': '不保存关闭'") && i18nSource.includes("'editor.closeWithoutSave': 'Close without saving'")
+    && i18nSource.includes("'editor.saveFailed': '保存失败，标签未关闭'") && i18nSource.includes("'editor.saveFailed': 'Save failed; the tab stays open'"))
 }
 
 console.log(`\nclient-editor-audit: ${passed} passed, ${failed} failed`)

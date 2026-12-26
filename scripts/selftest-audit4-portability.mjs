@@ -30,14 +30,10 @@ function check(name, fn) {
 }
 
 const importScripts = [
-  'scripts/test-chat.mjs',
-  'scripts/selftest-audit3-chat-abort.mjs',
   'scripts/selftest-fs-fixes.mjs',
-  'scripts/selftest-chat-code-fixes.mjs',
 ]
 const skipScripts = [
   'scripts/selftest-fs-fixes.mjs',
-  'scripts/selftest-chat-code-fixes.mjs',
 ]
 
 for (const rel of importScripts) {

@@ -4,7 +4,7 @@
  * 覆盖：
  *  1) fs.search 跳过非 UTF-8 文件（GBK 中文搜不到 / ASCII 预览乱码）
  *  2) git.show 返回 notUtf8，openDiff 拒绝打开非 UTF-8 差异
- *  3) i18n 残留：app.pathRequired / 平台占位符 / api.requestFailed / ref.line* / chat.contentTruncated / ref.reason.* / 快捷键英文
+ *  3) i18n 残留：app.pathRequired / 平台占位符 / api.requestFailed / ref.line* / ref.reason.* / 快捷键英文
  *  4) import 预加载用 fs.mtimes 批量筛存在项
  *  5) PickerOverlay aria 语义
  * 用法：node scripts/selftest-deep-audit-r9.mjs
@@ -19,8 +19,8 @@ import { fileURLToPath } from 'node:url'
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')
 const coreSrc = read('src/client/00-core.js')
+const i18nSrc = read('src/client/05-i18n.js')
 const appSrc = read('src/client/90-app.js')
-const chatSrc = read('src/client/40-chat.js')
 const dragSrc = read('src/client/58b-drag-ref.js')
 const shortcutsSrc = read('src/client/85-shortcuts.js')
 const editorSrc = read('src/client/20-editor.js')
@@ -50,8 +50,8 @@ function dictBody(src, marker, endMarker) {
   if (end < 0) throw new Error(`missing ${endMarker}`)
   return src.slice(from, end)
 }
-const zhBody = dictBody(coreSrc, 'const DICT_ZH = {', '\nconst DICT_EN = {')
-const enBody = dictBody(coreSrc, 'const DICT_EN = {', '\nG.translate = function translate')
+const zhBody = dictBody(i18nSrc, 'const DICT_ZH = {', '\nconst DICT_EN = {')
+const enBody = dictBody(i18nSrc, 'const DICT_EN = {', '\nG.translate = function translate')
 const zhKeys = new Set([...zhBody.matchAll(/'([^']+)':/g)].map((m) => m[1]))
 const enKeys = new Set([...enBody.matchAll(/'([^']+)':/g)].map((m) => m[1]))
 
@@ -78,7 +78,7 @@ for (const key of ['diff.notUtf8']) {
 
 /* ── 3) i18n 残留 ───────────────────────────────────────────────────── */
 for (const key of ['app.pathRequired', 'app.pathPlaceholderWin', 'api.requestFailed',
-  'ref.lineSingle', 'ref.lineRange', 'chat.contentTruncated',
+  'ref.lineSingle', 'ref.lineRange',
   'ref.reason.noSession', 'ref.reason.noSessions', 'ref.reason.noConversation',
   'ref.reason.scopeMissing', 'ref.reason.inputMissing', 'ref.reason.parseFailed',
   'ref.reason.insertReturnedFalse', 'ref.reason.insertException', 'ref.reason.noInput']) {
@@ -101,10 +101,6 @@ for (const key of ['app.pathRequired', 'app.pathPlaceholderWin', 'api.requestFai
 {
   const body = seg(dragSrc, 'function rangeText(', 0, 400)
   check('rangeText 行号走 G.t', /G\.t\(['"]ref\.line/.test(body) && !/行`/.test(body), body)
-}
-{
-  const body = seg(chatSrc, 'content = `${chars.slice', 120, 120)
-  check('超长截断提示走 G.t chat.contentTruncated', /chat\.contentTruncated/.test(body) && !/内容过长/.test(body), body)
 }
 {
   const body = seg(dragSrc, 'let reason = "";', 0, 2200)
