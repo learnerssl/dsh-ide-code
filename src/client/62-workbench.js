@@ -244,7 +244,8 @@ G.taskItemsFromProject = function taskItemsFromProject(input) {
   const hasPython = files.some((path) => path.endsWith('.py'))
     || ['pyproject.toml', 'pytest.ini', 'tox.ini', 'setup.cfg', 'setup.py'].some(hasRoot)
   if (hasPython) {
-    const python = typeof G.isMacPlatform === 'function' && G.isMacPlatform() ? 'python3' : 'python'
+    /* Windows 的官方安装器只提供 python（也有 py 启动器）；macOS 与多数 Linux 发行版只提供 python3 */
+    const python = fsWin ? 'python' : 'python3'
     add({ id: `${python} -m pytest`, label: 'pytest', detail: G.t('tasks.pythonTest') })
   }
   if (hasRoot('go.mod')) add({ id: 'go test ./...', label: 'go test', detail: G.t('tasks.goTest') })

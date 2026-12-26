@@ -911,7 +911,8 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   check('task list reads Makefile targets', projectTasks.some((item) => item.id === 'make build') && projectTasks.some((item) => item.id === 'make test'))
   check('task list reads workspace package scripts with prefix', projectTasks.some((item) => item.id === 'npm --prefix "packages/web" run "build"' && item.label === 'web · build'))
   check('task list ignores node_modules manifests', !projectTasks.some((item) => item.id.includes('node_modules')))
-  const expectedPytest = typeof G.isMacPlatform === 'function' && G.isMacPlatform() ? 'python3 -m pytest' : 'python -m pytest'
+  /* 只有 Windows 用 python（官方安装器提供）；macOS 与只带 python3 的 Linux 用 python3 */
+  const expectedPytest = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() ? 'python -m pytest' : 'python3 -m pytest'
   check('task list adds pytest entry for python projects', projectTasks.some((item) => item.id === expectedPytest))
   check('task list adds go and cargo test entries', projectTasks.some((item) => item.id === 'go test ./...') && projectTasks.some((item) => item.id === 'cargo test'))
   check('task list dedupes ids', new Set(projectTasks.map((item) => item.id)).size === projectTasks.length)
