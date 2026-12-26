@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.19.5
+dsh plugin --profile desktop add dsh-ide-code@1.19.6
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.5
+dsh plugin --profile web add dsh-ide-code@1.19.6
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -99,9 +99,9 @@ dsh plugin --profile web add dsh-ide-code@1.19.5
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.19.5
+dsh plugin --profile desktop add dsh-ide-code@1.19.6
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.5
+dsh plugin --profile web add dsh-ide-code@1.19.6
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -116,7 +116,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.5.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.6.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
@@ -254,6 +254,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.19.6**：删除内置轻量对话，停靠模式改为依赖官方会话面板；中英文字典拆到 `05-i18n.js`；新增构建同步校验与页面隐藏时暂停轮询；停靠新建会话按 IDE 当前项目解析工作区。
 - **1.19.5**：修复 Monaco loader 失败提示在英文界面带中文全角括号；r15 套件补 1 项断言（11 项全绿）。
 - **1.19.4**：修复 Monaco AMD loader 回调成功但 `window.monaco` 缺失时加载 Promise 永久 pending、会话切换失败后吞掉错误提示并误置跨工作区 pin，补齐 11 条用户可见错误的中英文字典文案；新增 r15 回归套件（10 项全绿）；其余功能与 1.19.3 兼容。
 - **1.19.3**：⌘+点击跳转定义时列表只列「被点位置自身之外」的声明候选，点声明本身不再原地跳；新增 audit4-definition 回归套件（7 项全绿）。
