@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-413%20%2F%20540%20%2F%2024%20%2F%20129-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-411%20%2F%20539%20%2F%2024%20%2F%20129-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -308,7 +308,7 @@ npm run build:client
 # 全量自测（Host + 客户端 + 各回归套件）
 npm test
 
-# 只有 index.js MODULE_FILES 列出的 host 入口（assets/dev/project/fs/git/turns/ssh/terminal/chat/open-with）参与请求级热重载
+# 只有 index.js MODULE_FILES 列出的 host 入口（assets/dev/project/fs/git/turns/ssh/terminal/open-with）参与请求级热重载
 # 其余 host 模块及其静态依赖（如 host/context.js、host/lsp.js、host/process-utils.js、host/format.js、host/write-lock.js）
 # 不随入口重新加载，修改后需重启 DSH；修改 client 后重新构建并刷新页面
 

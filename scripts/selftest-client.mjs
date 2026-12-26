@@ -1704,5 +1704,47 @@ if (windowStub.__IDE_CODE__?.G !== undefined) {
     dockSrc.includes("if (sidepanel === null || sidepanel === undefined) {\n        if (state.el !== null) restore()\n        return\n      }"))
 }
 
+{
+  /* G.setVisibleInterval：页面隐藏暂停、恢复重启、stop 幂等并移除监听。
+     替换 window/document 的计时与监听桩，只测真实 helper，避免组件触发器介入。 */
+  const listeners = []
+  let starts = 0
+  let stops = 0
+  const savedSetInterval = windowStub.setInterval
+  const savedClearInterval = windowStub.clearInterval
+  const savedAddListener = documentStub.addEventListener
+  const savedRemoveListener = documentStub.removeEventListener
+  const savedVisibility = documentStub.visibilityState
+  windowStub.setInterval = () => { starts += 1; return starts }
+  windowStub.clearInterval = () => { stops += 1 }
+  documentStub.addEventListener = (type, fn) => { if (type === 'visibilitychange') listeners.push(fn) }
+  documentStub.removeEventListener = (type, fn) => {
+    if (type !== 'visibilitychange') return
+    const index = listeners.indexOf(fn)
+    if (index >= 0) listeners.splice(index, 1)
+  }
+  documentStub.visibilityState = 'visible'
+  try {
+    const stop = G.setVisibleInterval(() => {}, 100)
+    check('setVisibleInterval：可见时启动并监听 visibilitychange', starts === 1 && listeners.length === 1, `${starts}/${listeners.length}`)
+    documentStub.visibilityState = 'hidden'
+    listeners[0]()
+    check('setVisibleInterval：页面隐藏时暂停计时器', starts === 1 && stops === 1, `${starts}/${stops}`)
+    documentStub.visibilityState = 'visible'
+    listeners[0]()
+    check('setVisibleInterval：恢复可见时重启计时器', starts === 2 && stops === 1, `${starts}/${stops}`)
+    stop()
+    check('setVisibleInterval：stop 清计时器并移除监听', starts === 2 && stops === 2 && listeners.length === 0, `${starts}/${stops}/${listeners.length}`)
+    stop()
+    check('setVisibleInterval：重复 stop 不重复清理', starts === 2 && stops === 2 && listeners.length === 0, `${starts}/${stops}/${listeners.length}`)
+  } finally {
+    windowStub.setInterval = savedSetInterval
+    windowStub.clearInterval = savedClearInterval
+    documentStub.addEventListener = savedAddListener
+    documentStub.removeEventListener = savedRemoveListener
+    documentStub.visibilityState = savedVisibility
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

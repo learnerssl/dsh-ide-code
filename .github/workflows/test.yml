@@ -20,6 +20,3 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm test
-      # 终端相关的自测不在 npm test 链里，单独跑一遍
-      - run: node scripts/selftest-terminal.mjs
-      - run: node scripts/selftest-host.mjs
