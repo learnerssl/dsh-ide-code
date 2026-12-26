@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-411%20%2F%20540%20%2F%2024%20%2F%20129-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-412%20%2F%20540%20%2F%2024%20%2F%20129-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 

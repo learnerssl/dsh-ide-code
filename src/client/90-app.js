@@ -5885,6 +5885,7 @@ G.IdeApp = function IdeApp(props) {
                 workspaceMismatch: sessionWorkspaceMismatch,
                 onSwitchSessionToProject: () => { void switchSessionToProject() },
                 onOpenSessions: () => setSessionsOpen(true),
+                onNewSession: startNewSession,
                 onInsertCode: insertCode,
                 onQuickPrompt: insertQuickPrompt,
               }),

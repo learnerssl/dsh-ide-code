@@ -756,6 +756,19 @@ G.ChatDock = function ChatDock(props) {
   }, [])
 
   const newSession = useCallback(() => {
+    /* 交给 App 按 IDE 当前项目解析工作区：直接 startSession() 会落到主视图所在工作区，
+       项目与会话工作区不一致时新建到别处。 */
+    if (typeof props.onNewSession === 'function') {
+      try {
+        props.onNewSession()
+        setError('')
+        startedRef.current = Date.now()
+        setPhase('searching')
+      } catch (failure) {
+        setError(G.errorText(failure))
+      }
+      return
+    }
     const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
     if (ui === undefined || ui === null || typeof ui.startSession !== 'function') {
       setError(G.t('session.uiNoNewSession'))
@@ -769,7 +782,7 @@ G.ChatDock = function ChatDock(props) {
     } catch (failure) {
       setError(G.errorText(failure))
     }
-  }, [])
+  }, [props.onNewSession])
 
   const retry = useCallback(() => {
     startedRef.current = Date.now()

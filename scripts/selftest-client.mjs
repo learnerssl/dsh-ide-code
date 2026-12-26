@@ -1453,6 +1453,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const editorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
   check('快捷提问单一来源且停靠可注入', Array.isArray(G3?.IDE_CHAT_QUICK_PROMPTS) && G3.IDE_CHAT_QUICK_PROMPTS.length >= 4 && G3.IDE_CHAT_QUICK_PROMPTS.every((a) => a.key && a.labelKey && a.prompt) && dockSource.includes('G.IDE_CHAT_QUICK_PROMPTS') && dockSource.includes('onQuickPrompt') && appSource.includes('insertQuickPrompt') && appSource.includes('onQuickPrompt: insertQuickPrompt'))
   check('停靠快捷提问只注入引用+模板不自动发送', appSource.includes('insertComposerContext(`${text}${prompt}`)') && appSource.includes('G.selectionContextText(reference, selectionForChat.text)') && dockSource.includes("props.activeFile == null") && dockSource.includes("props.workspaceMismatch === true"))
+  check('停靠新建会话交给 App 按当前项目解析工作区', appSource.includes('onNewSession: startNewSession') && dockSource.includes('props.onNewSession'))
   if (typeof G3?.mentionOfPath === 'function') {
     const wins = G3.isWindowsPlatform
     try {
