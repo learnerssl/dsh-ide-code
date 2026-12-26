@@ -675,10 +675,14 @@ export function stopPhpContainer() {
 }
 
 /* Host 进程退出时把常驻容器一起收掉：`--rm` 只在容器自己退出时生效，
-   不会因为父进程没了而自动清理（实测会留下一个 sleep 进程常驻）。 */
-process.once('exit', () => {
-  stopPhpContainer()
-})
+   不会因为父进程没了而自动清理（实测会留下一个 sleep 进程常驻）。
+   热重载会重新执行本模块，故用全局哨兵只挂一个监听、但始终指向最新一次加载的 stop： */
+const exitHook = (globalThis[Symbol.for('dsh-ide-code.php-container-exit-hook')] ??= { registered: false, stop: () => {} })
+exitHook.stop = stopPhpContainer
+if (!exitHook.registered) {
+  exitHook.registered = true
+  process.once('exit', () => exitHook.stop())
+}
 
 function runPhpLint(content) {
   return new Promise((resolvePromise) => {

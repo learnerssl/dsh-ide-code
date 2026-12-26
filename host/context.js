@@ -461,6 +461,12 @@ export function createRouter(ctx) {
                 const stream = createReadStream(found.path)
                 stream.on('error', rejectPipe)
                 stream.on('end', resolvePipe)
+                /* 客户端中途取消（切页面/中断大资源下载）时 res 只发 close：不挂这个监听，
+                   ReadStream 停在 paused 状态、fd 留到进程退出，Promise 也永远不 settle。 */
+                res.once('close', () => {
+                  if (!res.writableFinished) stream.destroy()
+                  resolvePipe()
+                })
                 stream.pipe(res)
               })
               return
