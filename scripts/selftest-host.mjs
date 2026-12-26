@@ -2956,6 +2956,18 @@ if (process.platform !== 'win32') {
     check('upload name falls back on empty/unsafe', fs.safeUploadName('   ', 'win32') === 'file' && fs.safeUploadName('..', 'darwin') === 'file')
   }
 }
+
+/* index.js 的 MODULE_FILES 是热重载契约：写错或删文件后漏同步，路由会静默消失，必须钉住。 */
+{
+  console.log('index.js MODULE_FILES entries')
+  const indexSource = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const listMatch = indexSource.match(/const MODULE_FILES = \[([^\]]+)\]/)
+  const listed = listMatch === null ? [] : [...listMatch[1].matchAll(/'([^']+)'/g)].map((match) => match[1])
+  const missing = listed.filter((name) => !existsSync(new URL(`../host/${name}`, import.meta.url)))
+  check('MODULE_FILES 非空且最终导出清单与文件一致',
+    listed.length > 0 && missing.length === 0,
+    `listed=${JSON.stringify(listed)} missing=${JSON.stringify(missing)}`)
+}
 } finally {
   rmSync(sandbox, { recursive: true, force: true })
 }

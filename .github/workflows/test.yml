@@ -20,3 +20,6 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm test
+      - name: Verify npm package contents
+        run: |
+          npm pack --dry-run --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const files=(Array.isArray(j)?j[0]:j).files.map(f=>f.path);const required=['icon.svg','docs/icon-180.png','index.json','client.js'];const missing=required.filter(n=>!files.includes(n));if(missing.length)throw new Error('package missing: '+missing.join(','));console.log('package ok:',files.length,'files')})"

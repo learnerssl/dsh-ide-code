@@ -8,7 +8,7 @@
 
 ## 发布步骤（本仓库实际走的路径）
 
-仓库有 `.github/workflows/test.yml`：CI 仅跑测试、不发版（push / pull_request 在 macOS + Windows 上跑 `npm test`、`scripts/selftest-terminal.mjs`、`scripts/selftest-host.mjs`）；没有 trusted publishing / OIDC，GitHub 上建 Release 不会触发发布，npm 包由维护者在本机直接发布。
+仓库有 `.github/workflows/test.yml`：CI 仅跑测试、不发版（push / pull_request 在 macOS + Windows 上跑 `npm test` 与 `npm pack --dry-run` 包清单校验）；没有 trusted publishing / OIDC，GitHub 上建 Release 不会触发发布，npm 包由维护者在本机直接发布。
 
 1. **改版本号**：`package.json`、`package-lock.json` 与 `index.json`（顶层 `version` 与 `plugins[0].versions[0].version`）一起改；纯修复升 patch，新功能升 minor；`index.json` 的 `publishTimestamp` 在新包上传后回填（秒级 epoch）。
 2. **写更新日志**：`CHANGELOG.md` 加新版本段（中文正文，标题形如 `## 1.18.5（2026-12-21）`），同步 README 安装命令、更新日志要点与测试徽章，以及 `docs/ENHANCEMENTS.md`、`docs/PERFORMANCE.md`、`docs/market-submission.md` 中的版本/计数。
@@ -45,6 +45,6 @@
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（当前主计数 `selftest-client` 411 / `selftest-host` 539 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
+- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（当前主计数 `selftest-client` 411 / `selftest-host` 540 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/`；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。
