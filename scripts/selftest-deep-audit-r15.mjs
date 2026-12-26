@@ -94,6 +94,7 @@ function check(name, cond, detail) {
   check('20-editor Monaco 加载错误全部走 G.t', !/new Error\([^)]*[\u4e00-\u9fff]/.test(editor.slice(editor.indexOf('function ideLoadMonaco'), editor.indexOf('function ideResetMonacoFailure'))))
   check('20-editor 编辑校验错误全部走 G.t', !/new Error\('[^']*[\u4e00-\u9fff]/.test(editor.slice(editor.indexOf('function ideApplyWorkspaceEdits'), editor.indexOf('function ideApplyWorkspaceEdits') + 3000)))
   check('30-terminal 资产加载错误全部走 G.t', !/new Error\('[^']*[\u4e00-\u9fff]/.test(terminal))
+  check('Monaco loader 失败提示括号兼容英文界面', !/`（\$\{event\.type\}`/.test(editor), 'hint 仍带中文全角括号')
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

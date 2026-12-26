@@ -428,7 +428,7 @@
       script.onerror = (event) => {
         ideRestoreNodeGlobals(savedGlobals)
         script.remove()
-        const hint = event !== null && event !== undefined && typeof event.type === 'string' ? `（${event.type}）` : ''
+        const hint = event !== null && event !== undefined && typeof event.type === 'string' ? ` (${event.type})` : ''
         fail(new Error(G.t('monaco.loaderFailed', { hint, src: G.asset('monaco/loader.js') })))
       }
       document.head.append(script)
