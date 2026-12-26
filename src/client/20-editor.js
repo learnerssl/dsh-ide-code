@@ -534,6 +534,29 @@ function ideProjectPathOfModel(model) {
 const IDE_LSP_WARMED = new Set()
 const IDE_DEFINITION_STRONG_KINDS = new Set(['function', 'class', 'method', 'def', 'func', 'fn', 'type', 'export', 'lsp'])
 
+/** 决定 Cmd+点击落点：列表只列「自身之外」的声明候选，自身位置不重复列出；
+ *  单候选直跳，多候选弹列表。点声明本身时 LSP 会把该位置当结果返回，不过滤掉就等于原地跳。 */
+function ideDecideDefinition(result) {
+  const matches = result !== null && result !== undefined && Array.isArray(result.matches) ? result.matches : []
+  if (matches.length === 0) return { kind: 'none' }
+  const currentPath = result.current !== null && result.current !== undefined && typeof result.current.path === 'string' ? result.current.path : null
+  const rawLine = result.current !== null && result.current !== undefined ? Number(result.current.line) : NaN
+  const currentLine = Number.isFinite(rawLine) ? rawLine : null
+  const isSelf = (item) => currentPath !== null && currentLine !== null && item.path === currentPath && Number(item.line) === currentLine
+  const isStrong = (item) => IDE_DEFINITION_STRONG_KINDS.has(item.kind)
+  const others = matches.filter((item) => !isSelf(item))
+  /* 只列定义级候选：普通赋值的弱匹配混进列表会变成噪音；回退搜索的低分命中也不列。 */
+  const candidates = others.filter((item) => isStrong(item) && (Number(item.score) || 0) >= 50)
+  if (candidates.length === 1) return { kind: 'open', match: candidates[0] }
+  if (candidates.length > 1) return { kind: 'pick', matches: candidates.slice(0, 15) }
+  const top = matches[0]
+  const topScore = Number(top.score) || 0
+  if (isSelf(top)) return { kind: 'open', match: top }
+  if (topScore < 30) return { kind: 'none' }
+  if (!isStrong(top) && topScore < 50) return { kind: 'none' }
+  return { kind: 'open', match: top }
+}
+
 /* ── 原生 DefinitionProvider + editor opener ─────────────────────────
  *  Cmd+点击 / F12 都交给 Monaco 自己的 `editor.action.revealDefinition`；
  *  定义解析走 Host API（JS/TS 用 code.definition，Python 用 pyright 的 lsp.definition），
@@ -3489,28 +3512,6 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                       content: model.getValue(),
                     })
                   }
-                  const decideDefinition = (result) => {
-                    const matches = result !== null && result !== undefined && Array.isArray(result.matches) ? result.matches : []
-                    if (matches.length === 0) return { kind: 'none' }
-                    const currentPath = result.current !== null && result.current !== undefined && typeof result.current.path === 'string' ? result.current.path : null
-                    const top = matches[0]
-                    const topScore = Number(top.score) || 0
-                    if (currentPath !== null && top.path === currentPath) return { kind: 'open', match: top }
-                    const isStrong = (item) => IDE_DEFINITION_STRONG_KINDS.has(item.kind)
-                    if (!isStrong(top) && topScore < 50) return { kind: 'none' }
-                    if (topScore < 30) return { kind: 'none' }
-                    const cluster = matches.filter((item) => (Number(item.score) || 0) >= topScore - 8).slice(0, 8)
-                    if (cluster.length === 1) return { kind: 'open', match: cluster[0] }
-                    const declCluster = cluster.filter((item) => isStrong(item))
-                    if (declCluster.length === 0) {
-                      const secondScore = matches.length > 1 ? Number(matches[1].score) || 0 : 0
-                      return topScore >= 50 && topScore - secondScore >= 10 ? { kind: 'open', match: top } : { kind: 'none' }
-                    }
-                    const distinctFiles = new Set(declCluster.map((item) => item.path))
-                    if (distinctFiles.size === 1) return { kind: 'open', match: declCluster[0] }
-                    return { kind: 'pick', matches: declCluster }
-                  }
-
                   /* ── Cmd 悬停：可跳转时下划线 + 手型光标 ─────────────── */
                   const hover = { meta: false, timer: 0, seq: 0, decorationIds: [], lastClient: null, lastPosition: null, lastWordInfo: null, lastKey: '' }
                   const clearHoverDecoration = () => {
@@ -3802,7 +3803,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                     try {
                       const resolved = await queryDefinitions(position, word, model, path, root)
                       if (abandonIfStale()) return
-                      const decision = decideDefinition(resolved)
+                      const decision = ideDecideDefinition(resolved)
                       const rawMatches = resolved !== null && resolved !== undefined && Array.isArray(resolved.matches) ? resolved.matches : []
                       /* 埋点：Cmd+点击没反应时，靠这条区分「没解析到」和「解析到了但没跳」。 */
                       try {
