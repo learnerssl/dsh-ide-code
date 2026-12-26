@@ -4607,13 +4607,16 @@ G.IdeApp = function IdeApp(props) {
   const openSessionInWorkspace = useCallback((sessionId, workspacePath) => {
     const service = workspaceService()
     const path = typeof workspacePath === 'string' ? workspacePath : ''
-    /* 只切右侧会话：选了别的工作区的会话时，左侧项目/工作区保持不动 */
-    sessionPinnedRef.current = path !== '' && project !== null && !G.sameWorkspacePath(path, project.root)
     lastSessionCwdRef.current = null
     try {
-      if (service !== undefined && service !== null && typeof service.openSession === 'function') service.openSession(sessionId)
-      else setBanner(G.t('session.uiNoSwitchSession'))
-      setBanner('')
+      if (service !== undefined && service !== null && typeof service.openSession === 'function') {
+        service.openSession(sessionId)
+        /* 只切右侧会话：选了别的工作区的会话时，左侧项目/工作区保持不动 */
+        sessionPinnedRef.current = path !== '' && project !== null && !G.sameWorkspacePath(path, project.root)
+        setBanner('')
+      } else {
+        setBanner(G.t('session.uiNoSwitchSession'))
+      }
     } catch (error) {
       setBanner(G.errorText(error))
     }

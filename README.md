@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.19.2
+dsh plugin --profile desktop add dsh-ide-code@1.19.4
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.2
+dsh plugin --profile web add dsh-ide-code@1.19.4
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -99,9 +99,9 @@ dsh plugin --profile web add dsh-ide-code@1.19.2
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.19.2
+dsh plugin --profile desktop add dsh-ide-code@1.19.4
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.2
+dsh plugin --profile web add dsh-ide-code@1.19.4
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -116,7 +116,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.2.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.4.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
@@ -254,6 +254,8 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.19.4**：修复 Monaco AMD loader 回调成功但 `window.monaco` 缺失时加载 Promise 永久 pending、会话切换失败后吞掉错误提示并误置跨工作区 pin，补齐 11 条用户可见错误的中英文字典文案；新增 r15 回归套件（10 项全绿）；其余功能与 1.19.3 兼容。
+- **1.19.3**：⌘+点击跳转定义时列表只列「被点位置自身之外」的声明候选，点声明本身不再原地跳；新增 audit4-definition 回归套件（7 项全绿）。
 - **1.19.2**：修复 `ssh.config` 的 `Include` 带引号含空格路径展开，补齐 `ssh.notAvailable` 中英文字典并加静态键自测；其余功能与 1.19.1 兼容。
 - **1.19.1**：第十四轮全功能深度审计落地的 13 处确证缺陷（Host 7 + 客户端 6）与文案一致性修复，补 r14 套件（23 项全绿）；1.19.0 的功能面向下兼容。
 - **1.19.0**：无障碍补齐（`aria-live`/`tablist`/菜单焦点）、活动栏提示带键位与徽章数、状态栏诊断计数可点开问题面板；回合 diff 单块撤销、Git `--amend`、Shell 语言与 YAML/TOML/ObjC、LSP 格式化兜底与「未检查」诊断标注；修复 git 环境隔离、终端 1MB 输入与 PTY 泄漏、编辑器替换范围与 IME 组字、Windows 控制台与只读文件保存、路径与工作区竞态；host 快照哈希复用与类索引并发。补 a11y/audit4/r11 共 9 个套件（57 组全绿）。

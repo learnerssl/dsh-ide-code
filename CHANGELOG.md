@@ -1,5 +1,27 @@
 # 更新日志
 
+## 1.19.4（2026-12-26）
+
+### 修复
+
+- **客户端**：Monaco AMD loader 回调成功但 `window.monaco` 缺失时，`succeed()` 不再先标记 settled 后提前退出，避免加载 Promise 永久 pending 且缓存失败态；失败后可正常重试。
+- **客户端**：`openSessionInWorkspace` 在会话切换失败时不再清空错误横幅，且仅在 `openSession` 成功后设置跨工作区 pin。
+- **客户端**：Monaco 加载、编辑校验、终端资产加载共 11 条用户可见错误文案接入中英文字典，英文界面不再漏中文。
+
+### 测试
+
+- 新增 `scripts/selftest-deep-audit-r15.mjs`（10 项断言，已接入 `npm test`）。
+
+## 1.19.3（2026-12-26）
+
+### 修复
+
+- **客户端**：⌘+点击跳转定义时，「同文件多条同名声明」不再一律直跳第一条；列表只列「被点位置自身之外」的声明候选（`ideDecideDefinition`），≥2 条弹列表、=1 条直跳，点声明本身不再原地跳。
+
+### 测试
+
+- 新增 `scripts/selftest-audit4-definition.mjs`（7 条断言，已接入 `npm test`）。
+
 ## 1.19.2（2026-12-25）
 
 ### 修复

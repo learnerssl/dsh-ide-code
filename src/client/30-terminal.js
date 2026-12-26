@@ -262,8 +262,8 @@ function ideTermLoadAssets() {
         SearchCtor = null
       }
     }
-    if (typeof TerminalCtor !== 'function') throw new Error('xterm.js 已加载，但 window.Terminal 不可用')
-    if (typeof FitCtor !== 'function') throw new Error('addon-fit.js 已加载，但 window.FitAddon.FitAddon 不可用')
+    if (typeof TerminalCtor !== 'function') throw new Error(G.t('terminal.ctorMissing'))
+    if (typeof FitCtor !== 'function') throw new Error(G.t('terminal.fitMissing'))
     if (typeof SearchCtor !== 'function') SearchCtor = null
     return { Terminal: TerminalCtor, FitAddon: FitCtor, SearchAddon: SearchCtor }
   })().catch((error) => {

@@ -375,13 +375,13 @@
       }
 
       const succeed = () => {
-        if (settled) return
-        settled = true
         const monaco = ideReadyMonaco()
         if (monaco === null) {
-          fail(new Error('Monaco 初始化失败：window.monaco 不可用'))
+          fail(new Error(G.t('monaco.initFailed')))
           return
         }
+        if (settled) return
+        settled = true
         ideMonacoFailure = null
         resolve(monaco)
       }
@@ -390,13 +390,13 @@
         try {
           const loader = window.require
           if (!ideIsMonacoLoader(loader)) {
-            fail(new Error('没有可用的 Monaco AMD loader（window.require 缺失）'))
+            fail(new Error(G.t('monaco.loaderMissing')))
             return
           }
           ideEnsureWorkerEnvironment()
           ideConfigureLoader(loader)
           loader(['vs/editor/editor.main'], () => succeed(), (error) => {
-            fail(new Error(`Monaco 模块加载失败：${String(error)}`))
+            fail(new Error(G.t('monaco.moduleFailed', { error: String(error) })))
           })
         } catch (error) {
           fail(error)
@@ -405,7 +405,7 @@
 
       const existingLoader = window.require
       if (typeof existingLoader === 'function' && !ideIsMonacoLoader(existingLoader)) {
-        fail(new Error('页面已被另一个非 Monaco 的 AMD loader 占用，无法加载离线 Monaco'))
+        fail(new Error(G.t('monaco.loaderConflict')))
         return
       }
       if (ideIsMonacoLoader(existingLoader)) {
@@ -429,7 +429,7 @@
         ideRestoreNodeGlobals(savedGlobals)
         script.remove()
         const hint = event !== null && event !== undefined && typeof event.type === 'string' ? `（${event.type}）` : ''
-        fail(new Error(`Monaco loader.js 加载失败${hint}：请检查静态资产 ${G.asset('monaco/loader.js')}`))
+        fail(new Error(G.t('monaco.loaderFailed', { hint, src: G.asset('monaco/loader.js') })))
       }
       document.head.append(script)
     })
@@ -2644,23 +2644,23 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     const ranges = []
     for (const edit of edits) {
       if (edit === null || typeof edit !== 'object' || typeof edit.newText !== 'string') {
-        throw new Error('语言服务返回了无效的编辑')
+        throw new Error(G.t('editor.invalidEdit'))
       }
       const line = Number(edit.line)
       const column = Number(edit.column)
       const endLine = Number(edit.endLine)
       const endColumn = Number(edit.endColumn)
       if (![line, column, endLine, endColumn].every(Number.isInteger)) {
-        throw new Error('语言服务返回了无效的编辑位置')
+        throw new Error(G.t('editor.invalidEditRange'))
       }
       const start = offsetAt(line, column)
       const end = offsetAt(endLine, endColumn)
-      if (start < 0 || end < 0 || end < start) throw new Error('语言服务返回了越界的编辑位置')
+      if (start < 0 || end < 0 || end < start) throw new Error(G.t('editor.outOfRangeEdit'))
       ranges.push({ start, end, newText: edit.newText })
     }
     ranges.sort((a, b) => a.start - b.start || a.end - b.end)
     for (let i = 1; i < ranges.length; i += 1) {
-      if (ranges[i].start < ranges[i - 1].end) throw new Error('语言服务返回了重叠的编辑')
+      if (ranges[i].start < ranges[i - 1].end) throw new Error(G.t('editor.overlappingEdit'))
     }
     let output = text
     for (let i = ranges.length - 1; i >= 0; i -= 1) {

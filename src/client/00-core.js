@@ -838,6 +838,17 @@ const DICT_ZH = {
   'api.requestFailed': '请求失败（HTTP {status}）',
   'chat.watchdogTimeout': '响应超时：长时间没有收到 AI 回复，请重试。',
   'problems.renamePlaceholder': '新名字',
+  'monaco.initFailed': 'Monaco 初始化失败：window.monaco 不可用',
+  'monaco.loaderMissing': '没有可用的 Monaco AMD loader（window.require 缺失）',
+  'monaco.moduleFailed': 'Monaco 模块加载失败：{error}',
+  'monaco.loaderConflict': '页面已被另一个非 Monaco 的 AMD loader 占用，无法加载离线 Monaco',
+  'monaco.loaderFailed': 'Monaco loader.js 加载失败{hint}：请检查静态资产 {src}',
+  'editor.invalidEdit': '语言服务返回了无效的编辑',
+  'editor.invalidEditRange': '语言服务返回了无效的编辑位置',
+  'editor.outOfRangeEdit': '语言服务返回了越界的编辑位置',
+  'editor.overlappingEdit': '语言服务返回了重叠的编辑',
+  'terminal.ctorMissing': 'xterm.js 已加载，但 window.Terminal 不可用',
+  'terminal.fitMissing': 'addon-fit.js 已加载，但 window.FitAddon.FitAddon 不可用',
 }
 
 const DICT_EN = {
@@ -1564,6 +1575,17 @@ const DICT_EN = {
   'api.requestFailed': 'Request failed (HTTP {status})',
   'chat.watchdogTimeout': 'Response timed out: no AI reply for a long time. Please retry.',
   'problems.renamePlaceholder': 'New name',
+  'monaco.initFailed': 'Monaco initialization failed: window.monaco is unavailable',
+  'monaco.loaderMissing': 'No Monaco AMD loader available (window.require is missing)',
+  'monaco.moduleFailed': 'Failed to load Monaco module: {error}',
+  'monaco.loaderConflict': 'The page is occupied by another non-Monaco AMD loader; cannot load offline Monaco',
+  'monaco.loaderFailed': 'Failed to load Monaco loader.js{hint}: check the static asset {src}',
+  'editor.invalidEdit': 'Language server returned an invalid edit',
+  'editor.invalidEditRange': 'Language server returned an invalid edit range',
+  'editor.outOfRangeEdit': 'Language server returned an out-of-range edit position',
+  'editor.overlappingEdit': 'Language server returned overlapping edits',
+  'terminal.ctorMissing': 'xterm.js loaded, but window.Terminal is unavailable',
+  'terminal.fitMissing': 'addon-fit.js loaded, but window.FitAddon.FitAddon is unavailable',
 }
 
 G.translate = function translate(key, params) {
