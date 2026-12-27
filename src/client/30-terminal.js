@@ -988,7 +988,7 @@ function IdeTerminalView(props) {
       abortStream()
       streamEnded = false
       const since = receivedBytes > 0 ? receivedBytes : undefined
-      G.api('terminal.wsTicket', {})
+      G.api('terminal.wsTicket', { root: root === null ? '' : root, id: terminalId })
         .then((value) => {
           if (disposed || token !== streamToken) return
           const ticket = value !== null && value !== undefined && typeof value.ticket === 'string' ? value.ticket : ''

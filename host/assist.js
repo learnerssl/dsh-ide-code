@@ -375,6 +375,9 @@ function parseUseStatements(text) {
 }
 
 function wordAt(content, line, column) {
+  /* 缺参数时 Number(undefined)=NaN，starts[NaN] 取到 undefined，slice(undefined,…) 会退成
+     文件首个词，据此生成「导入 X」的错误快速修复。 */
+  if (!Number.isInteger(line) || !Number.isInteger(column)) return ''
   const starts = lineStartsOf(content)
   if (line < 1 || line > starts.length) return ''
   const lineStart = starts[line - 1]

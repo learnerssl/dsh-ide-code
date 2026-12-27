@@ -173,7 +173,7 @@ async function testNormalizedRootLookup() {
     streamResult?.error === undefined && streamFrames.some((frame) => frame?.type === 'ready' && frame.id === id),
     `frames=${JSON.stringify(streamFrames)}, error=${streamResult?.error ?? 'none'}`)
 
-  const { ticket } = await h.methods.get('terminal.wsTicket')({})
+  const { ticket } = await h.methods.get('terminal.wsTicket')({ root: ROOT_A, id })
   const middleware = h.middlewares[0]
   const sseFrames = []
   const res = new EventEmitter()
@@ -195,6 +195,32 @@ async function testNormalizedRootLookup() {
   check('3d. /ide-code/terminal-stream 原始 SSE 用归一化 root 找到同一会话',
     sseFrames.some((frame) => frame.includes(`"type":"ready"`) && frame.includes(id)),
     `frames=${JSON.stringify(sseFrames)}`)
+
+  /* 票据单次使用 + 绑定 root/id：复用同一张票、或拿 A 的票连 B 的终端都必须被拒。 */
+  const openSse = async (targetUrl) => {
+    const frames = []
+    const res2 = new EventEmitter()
+    Object.assign(res2, {
+      writableLength: 0,
+      writableEnded: false,
+      destroyed: false,
+      setHeader() {},
+      writeHead() {},
+      write(frame) { frames.push(String(frame)); return true },
+      end() { this.writableEnded = true; this.emit('close') },
+      destroy() { this.destroyed = true; this.emit('close') },
+    })
+    const pending2 = middleware({ method: 'GET', url: targetUrl, headers: {} }, res2, async () => {})
+    await tick(15)
+    res2.emit('close')
+    await pending2
+    return frames
+  }
+  const reused = await openSse(url)
+  check('3e. 同一票据不可复用', reused.length === 0, `frames=${JSON.stringify(reused)}`)
+  const { ticket: otherTicket } = await h.methods.get('terminal.wsTicket')({ root: ROOT_A, id })
+  const wrongRoot = await openSse(`/ide-code/terminal-stream?ticket=${encodeURIComponent(otherTicket)}&root=${encodeURIComponent(ROOT_B)}&id=${encodeURIComponent(id)}`)
+  check('3f. 票据绑定 root：换 root 被拒', wrongRoot.length === 0, `frames=${JSON.stringify(wrongRoot)}`)
 }
 
 /* ── 0. ROOTS 白名单键与 projects.ensure() 归一化口径一致 ── */

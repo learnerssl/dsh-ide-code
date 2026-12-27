@@ -268,12 +268,6 @@ export class ProjectRegistry {
   }
 }
 
-export function isInside(root, target) {
-  const rel = target.slice(root.length)
-  if (target === root) return true
-  return (rel.startsWith(sep) || rel.startsWith('/')) && !rel.includes('..')
-}
-
 /**
  * 创建路由注册器，并支持 Host 模块热重载：
  * - createScope() / installScope()：每一代 host 模块注册进独立 scope，重载时整体替换并执行旧 scope 的清理；
@@ -570,7 +564,9 @@ export function mimeOf(path) {
   if (ext === '.css') return 'text/css; charset=utf-8'
   if (ext === '.json' || ext === '.map') return 'application/json; charset=utf-8'
   if (ext === '.ttf') return 'font/ttf'
-  if (ext === '.woff' || ext === '.woff2') return 'font/woff2'
+  /* woff 与 woff2 是两种封装：旧 woff 标成 woff2 会被浏览器按 woff2 解析失败后回退。 */
+  if (ext === '.woff') return 'font/woff'
+  if (ext === '.woff2') return 'font/woff2'
   if (ext === '.svg') return 'image/svg+xml'
   if (ext === '.png') return 'image/png'
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'

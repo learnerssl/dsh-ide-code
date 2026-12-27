@@ -843,7 +843,6 @@ async function restoreLocked(root, turnId, rawPath) {
   try {
     for (const path of targets) {
       const abs = safeJoin(root, path)
-      const expected = manifest.final?.[path]
       /* 与 fs.write 共用按路径队列，且拿到锁后重新核对：预检到落盘之间用户新保存的内容绝不能被覆盖。 */
       await withWriteLock(root, path, async () => {
         await assertRestorePath(abs, realRoot)

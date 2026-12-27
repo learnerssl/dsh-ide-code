@@ -264,11 +264,16 @@ function textEditOf(edit) {
 }
 
 function itemOf(label, kind, detail, documentation, insertText, insertTextFormat, textEdit) {
+  /* 客户端只认字符串（src/client/20-editor.js 的 typeof === 'string'）；host/lsp.js 也先拍平，
+     内嵌补全此前把 {value} 对象原样下发，文档在 UI 里永远不显示。 */
+  const docText = typeof documentation === 'string'
+    ? documentation
+    : (documentation !== null && typeof documentation === 'object' ? String(documentation.value ?? '') : '')
   const item = {
     label,
     kind,
     detail: typeof detail === 'string' ? detail : '',
-    documentation: documentation === null ? '' : documentation,
+    documentation: docText,
     insertText: typeof insertText === 'string' && insertText !== '' ? insertText : label,
     insertTextFormat: insertTextFormat === INSERT_TEXT_FORMAT_SNIPPET ? INSERT_TEXT_FORMAT_SNIPPET : 1,
   }

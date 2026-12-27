@@ -3832,7 +3832,8 @@ G.IdeApp = function IdeApp(props) {
         try {
           if (window.__ideSessionsApiLog === undefined || window.__ideSessionsApiLog > 0) {
             window.__ideSessionsApiLog = (window.__ideSessionsApiLog ?? 3) - 1
-            void G.api('dev.log', { message: `sessions-api source=${sessionsValue?.source ?? '?'} error=${sessionsValue?.error ?? ''} sessions=${Array.isArray(sessionsValue?.sessions) ? sessionsValue.sessions.length : '?'} list=${JSON.stringify(sessionsValue?.debug?.list ?? {})} roots=${sessionsValue?.debug?.roots ?? '?'} stats=${JSON.stringify(sessionsValue?.debug?.stats ?? {})} cwds=${(sessionsValue?.debug?.sampleCwds ?? []).map((item) => String(item).slice(-28)).join('|')}` }).catch(() => {})
+            /* 与 host/project.js 返回的 debug 字段对齐：membership/visible/archived/records 都是计数。 */
+            void G.api('dev.log', { message: `sessions-api source=${sessionsValue?.source ?? '?'} error=${sessionsValue?.error ?? ''} sessions=${Array.isArray(sessionsValue?.sessions) ? sessionsValue.sessions.length : '?'} membership=${sessionsValue?.debug?.membership ?? '?'} visible=${sessionsValue?.debug?.visible ?? '?'} archived=${sessionsValue?.debug?.archived ?? '?'} records=${sessionsValue?.debug?.records ?? '?'}` }).catch(() => {})
           }
         } catch {
           /* ignore */

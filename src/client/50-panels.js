@@ -500,9 +500,13 @@ G.Explorer = function Explorer(props) {
       }
       const result = await G.api('fs.upload', { root, dir: targetDir, files: payload })
       const written = Array.isArray(result?.written) ? result.written : []
+      const failed = Array.isArray(result?.failed) ? result.failed : []
       await loadDir(targetDir)
       await loadDir('')
       props.onChanged?.()
+      /* 批量里个别文件失败（超大/写入失败）时 Host 返回部分成功，必须把原因给用户看，
+         否则拖进去 5 个只出现 4 个，没有任何提示。 */
+      if (failed.length > 0) showNotice(G.t('files.pasteFailed', { error: String(failed[0]?.error ?? failed[0]?.name ?? '') }))
     } catch (error) {
       showNotice(G.t('files.pasteFailed', { error: G.errorText(error) }))
     }

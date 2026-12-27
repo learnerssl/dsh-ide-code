@@ -10,7 +10,7 @@
 <p align="center">
   <img alt="npm version" src="https://img.shields.io/npm/v/dsh-ide-code">
   <img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.1-4fa8ff">
-  <img alt="tests" src="https://img.shields.io/badge/tests-412%20%2F%20540%20%2F%2024%20%2F%20129-63f5c9">
+  <img alt="tests" src="https://img.shields.io/badge/tests-416%20%2F%20545%20%2F%2024%20%2F%20129-63f5c9">
   <img alt="license" src="https://img.shields.io/npm/l/dsh-ide-code">
 </p>
 
@@ -46,7 +46,7 @@ dsh plugin --profile web add dsh-ide-code@1.19.7
 | 能力 | 一句话 |
 | --- | --- |
 | 编辑器 | Monaco 全量体验：多标签、面包屑、状态栏、两文件对比、Git diff、⌘+点击 / F12 跳转定义，Markdown 预览 / 源码切换，图片与 PDF 直接预览 |
-| 代码智能 | 20 种语言有语义服务（JS / TS 用编辑器内置，PHP / Python 随包附带，Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL / Shell / YAML / TOML / Objective-C 用本机语言服务器）；28 种语言可格式化（Prettier 12 种 + 12 种外部工具 + 4 种语言服务兜底） |
+| 代码智能 | 20 种语言有语义服务（JS / TS 用编辑器内置，PHP / Python 首次使用联网懒装，Go / Java / Rust / C/C++ / C# / Kotlin / Swift / Ruby / Lua / Dart / SQL / Shell / YAML / TOML / Objective-C 用本机语言服务器）；28 种语言可格式化（Prettier 12 种 + 12 种外部工具 + 4 种语言服务兜底） |
 | 搜索与替换 | 全项目文本搜索（尊重 `.gitignore`），正则、包含/排除 glob、按文件 / 按行替换、单条忽略 |
 | 保存流水线 | ⌘S 依次「整理 → 自检 → 写盘」，只拦本次引入的错误；自动保存默认直连，可开启「自动保存时整理/自检」，AI 写盘一律直连 |
 | Git 与终端 | 状态 / 暂存 / 提交 / 撤销上次提交、冲突三选一，分支重命名 / 删除，stash 暂存 / 弹出 / 丢弃；xterm 多会话终端 + 终端内查找（`⌘F` / `Ctrl+F`）+ SSH 配置读取 |
@@ -63,8 +63,8 @@ dsh plugin --profile web add dsh-ide-code@1.19.7
 | --- | --- | --- | --- | --- | --- |
 | JavaScript | 内置 TypeScript | ✓ | Prettier（随包） | ✓ | ✓ |
 | TypeScript | 内置 TypeScript | ✓ | Prettier（随包） | ✓ | ✓ |
-| PHP | `intelephense`（随包） | ✓ | Prettier（随包） | ✓ | ✓ |
-| Python | `pyright`（随包） | ✓ | `ruff`（外部） | — | ✓ |
+| PHP | `intelephense`（懒装，首用联网补装） | ✓ | Prettier（随包） | ✓ | ✓ |
+| Python | `pyright`（懒装，首用联网补装） | ✓ | `ruff`（外部） | — | ✓ |
 | JSON | — | — | Prettier（随包） | — | — |
 | CSS | — | — | Prettier（随包） | ✓ | — |
 | SCSS | — | — | Prettier（随包） | ✓ | — |

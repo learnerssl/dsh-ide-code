@@ -648,7 +648,10 @@ async function listProjectCandidates(root, project, maxScanned, keepPreview = fa
       })
       const files = stdout.split('\0').filter((item) => item !== '')
       files.sort((a, b) => a.localeCompare(b))
-      return { files, truncated: false, viaGit: true }
+      /* 与目录遍历同口径截断：git 仓库也会到 10 万文件，替换/搜索按 candidates 全量跑会拖死请求；
+         截断标记要如实回传，客户端才能提示“结果可能不全”。 */
+      const truncated = files.length > maxScanned
+      return { files: truncated ? files.slice(0, maxScanned) : files, truncated, viaGit: true }
     } catch {
       /* 回退到目录遍历 */
     }
@@ -828,6 +831,10 @@ export function register(router, env) {
   router.method('fs.list', async (body) => {
     const root = await projectOf(env, body)
     const absolute = await resolveProjectPath(root, typeof body.path === 'string' ? body.path : '')
+    /* 传入文件路径时 readdir 抛 ENOTDIR → 500 裸文案；先判目录，与 copy/upload 同口径。 */
+    const listInfo = await stat(absolute).catch(() => undefined)
+    if (listInfo === undefined) throw new ApiError('not-found', '目录不存在', 404)
+    if (!listInfo.isDirectory()) throw new ApiError('not-dir', '不是目录', 400)
     const values = (await readdir(absolute, { withFileTypes: true })).filter((item) => item.name !== '.git')
     const rows = await mapBounded(values.slice(0, LIST_LIMIT), 16, async (item) => {
       const full = join(absolute, item.name)
@@ -997,6 +1004,9 @@ export function register(router, env) {
   }
 
   router.method('fs.write', async (body) => {
+    /* 先校验再进写锁：body.path 缺失时 withWriteLock 内部对 undefined 做字符串操作，
+     * 抛 TypeError 后落到 500 的 Node 参数报错文案，客户端也拿不到 missing-argument。 */
+    if (typeof body?.path !== 'string' || body.path === '') throw missingArgument('path')
     const root = await projectOf(env, body)
     const result = await withWriteLock(root, body.path, () => writeProjectFile(root, body))
     /* 回合进行中用户亲自保存：让 turns 记进 userPaths，撤销该回合时不覆盖这次编辑。
@@ -1085,9 +1095,21 @@ export function register(router, env) {
     const failed = []
     for (const raw of body.from) {
       if (typeof raw !== 'string' || raw === '') continue
-      const source = await resolveProjectPath(root, raw)
+      /* 单个来源不存在/越界只记失败并继续：多选复制时一个失效路径不该丢掉其余副本。
+         “复制到自身内部”仍整批拒绝，那属于用户选错目标、没有一部分可安全完成。 */
+      let source
+      try {
+        source = await resolveProjectPath(root, raw)
+      } catch (error) {
+        failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
+        continue
+      }
       if (source === root) throw new ApiError('refuse', '不能复制项目根目录', 400)
-      const sourceInfo = await stat(source)
+      const sourceInfo = await stat(source).catch(() => null)
+      if (sourceInfo === null) {
+        failed.push({ from: raw, error: '文件不存在' })
+        continue
+      }
       /* 目标目录是源自身或其子孙时，cp -r 会不断把新生成的副本再复制一遍，必须拒绝 */
       const [realSource, realTargetDir] = await Promise.all([
         realpath(source).catch(() => source),
@@ -1120,7 +1142,6 @@ export function register(router, env) {
           break
         }
       } catch (error) {
-        if (error instanceof ApiError) throw error
         failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
       }
     }
@@ -1759,25 +1780,34 @@ export function register(router, env) {
     if (dirInfo === undefined || !dirInfo.isDirectory()) throw new ApiError('not-dir', '目标不是目录', 400)
     if (!Array.isArray(body.files) || body.files.length === 0) throw badRequest('files is required')
     const written = []
+    const failed = []
+    /* 先整体预检（40MB/文件：base64 后约 53MB，连同 JSON 外壳仍能塞进 64MB 请求体，
+       旧的 300MB 声明在 8MB 默认 body 上限下必然 413），再逐文件写：
+       单个文件失败只记 failed，不中断整批，已落盘的副本仍随 written 返回。 */
+    const prepared = []
     for (const file of body.files) {
       if (file === null || typeof file !== 'object') continue
       const rawName = typeof file.name === 'string' ? file.name : ''
       const safeBase = safeUploadName(rawName)
       const data = Buffer.from(typeof file.data === 'string' ? file.data : '', 'base64')
-      /* 40MB：base64 后约 53MB，连同 JSON 外壳仍能塞进 64MB 的 fs.upload 请求体
-         （旧的 300MB 声明在 8MB 默认 body 上限下必然 413） */
-      if (data.length > 40 * 1024 * 1024) throw new ApiError('too-large', `文件过大（单个文件上限 40MB）：${safeBase}`, 400)
+      if (data.length > 40 * 1024 * 1024) {
+        failed.push({ name: safeBase, error: `文件过大（单个文件上限 40MB）：${safeBase}` })
+        continue
+      }
+      prepared.push({ safeBase, data })
+    }
+    for (const { safeBase, data } of prepared) {
       /* 先整块写进同目录临时文件，再 link 到最终名：link 原子且不覆盖已存在的目标。
          直接 wx 写最终名时，磁盘满/中断会留下「文件名正常但内容截断」的半截文件，
          它不在 written 里却立刻出现在资源树里，用户会当成拷贝成功。 */
       const temp = join(dir, `.${randomUUID()}.upload.tmp`)
       try {
-        await writeFile(temp, data, { flag: 'wx', mode: 0o666 })
-      } catch (error) {
-        throw new ApiError('upload-failed', `写入失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}`, 409)
-      }
-      let target = join(dir, safeBase)
-      try {
+        try {
+          await writeFile(temp, data, { flag: 'wx', mode: 0o666 })
+        } catch (error) {
+          throw new ApiError('upload-failed', `写入失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}`, 409)
+        }
+        let target = join(dir, safeBase)
         let suffix = 1
         for (;;) {
           try {
@@ -1806,12 +1836,14 @@ export function register(router, env) {
             throw new ApiError('upload-failed', `写入失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}`, 409)
           }
         }
+        written.push({ path: relativePath(root, target), size: data.length })
+      } catch (error) {
+        failed.push({ name: safeBase, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
       } finally {
         await rm(temp, { force: true }).catch(() => undefined)
       }
-      written.push({ path: relativePath(root, target), size: data.length })
     }
-    return { written }
+    return { written, failed }
   })
 
   /** 删除：移入系统回收站（资源管理器删除与 Git 还原未跟踪文件共用）。 */

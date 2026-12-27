@@ -27,7 +27,9 @@ function renderMatrix() {
       lsp = '内置 TypeScript'
     } else if (cap.lsp !== '') {
       const server = IDE_LSP_SERVERS[cap.lsp]
-      lsp = `\`${cap.lsp}\`${Array.isArray(server?.bundled) ? '（随包）' : '（外部）'}`
+      /* bundled 只表示入口在插件 node_modules 里；包已把这些服务移到 devDependencies，
+         首次使用时才 npm install（README 的“懒装”一节）。标“随包”会让用户以为离线可用。 */
+      lsp = `\`${cap.lsp}\`${Array.isArray(server?.bundled) ? '（懒装，首用联网补装）' : '（外部）'}`
     }
     let format = '—'
     if (cap.format === 'prettier') format = 'Prettier（随包）'

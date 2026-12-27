@@ -8,6 +8,11 @@
 
 ### 修复
 
+- **Host**：`fs.write` 缺 `path` 时先做参数校验再进写锁，返回 400 `missing-argument`（此前对 `undefined` 做字符串操作抛 TypeError → 500 裸文案）。`fs.list` 传入文件路径改回 400 `not-dir`，不再裸 ENOTDIR 500。
+- **Host**：`fs.copy`/`fs.upload` 批量操作中单个文件失败只记 `failed` 并继续：已落盘的副本随 `written`/`copied` 返回（上传先整体预检大小再逐文件写），客户端按部分成功提示；此前中途抛错让整批返回 4xx，用户看不到已完成的副本。
+- **Host**：内嵌（模板 `<script>`/`<style>`）补全的 `documentation` 拍平成字符串再下发，客户端此前只认字符串，`{value}` 对象导致文档永不显示；`assist` 的 `wordAt` 校验行列为整数，缺参数时不再退成文件首词并生成错误的「导入 X」快速修复。
+- **Host**：`.woff` 单独返回 `font/woff`（此前与 `.woff2` 同标成 woff2）；大 git 仓库的搜索/替换候选按 `maxScanned` 截断并如实带 `truncated`（此前 git 分支全量返回）。
+- **客户端**：会话排障日志字段与 `host/project.js` 返回的 `debug.membership/visible/archived/records` 对齐（此前读 `debug.list/roots/stats` 恒为空）。
 - **Host**：随包语言服务自动安装失败不再是裸 `Error` → 500：落成 `lsp-install-failed`（503，单行原因 + 手动 `npm install --prefix <插件目录> <服务名>` + 诊断日志路径），`lsp.status` 的提示会列出上次失败原因；npm 原文只进诊断日志。此前保存自检会把 500 吞成「未检查」，用户看不到任何原因。并发补装仍是单飞，失败在成功后才清除。
 - **客户端**：键盘监听改成按「焦点区域 + 命令表 `regions`」放行：焦点在终端时，`closeTab` 等未声明 terminal 的命令不再拦截按键，⌘W 恢复关标签；保存、清屏、开/关终端面板这类声明了 terminal 的命令照旧拦截，两端行为由命令表统一。
 - **Host**：回合快照把超过 2MB 的文件记为 `unsupported: oversize`，不再整读；大文件不进 changed、不落 blob，`turnDiff` 返回 422、`turnRestore` 整回合拒绝，避免 200MB 画面卡死与堆内存翻倍。
@@ -23,7 +28,14 @@
 
 ### 安全
 
+- **Host**：桌面壳终端 SSE（`/ide-code/terminal-stream`）的短期票据改为**单次使用**并绑定 `root`+终端 `id`，换项目/终端或复用同一张票一律 401；CORS 不再回 `access-control-allow-origin: *`，只回显 `dsh-app://` 自身 Origin。此前票据一旦进 URL（历史/日志/第三方页）就能在 120s 内被任意站点读取终端输出。
 - **Host**：诊断日志统一收进新模块 `host/log-file.js`（`hostLog` / `debugLog` 全部改走它）：拒绝软链目录与软链日志文件、`O_NOFOLLOW` + 0600、超过 5MB 轮转为 `.1`；同机其他进程不能再借日志路径把内容追加进任意可写文件。
+
+### 打包与测试
+
+- **打包**：`engines` 补 `node >= 22`（`host/ssh.js` 用 `node:fs/promises` 的 `glob`）；`vscode-languageserver-textdocument` 提为显式 `dependencies`（此前只靠传递依赖，pnpm 严格布局下内嵌补全会报 Cannot find module）。
+- **测试**：`selftest-audit3-*`、`selftest-chat-render`、`selftest-terminal-pty`、`selftest-r3-termapp` 共 11 个既有自测接入 `npm test`（此前从未执行）；新增「票据单次使用」「票据绑定 root」两条用例。
+- **文档**：README 语言矩阵的 PHP/Python 标为「懒装，首用联网补装」（生成脚本同步改），与「不再随包预装」一节一致；测试计数更新为 416 / 545 / 24 / 129，`npm test` 76 组。
 
 ### 测试
 

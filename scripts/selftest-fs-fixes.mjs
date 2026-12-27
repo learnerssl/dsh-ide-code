@@ -246,6 +246,38 @@ try {
   check('上传落盘的是完整字节', readFileSync(join(root, 'upload-race', 'same.txt')).length === 5
     && readFileSync(join(root, 'upload-race', 'same 副本.txt')).length === 5, '')
 
+  console.log('fs.upload / fs.copy 批量：单个失败不影响其余')
+  /* 回归：此前批量里任一文件抛错就整批 4xx，用户看不到已经落盘的部分。 */
+  mkdirSync(join(root, 'upload-batch'), { recursive: true })
+  const oversizedData = Buffer.alloc(40 * 1024 * 1024 + 1, 0x61).toString('base64')
+  const batchUpload = await call('fs.upload', {
+    root,
+    dir: 'upload-batch',
+    files: [
+      { name: 'ok.txt', data: Buffer.from('ok\n').toString('base64') },
+      { name: 'huge.txt', data: oversizedData },
+    ],
+  })
+  check('批量上传：超大文件进 failed，其余照常写入',
+    batchUpload.written?.length === 1 && batchUpload.written[0].path === 'upload-batch/ok.txt'
+    && batchUpload.failed?.length === 1 && batchUpload.failed[0].name === 'huge.txt'
+    && read('upload-batch/ok.txt') === 'ok\n' && !existsSync(join(root, 'upload-batch', 'huge.txt')),
+    JSON.stringify({ written: batchUpload.written, failed: batchUpload.failed }))
+
+  writeFile('copy-batch-a.txt', 'a\n')
+  mkdirSync(join(root, 'copy-batch-dest'), { recursive: true })
+  const batchCopy = await call('fs.copy', {
+    root,
+    from: ['copy-batch-a.txt', 'copy-batch-missing.txt'],
+    to: 'copy-batch-dest',
+  })
+  check('批量复制：失败项记 failed，其余照常',
+    batchCopy.copied?.length === 1 && batchCopy.copied[0].to === 'copy-batch-dest/copy-batch-a.txt'
+    && batchCopy.failed?.length === 1
+    && read('copy-batch-dest/copy-batch-a.txt') === 'a\n'
+    && !existsSync(join(root, 'copy-batch-dest', 'copy-batch-missing.txt')),
+    JSON.stringify({ copied: batchCopy.copied, failed: batchCopy.failed }))
+
   console.log('Windows 保留设备名在 win32 桩下拒绝')
   mkdirSync(join(root, 'reserved'), { recursive: true })
   const reservedCreate = await withPlatform('win32', () => rejectedError(call('fs.create', { root, path: 'reserved/CON.txt' })))

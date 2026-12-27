@@ -913,19 +913,26 @@ export function register(router, env) {
    * 会拒绝（Origin 不是 http 同源）。这里注册一条独立升级路由，用「已鉴权 HTTP API
    * 签发的短期票据」认证；没有票据时仍回退到 Harness 的标准鉴权。 */
   const tickets = new Map()
-  const issueTicket = () => {
+  /* 票据绑定目标（root 归一化 + 终端 id）且单次使用：SSE 请求里只带票据，若票被
+   * 多接一次或串到别的项目/终端，就等于把终端输出（env、token、ssh 输出）交给
+   * 任何拿到 URL 的一方。root 用同口径 resolve+小写，桌面壳传变体路径仍可用。 */
+  const ticketRoot = (root) => (typeof root === 'string' && root !== '' ? resolve(root).toLowerCase() : '')
+  const issueTicket = (root, id) => {
     const now = Date.now()
-    for (const [key, expiry] of tickets) if (expiry <= now) tickets.delete(key)
+    for (const [key, entry] of tickets) if (entry.expires <= now) tickets.delete(key)
     const ticket = randomUUID()
-    tickets.set(ticket, now + WS_TICKET_TTL_MS)
+    tickets.set(ticket, { expires: now + WS_TICKET_TTL_MS, root: ticketRoot(root), id: typeof id === 'string' ? id : '' })
     return ticket
   }
-  const ticketValid = (ticket) => {
+  const takeTicket = (ticket, root, id) => {
     if (typeof ticket !== 'string' || ticket === '') return false
-    const expiry = tickets.get(ticket)
-    return expiry !== undefined && expiry > Date.now()
+    const entry = tickets.get(ticket)
+    if (entry === undefined) return false
+    tickets.delete(ticket)
+    if (entry.expires <= Date.now()) return false
+    return entry.root === ticketRoot(root) && entry.id === (typeof id === 'string' ? id : '')
   }
-  router.method('terminal.wsTicket', async () => ({ ticket: issueTicket() }))
+  router.method('terminal.wsTicket', async (body) => ({ ticket: issueTicket(body?.root, body?.id) }))
 
   const webServer = env.ctx === undefined || env.ctx === null ? undefined : env.ctx.webServer
 
@@ -933,9 +940,16 @@ export function register(router, env) {
      webserver/authorize 会按 http(s) Origin 来源围栏拒绝 dsh-app:// 页面；所以必须走路由
      查找之前的 webserver/request 中间件，自行校验短期票据并接管响应（票据由已鉴权的 RPC 取）。 */
   if (webServer !== undefined && webServer !== null && typeof env.ctx?.on === 'function') {
+    /* 只回显桌面壳自身的 Origin；不再 `*`，避免票据一旦进 URL 就允许任意站点跨站读取。 */
+    const allowOrigin = (req) => {
+      const origin = req.headers.origin
+      return typeof origin === 'string' && origin.startsWith('dsh-app://') ? origin : undefined
+    }
     const sseHandler = async (req, res) => {
       try {
-        res.setHeader('access-control-allow-origin', '*')
+        const allow = allowOrigin(req)
+        if (allow !== undefined) res.setHeader('access-control-allow-origin', allow)
+        res.setHeader('vary', 'origin')
         res.setHeader('access-control-allow-methods', 'GET, OPTIONS')
         if (req.method === 'OPTIONS') {
           res.writeHead(204)
@@ -955,18 +969,24 @@ export function register(router, env) {
           res.end()
           return
         }
-        if (!ticketValid(url.searchParams.get('ticket') ?? '')) {
+        const ticket = url.searchParams.get('ticket') ?? ''
+        const root = url.searchParams.get('root') ?? ''
+        const id = url.searchParams.get('id') ?? ''
+        if (!takeTicket(ticket, root, id)) {
           debugLog('sse2-reject', { reason: 'ticket', origin: req.headers.origin, host: req.headers.host })
-          res.writeHead(401, { 'content-type': 'application/json', 'access-control-allow-origin': '*' })
+          const headers = { 'content-type': 'application/json' }
+          if (allow !== undefined) headers['access-control-allow-origin'] = allow
+          res.writeHead(401, headers)
           res.end(JSON.stringify({ ok: false, error: { code: 'unauthorized', message: '终端票据无效或已过期' } }))
           return
         }
-        res.writeHead(200, {
+        const okHeaders = {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store',
           'x-accel-buffering': 'no',
-          'access-control-allow-origin': '*',
-        })
+        }
+        if (allow !== undefined) okHeaders['access-control-allow-origin'] = allow
+        res.writeHead(200, okHeaders)
         let stopped = false
         let adapter = null
         let session = null
@@ -993,8 +1013,6 @@ export function register(router, env) {
           res.end()
           return
         }
-        const root = url.searchParams.get('root') ?? ''
-        const id = url.searchParams.get('id') ?? ''
         let project
         try {
           project = env.projects.ensure(root)
