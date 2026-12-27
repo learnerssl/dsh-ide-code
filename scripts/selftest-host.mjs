@@ -71,6 +71,25 @@ async function call(router, name, body = {}) {
   if (fn === undefined) throw new Error(`method not registered: ${name}`)
   return await fn(body, {})
 }
+async function externalTicket(router, root, path) {
+  const store = (globalThis.__ideTerminalStore ??= { groups: new Map(), sessions: new Set() })
+  if (!(store.groups instanceof Map)) store.groups = new Map()
+  let group = store.groups.get(root)
+  if (group === undefined) {
+    group = new Map()
+    store.groups.set(root, group)
+  }
+  const fixtureId = '__external_ticket_fixture__'
+  const previous = group.get(fixtureId)
+  group.set(fixtureId, { replay: { toString: () => `${path}\n` } })
+  try {
+    return await call(router, 'terminal.issueExternalTicket', { root, path })
+  } finally {
+    if (previous === undefined) group.delete(fixtureId)
+    else group.set(fixtureId, previous)
+    if (group.size === 0) store.groups.delete(root)
+  }
+}
 
 /* ── 内嵌块切段（host/segments.js）──
    `markupBlocks` 是「.php 里 <style>/<script> 格式化」的唯一入口，边界算错会直接写坏文件，
@@ -284,8 +303,23 @@ try {
   check('GBK 识别为 notUtf8 且不加载内容', gbkDoc.notUtf8 === true && gbkDoc.content === '')
   const externalGbk = join(sandbox, 'external-gbk.txt')
   writeFileSync(externalGbk, gbkBytes)
-  const externalGbkDoc = await call(router, 'fs.readExternal', { root, path: externalGbk })
+  let bareExternal = null
+  try {
+    await call(router, 'fs.readExternal', { root, path: externalGbk })
+  } catch (error) {
+    bareExternal = error
+  }
+  check('fs.readExternal 拒绝无票据裸绝对路径', bareExternal?.code === 'external-not-allowed', bareExternal?.code)
+  const externalTicketIssued = await externalTicket(router, root, externalGbk)
+  const externalGbkDoc = await call(router, 'fs.readExternal', { root, path: externalGbk, ticket: externalTicketIssued.ticket })
   check('项目外 GBK 同样识别为 notUtf8 且不加载内容', externalGbkDoc.notUtf8 === true && externalGbkDoc.content === '')
+  let reusedTicket = null
+  try {
+    await call(router, 'fs.readExternal', { root, path: externalGbk, ticket: externalTicketIssued.ticket })
+  } catch (error) {
+    reusedTicket = error
+  }
+  check('fs.readExternal 票据单次失效', reusedTicket?.code === 'external-not-allowed', reusedTicket?.code)
   check('env.js / env.php 按扩展名识别，不误判为 .env', fs.languageOf('env.js') === 'javascript' && fs.languageOf('env.php') === 'php' && fs.languageOf('.env.local') === 'plaintext')
   let gbkSaveBlocked = false
   try {
@@ -2958,6 +2992,47 @@ if (process.platform !== 'win32') {
 }
 
 /* index.js 的 MODULE_FILES 是热重载契约：写错或删文件后漏同步，路由会静默消失，必须钉住。 */
+{
+  console.log('project.forget 终端收尾 / embedded 软链围栏')
+  mkdirSync(join(sandbox, 'pty-forget-project'))
+  const ptyRoot = (await call(router, 'project.open', { path: join(sandbox, 'pty-forget-project') })).root
+  const store = (globalThis.__ideTerminalStore ??= { groups: new Map(), sessions: new Set() })
+  if (!(store.groups instanceof Map)) store.groups = new Map()
+  if (!(store.sessions instanceof Set)) store.sessions = new Set()
+  let disposed = false
+  const fakeSession = { id: 'forget-fixture', root: ptyRoot, dispose: () => { disposed = true; return Promise.resolve() } }
+  const group = new Map([[fakeSession.id, fakeSession]])
+  store.groups.set(ptyRoot, group)
+  store.sessions.add(fakeSession)
+  await call(router, 'project.forget', { root: ptyRoot })
+  check('project.forget 终止并移除活动 PTY', disposed === true && !store.groups.has(ptyRoot) && !store.sessions.has(fakeSession), JSON.stringify({ disposed, groups: store.groups.has(ptyRoot), sessions: store.sessions.has(fakeSession) }))
+
+  mkdirSync(join(sandbox, 'embedded-realpath-project'))
+  const embeddedRoot = (await call(router, 'project.open', { path: join(sandbox, 'embedded-realpath-project') })).root
+  const outsideJs = join(sandbox, 'outside-secret.js')
+  writeFileSync(outsideJs, 'export const secret = 42\n')
+  symlinkSync(outsideJs, join(embeddedRoot, 'leak.js'))
+  let embeddedOutside = null
+  try {
+    await call(router, 'embedded.context', { root: embeddedRoot, path: 'leak.js', content: '<?php ?><script>console.log(1)</script>', offset: 22, language: 'php' })
+  } catch (error) {
+    embeddedOutside = error
+  }
+  check('embedded 拒绝指向项目外软链', embeddedOutside?.code === 'path-outside' && embeddedOutside?.status === 403, JSON.stringify({ code: embeddedOutside?.code, status: embeddedOutside?.status }))
+  let embeddedAbs = null
+  let embeddedNul = null
+  try {
+    await call(router, 'embedded.completion', { root: embeddedRoot, path: '/etc/hosts', content: '<?php ?>', offset: 0, language: 'php' })
+  } catch (error) {
+    embeddedAbs = error
+  }
+  try {
+    await call(router, 'embedded.completion', { root: embeddedRoot, path: 'a\0b', content: '<?php ?>', offset: 0, language: 'php' })
+  } catch (error) {
+    embeddedNul = error
+  }
+  check('embedded 拒绝绝对路径与 NUL 路径', embeddedAbs?.code === 'path-invalid' && embeddedNul?.status === 400, JSON.stringify({ abs: embeddedAbs?.code, nul: embeddedNul?.status }))
+}
 {
   console.log('index.js MODULE_FILES entries')
   const indexSource = readFileSync(new URL('../index.js', import.meta.url), 'utf8')

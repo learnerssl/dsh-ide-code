@@ -337,14 +337,24 @@ function ideTermLinkProvider(terminal, getRoot) {
           const external = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path) || /^[A-Za-z]:[\\/]/.test(link.path)
           try {
             if (external) {
-              G.bus.emit('editor:open-external', {
-                root: typeof root === 'string' ? root : '',
-                absolutePath: path,
-                path,
-                line: link.line,
-                column: link.column,
-                source: 'terminal',
-              })
+              void (async () => {
+                let ticket = ''
+                try {
+                  const issued = await G.api('terminal.issueExternalTicket', { root, path })
+                  ticket = typeof issued?.ticket === 'string' ? issued.ticket : ''
+                } catch {
+                  /* 取票失败时仍发出事件，由 Host 拒绝并提示用户重新点击 */
+                }
+                G.bus.emit('editor:open-external', {
+                  root: typeof root === 'string' ? root : '',
+                  absolutePath: path,
+                  path,
+                  line: link.line,
+                  column: link.column,
+                  source: 'terminal',
+                  ticket,
+                })
+              })()
               return
             }
             G.bus.emit('editor:open-at', { path, line: link.line, column: link.column })

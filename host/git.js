@@ -1464,6 +1464,12 @@ export function register(router, env) {
     const currentTop = await canonicalPath((await git(root, ['rev-parse', '--show-toplevel']).catch(() => '')).trim() || root)
     /* 当前项目可能位于该 worktree 的子目录：删除目标若包含当前 worktree 顶层，就必须拒绝。 */
     if (within(target, currentTop) || samePath(target, currentTop)) throw badRequest('不能删除当前正在使用的工作区')
+    /* 打开为独立项目的 worktree 不能被删掉（会留下失效根与孤儿 PTY/LSP）；
+       排除当前请求所在项目，它已由上面的 currentTop 守卫覆盖。 */
+    const currentRoot = await canonicalPath(root)
+    const opened = env.projects.list().find((item) => !samePath(item.root, currentRoot) &&
+      (samePath(target, item.root) || within(item.root, target) || within(target, item.root)))
+    if (opened !== undefined) throw new ApiError('worktree-in-use', '该隔离工作区已作为项目打开，请先忘记项目后再删除', 409)
     const records = await parseWorktreeList(await git(root, ['worktree', 'list', '--porcelain']))
     const record = records.find((item) => samePath(item.path, target))
     if (record === undefined) throw badRequest('隔离工作区不存在')

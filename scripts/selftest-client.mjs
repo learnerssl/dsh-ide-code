@@ -1747,5 +1747,24 @@ if (windowStub.__IDE_CODE__?.G !== undefined) {
   }
 }
 
+console.log('本轮优化契约（诊断防抖 / DOM 扫描 / 文件树键盘 / 英文副标题）')
+{
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+  const editor = read('src/client/20-editor.js')
+  const main = read('src/client/99-main.js')
+  const panels = read('src/client/50-panels.js')
+  const en = read('locale/en.json')
+  check('onDidChangeMarkers 150ms 防抖且 dispose 清理计时器',
+    editor.includes('publishProblemsTimer = window.setTimeout') && editor.includes('150') && editor.includes('window.clearTimeout(publishProblemsTimer)') && editor.includes('if (publishProblemsTimer !== 0)'),
+    '20-editor.js')
+  check('MutationObserver 仅在工作区菜单存在时排全量扫描',
+    main.includes("if (isDeleteText(text) && /重命名|rename/i.test(text))") && main.includes("scheduleScan(60)"),
+    '99-main.js')
+  check('文件树目录行标注 aria-expanded 并支持方向键/Home/End 导航',
+    panels.includes("'aria-expanded': isDir") && panels.includes("event.key === 'ArrowDown'") && panels.includes("event.key === 'Home'"),
+    '50-panels.js')
+  check('英文副标题为 IDE CODE', en.includes('"subtitle": "IDE CODE"'), 'locale/en.json')
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

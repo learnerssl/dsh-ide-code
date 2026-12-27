@@ -19,6 +19,7 @@
  */
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { realpathSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 import ts from 'typescript'
@@ -29,6 +30,14 @@ import { kindAt, markupBlocks, maskOf, normalizeScriptLang, segmentsOf } from '.
 function inside(root, target) {
   const rel = relative(root, target)
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+}
+
+function safeReal(path) {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return undefined
+  }
 }
 
 /* host/*.js 是带 `?ide-xxx=<mtime>` 动态 import 的，import.meta.url 会带 query。
@@ -90,9 +99,19 @@ function tsOptions() {
   }
 }
 
-function createTsEntry(fileName, text) {
+function createTsEntry(fileName, text, root) {
   const state = { text, version: 1 }
   const options = tsOptions()
+  const realRoot = safeReal(root) ?? root
+  const libDir = dirname(ts.getDefaultLibFilePath(options))
+  /* 内嵌 JS/TS 的宿主只允许读项目真实根内与 TS 自带 lib 目录，项目内软链不得越界。 */
+  const allowed = (file) => {
+    const target = resolve(file)
+    if (inside(libDir, target)) return target
+    if (!inside(root, target)) return undefined
+    const real = safeReal(target)
+    return real !== undefined && inside(realRoot, real) ? target : undefined
+  }
   /* Windows 上 useCaseSensitiveFileNames=false：import './Foo' 与磁盘 foo.ts 是同一个文件。
      虚拟 host 的 key 必须和宿主同一口径，否则未保存缓冲与磁盘内容被当成两个 source。 */
   const canonical = (file) => {
@@ -105,17 +124,36 @@ function createTsEntry(fileName, text) {
     getScriptVersion: (file) => (canonical(file) === key ? String(state.version) : '0'),
     getScriptSnapshot: (file) => {
       if (canonical(file) === key) return ts.ScriptSnapshot.fromString(state.text)
-      const raw = ts.sys.readFile(resolve(file))
+      const target = allowed(file)
+      if (target === undefined) return undefined
+      const raw = ts.sys.readFile(target)
       return raw === undefined ? undefined : ts.ScriptSnapshot.fromString(raw)
     },
     getCurrentDirectory: () => dirname(fileName),
     getCompilationSettings: () => options,
     getDefaultLibFileName: (compileOptions) => ts.getDefaultLibFilePath(compileOptions),
-    fileExists: (file) => canonical(file) === key || ts.sys.fileExists(file),
-    readFile: (file) => (canonical(file) === key ? state.text : ts.sys.readFile(resolve(file))),
-    readDirectory: ts.sys.readDirectory,
-    directoryExists: ts.sys.directoryExists,
-    getDirectories: ts.sys.getDirectories,
+    fileExists: (file) => {
+      if (canonical(file) === key) return true
+      const target = allowed(file)
+      return target !== undefined && ts.sys.fileExists(target)
+    },
+    readFile: (file) => {
+      if (canonical(file) === key) return state.text
+      const target = allowed(file)
+      return target === undefined ? undefined : ts.sys.readFile(target)
+    },
+    readDirectory: (dir, extensions, excludes, includes, depth) => {
+      const target = allowed(dir)
+      return target === undefined ? [] : ts.sys.readDirectory(target, extensions, excludes, includes, depth)
+    },
+    directoryExists: (dir) => {
+      const target = allowed(dir)
+      return target !== undefined && ts.sys.directoryExists(target)
+    },
+    getDirectories: (dir) => {
+      const target = allowed(dir)
+      return target === undefined ? [] : ts.sys.getDirectories(target)
+    },
     getCanonicalFileName: canonical,
     useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
     getNewLine: () => '\n',
@@ -123,8 +161,8 @@ function createTsEntry(fileName, text) {
   return { state, fileName, languageService: ts.createLanguageService(host) }
 }
 
-function tsEntryOf(fileName, text) {
-  const key = `${fileName}`
+function tsEntryOf(fileName, text, root) {
+  const key = `${root}\0${fileName}`
   const existing = tsCache.get(key)
   if (existing !== undefined) {
     if (existing.state.text !== text) {
@@ -133,7 +171,7 @@ function tsEntryOf(fileName, text) {
     }
     return existing
   }
-  const entry = createTsEntry(fileName, text)
+  const entry = createTsEntry(fileName, text, root)
   tsCache.set(key, entry)
   while (tsCache.size > TS_CACHE_LIMIT) {
     const oldest = tsCache.keys().next().value
@@ -247,14 +285,19 @@ function prepare(body, env, needsOffset = true) {
   const root = project.root
   const rawPath = typeof body?.path === 'string' ? body.path : ''
   if (rawPath === '') throw badRequest('path is required')
+  if (rawPath.includes('\0')) throw badRequest('path is required')
+  if (isAbsolute(rawPath)) throw new ApiError('path-invalid', '内嵌语言路径必须是相对路径', 400)
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  const realRoot = safeReal(root) ?? root
+  const realAbsolute = safeReal(absolute)
+  if (realAbsolute !== undefined && !inside(realRoot, realAbsolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const content = typeof body?.content === 'string' ? body.content : ''
   /* 诊断看整篇，不需要光标位置；补全/悬停必须给 */
   const offset = needsOffset ? Number(body?.offset) : 0
   if (needsOffset && (!Number.isInteger(offset) || offset < 0 || offset > content.length)) throw badRequest('offset is invalid')
   const language = typeof body?.language === 'string' ? body.language : ''
-  return { absolute, content, offset, language, path: rawPath }
+  return { absolute, root, content, offset, language, path: rawPath }
 }
 
 /**
@@ -449,9 +492,9 @@ function tsFileNameOf(absolute, lang) {
   return `${absolute}.js`
 }
 
-function tsCompletion(content, segments, offset, fileName) {
+function tsCompletion(content, segments, offset, fileName, root) {
   const masked = maskOf(content, segments, 'js')
-  const entry = tsEntryOf(fileName, masked)
+  const entry = tsEntryOf(fileName, masked, root)
   let result = null
   try {
     result = entry.languageService.getCompletionsAtPosition(fileName, offset, {})
@@ -468,9 +511,9 @@ function tsCompletion(content, segments, offset, fileName) {
   ))
 }
 
-function tsHover(offset, fileName, content, segments) {
+function tsHover(offset, fileName, content, segments, root) {
   const masked = maskOf(content, segments, 'js')
-  const entry = tsEntryOf(fileName, masked)
+  const entry = tsEntryOf(fileName, masked, root)
   let info = null
   try {
     info = entry.languageService.getQuickInfoAtPosition(fileName, offset)
@@ -502,7 +545,7 @@ export function completion(body, env) {
   try {
     if (info.kind === 'css') items = cssCompletion(info.content, info.segments, info.offset, info.lang)
     else if (info.kind === 'html') items = htmlCompletion(info.content, info.segments, info.offset)
-    else if (info.kind === 'js') items = tsCompletion(info.content, info.segments, info.offset, tsFileNameOf(info.absolute, info.lang))
+    else if (info.kind === 'js') items = tsCompletion(info.content, info.segments, info.offset, tsFileNameOf(info.absolute, info.lang), info.root)
   } catch (error) {
     throw new ApiError('embedded-failed', `内嵌语言服务失败：${String(error?.message ?? error)}`, 500)
   }
@@ -528,7 +571,7 @@ export function hover(body, env) {
       const result = service.doHover(document, document.positionAt(info.offset), service.parseHTMLDocument(document))
       contents = result === null || result === undefined ? '' : markdownOf(result.contents)
     } else if (info.kind === 'js') {
-      contents = tsHover(info.offset, tsFileNameOf(info.absolute, info.lang), info.content, info.segments)
+      contents = tsHover(info.offset, tsFileNameOf(info.absolute, info.lang), info.content, info.segments, info.root)
     }
   } catch (error) {
     throw new ApiError('embedded-failed', `内嵌语言服务失败：${String(error?.message ?? error)}`, 500)
@@ -586,9 +629,9 @@ function positionOf(lineStarts, offset) {
   return { line: low + 1, column: offset - lineStarts[low] + 1 }
 }
 
-function tsDiagnostics(fileName, masked, base) {
+function tsDiagnostics(fileName, masked, base, root) {
   if (masked.trim() === '') return []
-  const entry = tsEntryOf(fileName, masked)
+  const entry = tsEntryOf(fileName, masked, root)
   let raw = []
   try {
     raw = entry.languageService.getSyntacticDiagnostics(fileName) ?? []
@@ -786,7 +829,7 @@ export function diagnostics(body, env) {
       const text = info.content.slice(segment.start, segment.end)
       const base = positionOf(lineStarts, segment.start)
       if (segment.kind === 'css') list.push(...cssDiagnostics(text, segment.lang, base))
-      else list.push(...tsDiagnostics(tsFileNameOf(info.absolute, segment.lang), text, base))
+      else list.push(...tsDiagnostics(tsFileNameOf(info.absolute, segment.lang), text, base, info.root))
     }
   } catch (error) {
     throw new ApiError('embedded-failed', `内嵌语言服务失败：${String(error?.message ?? error)}`, 500)

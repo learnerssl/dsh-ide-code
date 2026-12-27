@@ -44,15 +44,18 @@ const turns = await import('../host/turns.js')
 const project = await import('../host/project.js')
 const ssh = await import('../host/ssh.js')
 const proc = await import('../host/process-utils.js')
+const terminal = await import('../host/terminal.js')
 
 const router = {
   methods: new Map(),
   method(name, fn) { this.methods.set(name, fn) },
   asset() {},
+  stream() {},
+  ws() {},
   onDispose() {},
 }
 const env = { ctx: { get: () => undefined }, projects: new ProjectRegistry(), draftDir }
-for (const module of [hostFs, git, turns, project]) module.register(router, env)
+for (const module of [hostFs, git, turns, project, terminal]) module.register(router, env)
 
 async function call(name, body = {}) {
   const fn = router.methods.get(name)
@@ -65,6 +68,25 @@ async function caught(promise) {
     return null
   } catch (error) {
     return error
+  }
+}
+async function externalTicket(root, path) {
+  const store = (globalThis.__ideTerminalStore ??= { groups: new Map(), sessions: new Set() })
+  if (!(store.groups instanceof Map)) store.groups = new Map()
+  let group = store.groups.get(root)
+  if (group === undefined) {
+    group = new Map()
+    store.groups.set(root, group)
+  }
+  const fixtureId = '__external_ticket_fixture__'
+  const previous = group.get(fixtureId)
+  group.set(fixtureId, { replay: { toString: () => `${path}\n` } })
+  try {
+    return await call('terminal.issueExternalTicket', { root, path })
+  } finally {
+    if (previous === undefined) group.delete(fixtureId)
+    else group.set(fixtureId, previous)
+    if (group.size === 0) store.groups.delete(root)
   }
 }
 function writeDisk(dir, rel, content) {
@@ -237,9 +259,41 @@ try {
       skip('POSIX 反斜杠文件名保留', 'win32')
     }
     const externalFile = writeDisk(temp, 'outside-note.txt', 'outside link\n')
-    const externalRead = await call('fs.readExternal', { root, path: externalFile })
+    const bareRejected = await caught(call('fs.readExternal', { root, path: externalFile }))
+    check('fs.readExternal 拒绝无票据裸路径', bareRejected?.code === 'external-not-allowed', JSON.stringify(bareRejected))
+    const ticket = await externalTicket(root, externalFile)
+    const externalRead = await call('fs.readExternal', { root, path: externalFile, ticket: ticket.ticket })
+    const reused = await caught(call('fs.readExternal', { root, path: externalFile, ticket: ticket.ticket }))
+    check('fs.readExternal 票据单次失效', reused?.code === 'external-not-allowed', JSON.stringify(reused))
+    /* 终端行常带 :行:列：带行号可签发；但更长路径不得为子串路径签发票据。 */
+    const probeStore = (globalThis.__ideTerminalStore ??= { groups: new Map(), sessions: new Set() })
+    if (!(probeStore.groups instanceof Map)) probeStore.groups = new Map()
+    const probeGroup = probeStore.groups.get(root) ?? new Map()
+    probeStore.groups.set(root, probeGroup)
+    probeGroup.set('__prefix_probe__', { replay: { toString: () => `${externalFile}:12:5\n` } })
+    try {
+      const lineIssued = await call('terminal.issueExternalTicket', { root, path: externalFile })
+      const prefixTrap = await caught(call('terminal.issueExternalTicket', { root, path: externalFile.slice(0, -4) }))
+      check('带行列号的终端路径可签发票据、更长路径不签发子串票据',
+        typeof lineIssued?.ticket === 'string' && prefixTrap?.code === 'external-not-allowed',
+        JSON.stringify({ line: typeof lineIssued?.ticket, prefix: prefixTrap?.code }))
+    } finally {
+      probeGroup.delete('__prefix_probe__')
+    }
+    if (process.platform === 'win32') {
+      probeGroup.set('__win_probe__', { replay: { toString: () => 'C:\\dir\\a.js:12\n' } })
+      try {
+        const winTicket = await call('terminal.issueExternalTicket', { root, path: 'C:/dir/a.js' })
+        check('Windows 反斜杠回放可签发正斜杠票据', typeof winTicket?.ticket === 'string', JSON.stringify(winTicket))
+      } finally {
+        probeGroup.delete('__win_probe__')
+        if (probeGroup.size === 0) probeStore.groups.delete(root)
+      }
+    } else {
+      skip('Windows 反斜杠回放可签发正斜杠票据', '仅 Windows 平台')
+    }
     const externalRelative = await caught(call('fs.readExternal', { root, path: 'outside-note.txt' }))
-    const externalDirectory = await caught(call('fs.readExternal', { root, path: temp }))
+    const externalDirectory = await caught(call('fs.readExternal', { root, path: temp, ticket: (await externalTicket(root, temp)).ticket }))
     check('fs.readExternal 只读打开项目外绝对路径文本文件', externalRead.content === 'outside link\n' && externalRead.absolutePath === externalFile && externalRead.name === 'outside-note.txt', JSON.stringify(externalRead))
     check('fs.readExternal 拒绝相对路径与目录', externalRelative?.code === 'path-invalid' && externalDirectory?.code === 'not-a-file', JSON.stringify({ relative: externalRelative?.code, directory: externalDirectory?.code }))
   }
@@ -294,6 +348,10 @@ try {
     const removeErr = await caught(call('git.worktreeRemove', { root, path: wt.path }))
     check('删除隔离工作区拒绝丢弃 ignored 文件', removeErr?.code === 'worktree-ignored' && removeErr?.status === 409 && existsSync(wt.path), JSON.stringify({ code: removeErr?.code, status: removeErr?.status }))
     unlinkSync(join(wt.path, 'cache.log'))
+    const openedWt = (await call('project.open', { path: wt.path })).root
+    const inUseErr = await caught(call('git.worktreeRemove', { root, path: wt.path }))
+    check('删除隔离工作区拒绝已打开项目', inUseErr?.code === 'worktree-in-use' && inUseErr?.status === 409 && existsSync(wt.path), JSON.stringify({ code: inUseErr?.code, status: inUseErr?.status }))
+    await call('project.forget', { root: openedWt })
     await call('git.worktreeRemove', { root, path: wt.path })
     check('清理 ignored 文件后删除成功', !existsSync(wt.path))
 

@@ -17,6 +17,7 @@ import { dropAllSessions, registerLsp } from './lsp.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 import { gitEnv } from './git-env.js'
 import { canonicalProjectPath } from './path-identity.js'
+import { consumeExternalTicket } from './terminal.js'
 import { withPathLock, withPathLocks, withWriteLock } from './write-lock.js'
 import { runCommand } from './process-utils.js'
 
@@ -910,12 +911,14 @@ export function register(router, env) {
     }
   })
 
-  /** 只读打开用户在终端里明确点击的项目外绝对路径（不经过 LSP 定义白名单）。 */
+  /** 只读打开用户在终端里明确点击的项目外绝对路径：只认终端点击签发的短期单次票据。 */
   router.method('fs.readExternal', async (body) => {
-    await projectOf(env, body)
     const rawPath = typeof body.path === 'string' ? body.path : ''
     if (rawPath === '' || rawPath.includes('\u0000')) throw badRequest('path is required')
     if (!isAbsolute(rawPath)) throw new ApiError('path-invalid', '外部文件路径必须是绝对路径', 400)
+    if (!consumeExternalTicket(body, env)) {
+      throw new ApiError('external-not-allowed', '该外部文件未被终端点击授权，或授权已过期。请重新点击终端中的路径。', 403)
+    }
     const target = resolve(rawPath)
     let info
     try {

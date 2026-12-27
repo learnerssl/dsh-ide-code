@@ -7,6 +7,7 @@ import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import { ApiError, badRequest } from './context.js'
 import { debugLog } from './dev.js'
 import { assertNoWindowsReservedSegment } from './fs.js'
+import { disposeTerminalsForRoot } from './terminal.js'
 
 /** 工作区注册表路径与打开路径可能分隔符/尾斜杠不同；win32 大小写不敏感，macOS 以 realpath 实际大小写为准。 */
 export function sameWorkspacePath(left, right) {
@@ -92,6 +93,11 @@ export function register(router, env) {
         lsp.dropSessions(canonical)
       } catch {
         /* lsp 模块不可用时忽略：收尾失败不影响项目本身被忘记 */
+      }
+      try {
+        await disposeTerminalsForRoot(canonical)
+      } catch {
+        /* 终端收尾失败不影响项目本身被忘记 */
       }
     }
     return { projects: env.projects.list() }

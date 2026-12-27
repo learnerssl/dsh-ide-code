@@ -597,6 +597,7 @@ G.Explorer = function Explorer(props) {
         /* 给 dsh-drag-ref 用：把资源管理器行变成可拖拽的 @ 引用来源 */
         'data-edrv-path': entry.path,
         'data-drop': isDir && dragTarget === entry.path ? '' : undefined,
+        'aria-expanded': isDir ? (isExpanded ? 'true' : 'false') : undefined,
         draggable: true,
         style: { paddingLeft: 8 + depth * 14 },
         title: entry.path,
@@ -792,6 +793,31 @@ G.Explorer = function Explorer(props) {
         }
         const currentSelection = selectionRootRef.current === root ? selected : null
         const deletable = selectionRootRef.current === root && (multi.length > 0 || (currentSelection !== null && currentSelection.path !== ''))
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+          if (entryRows.length === 0) return
+          event.preventDefault()
+          event.stopPropagation()
+          containerRef.current?.focus?.()
+          const currentIndex = currentSelection === null ? -1 : entryRows.findIndex((row) => row.path === currentSelection.path)
+          const step = event.key === 'ArrowDown' ? 1 : -1
+          const nextIndex = event.key === 'Home' ? 0
+            : event.key === 'End' ? entryRows.length - 1
+            : Math.max(0, Math.min(entryRows.length - 1, (currentIndex < 0 ? (step > 0 ? -1 : entryRows.length) : currentIndex) + step))
+          const nextRow = entryRows[nextIndex]
+          setMulti([])
+          setSelected({ path: nextRow.path, kind: nextRow.kind })
+          const body = bodyRef.current
+          if (body !== null && body !== undefined) {
+            const flatIndex = flatRows.findIndex((row) => row.type === 'entry' && row.path === nextRow.path)
+            const top = Math.max(0, flatIndex) * 24
+            const viewTop = Number(body.scrollTop) || 0
+            const viewH = Number(body.clientHeight) || 0
+            if (top < viewTop) body.scrollTop = top
+            else if (top + 24 > viewTop + viewH) body.scrollTop = top + 24 - viewH
+            measureViewport()
+          }
+          return
+        }
         if (event.key === 'Enter') {
           if (G.isImeEnter(event) || currentSelection === null || currentSelection.path === '') return
           event.preventDefault()

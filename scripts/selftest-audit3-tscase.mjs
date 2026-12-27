@@ -8,7 +8,7 @@
  * 不依赖运行机真实文件系统的大小写敏感性，也不需要 npm test/build。
  */
 import { readFileSync } from 'node:fs'
-import { dirname, resolve as pathResolve } from 'node:path'
+import { dirname, isAbsolute as pathIsAbsolute, relative as pathRelative, resolve as pathResolve, sep as pathSep } from 'node:path'
 
 let passed = 0
 let failed = 0
@@ -47,6 +47,7 @@ const OTHER = '/proj/src/bar.ts'
 /* embedded.js 的虚拟 TS Host：桩替换 ts API，并捕获 createLanguageService(host) 的 host。 */
 function embeddedHost(useCaseSensitiveFileNames) {
   const source = extractFunction(embeddedSource, 'function createTsEntry(')
+  const inside = extractFunction(embeddedSource, 'function inside(')
   const disk = new Map([[LOWER, DISK_STALE], [OTHER, DISK_OTHER]])
   const read = (file) => disk.get(pathResolve(file)) ?? disk.get(pathResolve(file).toLowerCase())
   const ts = {
@@ -54,18 +55,22 @@ function embeddedHost(useCaseSensitiveFileNames) {
       useCaseSensitiveFileNames,
       readFile: read,
       fileExists: (file) => read(file) !== undefined,
-      readDirectory: () => [],
+      readDirectory: () => ['OUTSIDE_SECRET'],
       directoryExists: () => true,
-      getDirectories: () => [],
+      getDirectories: () => ['OUTSIDE_SECRET'],
     },
     ScriptSnapshot: { fromString: (text) => ({ text }) },
     createLanguageService: (host) => ({ host }),
     getDefaultLibFilePath: () => 'lib.d.ts',
   }
-  const createTsEntry = new Function('ts', 'resolve', 'dirname', 'tsOptions', `${source}\nreturn createTsEntry`)(
-    ts, pathResolve, dirname, () => ({}),
+  const insideFn = new Function('relative', 'sep', 'isAbsolute', `${inside}\nreturn inside`)(
+    pathRelative, pathSep, pathIsAbsolute,
   )
-  return createTsEntry(LOWER, BUFFER).languageService.host
+  const createTsEntry = new Function('ts', 'resolve', 'dirname', 'tsOptions', 'safeReal', 'inside',
+    `${source}\nreturn createTsEntry`)(
+    ts, pathResolve, dirname, () => ({}), (p) => p, insideFn,
+  )
+  return createTsEntry(LOWER, BUFFER, '/proj').languageService.host
 }
 
 /* lint.js 的 canonical 与 getCanonicalFileName：单独抽出来，用 TS 桩注入宿主契约。 */
@@ -98,6 +103,10 @@ console.log('1. embedded.js 虚拟 TS Host（大小写不敏感）')
   check('其它文件仍走磁盘',
     host.getScriptSnapshot(OTHER)?.text === DISK_OTHER && host.readFile(OTHER) === DISK_OTHER,
     JSON.stringify({ snapshot: host.getScriptSnapshot(OTHER)?.text, read: host.readFile(OTHER) }))
+  check('目录枚举 API 拒绝 root 外路径',
+    host.directoryExists('/outside') === false &&
+    host.readDirectory('/outside').length === 0 &&
+    host.getDirectories('/outside').length === 0)
 }
 
 console.log('2. embedded.js 虚拟 TS Host（大小写敏感：不得过度折叠）')

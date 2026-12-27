@@ -682,5 +682,17 @@ console.log('任务输出发送目标校验')
   }
 }
 
+console.log('外部终端链接一次性票据接线')
+{
+  const termSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  check('终端点击先向 Host 申请外部文件票据并透传 ticket',
+    termSource.includes("G.api('terminal.issueExternalTicket'") && termSource.includes('ticket,\n                })'),
+    '30-terminal.js')
+  check('editor:open-external 消费端把 ticket 传给 fs.readExternal',
+    appSource.includes("fs.readExternal', { root, path: absolutePath, ticket:"),
+    '90-app.js')
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

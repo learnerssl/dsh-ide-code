@@ -72,6 +72,7 @@ try {
   await projects.open(createdPath)
   const second = await call(router, 'git.worktreeCreate', { root: createdPath })
   check('creating from a linked worktree makes another distinct worktree', resolve(second.path) !== createdPath && second.branch !== created.branch && existsSync(resolve(second.path)))
+  projects.forget(createdPath)
 
   const listed = await call(router, 'git.worktrees', { root: repo })
   const listedCreated = listed.worktrees.find((item) => resolve(item.path) === createdPath)
@@ -102,12 +103,15 @@ try {
   check('path outside managed worktrees rejected', outsideRejected)
 
   let currentRejected = false
+  await projects.open(createdPath)
   try {
     await call(router, 'git.worktreeRemove', { root: createdPath, path: createdPath })
   } catch (error) {
     currentRejected = error?.code === 'bad-request'
   }
   check('current workspace cannot remove itself', currentRejected && existsSync(createdPath))
+  /* 本轮新增规则：打开中的隔离工作区不能被另一个项目删除，先忘记再测正常删除。 */
+  projects.forget(createdPath)
 
   rmSync(join(createdPath, 'only-here.txt'))
   const removed = await call(router, 'git.worktreeRemove', { root: repo, path: createdPath })

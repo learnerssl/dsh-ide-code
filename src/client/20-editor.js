@@ -3302,6 +3302,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       let editor = null
       let definitionCleanup = null
       const subscriptions = []
+      let publishProblemsTimer = 0
 
       setStatus('loading')
       setMonacoError('')
@@ -3309,6 +3310,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       const disposeEditor = () => {
         tsPreloadGenerationRef.current += 1
         tsPreloadRef.current = null
+        if (publishProblemsTimer !== 0) {
+          window.clearTimeout(publishProblemsTimer)
+          publishProblemsTimer = 0
+        }
         if (definitionCleanup !== null) {
           try {
             definitionCleanup()
@@ -4224,7 +4229,14 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               G.problemsStore.set(next)
             }
             try {
-              subscriptions.push(monaco.editor.onDidChangeMarkers(() => publishProblems()))
+              /* 补全/诊断/保存会连续触发 marker 变更，合并到 150ms 一次发布，避免每次敲字整树重渲染问题面板 */
+              subscriptions.push(monaco.editor.onDidChangeMarkers(() => {
+                if (publishProblemsTimer !== 0) window.clearTimeout(publishProblemsTimer)
+                publishProblemsTimer = window.setTimeout(() => {
+                  publishProblemsTimer = 0
+                  publishProblems()
+                }, 150)
+              }))
             } catch {
               /* ignore */
             }

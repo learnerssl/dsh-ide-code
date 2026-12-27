@@ -24,8 +24,8 @@
 import { chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, writeSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { ApiError, parseWsJson, wsJson } from './context.js'
+import { isAbsolute, join, resolve } from 'node:path'
+import { ApiError, badRequest, parseWsJson, wsJson } from './context.js'
 import {
   clampInteger,
   defaultShellPath,
@@ -120,6 +120,88 @@ function requireSubprocess(env) {
     throw new ApiError('terminal-unavailable', '终端服务未实现 spawnTerminal（缺少本地 PTY 后端）', 503)
   }
   return service
+}
+
+/* 终端里点击项目外路径的短期单次票据：只有该路径确实出现在该项目终端输出里才签发，
+   fs.readExternal 只认票据，避免变成任意本机文件只读端点。 */
+const EXTERNAL_TICKET_TTL_MS = 60_000
+const EXTERNAL_TICKET_LIMIT = 200
+function externalTicketStore() {
+  const key = '__ideExternalTicketStore'
+  if (!(globalThis[key] instanceof Map)) globalThis[key] = new Map()
+  const store = globalThis[key]
+  const now = Date.now()
+  for (const [token, entry] of store) if (entry.expiresAt <= now) store.delete(token)
+  return store
+}
+
+function terminalTextForRoot(root) {
+  const group = globalThis.__ideTerminalStore?.groups?.get(root)
+  if (group === undefined) return ''
+  let text = ''
+  for (const session of group.values()) {
+    try {
+      text += session.replay?.toString?.() ?? ''
+    } catch {
+      /* ignore */
+    }
+  }
+  return text
+}
+
+/* 路径出现在终端输出时后面常跟 :行:列 或分隔符，不能把 /tmp/a.txt 误判成 /tmp/a.txt.evil。 */
+function outputMentionsPath(text, candidate) {
+  let at = text.indexOf(candidate)
+  while (at !== -1) {
+    const next = text[at + candidate.length]
+    if (next === undefined || !/[A-Za-z0-9_.-]/.test(next)) return true
+    at = text.indexOf(candidate, at + 1)
+  }
+  return false
+}
+
+export function issueExternalTicket(body, env) {
+  const project = env.projects.ensure(body?.root)
+  const rawPath = typeof body?.path === 'string' ? body.path : ''
+  if (rawPath === '' || rawPath.includes('\0') || rawPath.length > 4096) throw badRequest('path is required')
+  if (!isAbsolute(rawPath)) throw new ApiError('path-invalid', '外部文件路径必须是绝对路径', 400)
+  const target = resolve(rawPath)
+  const output = terminalTextForRoot(project.root)
+  const slashPath = rawPath.replace(/\\/g, '/')
+  const normalizedOutput = output.replace(/\\/g, '/')
+  if (!outputMentionsPath(output, rawPath) && !outputMentionsPath(normalizedOutput, slashPath)) {
+    throw new ApiError('external-not-allowed', '该路径未出现在当前项目的终端输出中', 403)
+  }
+  const store = externalTicketStore()
+  const expiresAt = Date.now() + EXTERNAL_TICKET_TTL_MS
+  const ticket = randomUUID()
+  store.set(ticket, { root: project.root, path: target, expiresAt })
+  while (store.size > EXTERNAL_TICKET_LIMIT) store.delete(store.keys().next().value)
+  return { ticket, path: target, expiresAt }
+}
+
+export function consumeExternalTicket(body, env) {
+  const ticket = typeof body?.ticket === 'string' ? body.ticket : ''
+  if (ticket === '') return false
+  const store = externalTicketStore()
+  const entry = store.get(ticket)
+  if (entry === undefined) return false
+  store.delete(ticket)
+  if (entry.expiresAt <= Date.now()) return false
+  const project = env.projects.ensure(body?.root)
+  return entry.root === project.root && entry.path === resolve(String(body?.path ?? ''))
+}
+
+/** 项目被忘记时终止并移除该 root 下全部终端，避免留下永不退出的孤儿 PTY。 */
+export async function disposeTerminalsForRoot(root) {
+  const store = globalThis.__ideTerminalStore
+  const group = store?.groups?.get(root)
+  if (group === undefined || group.size === 0) return
+  const sessions = [...group.values()]
+  group.clear()
+  store.groups.delete(root)
+  for (const session of sessions) store.sessions?.delete(session)
+  await Promise.allSettled(sessions.map((session) => session.dispose()))
 }
 
 /** 给 promise 加超时：超时后照常返回（不 reject），用于关闭路径兜底。 */
@@ -512,6 +594,16 @@ export function register(router, env) {
         const message = error instanceof Error ? error.message : String(error)
         throw new ApiError('terminal-spawn-failed', `无法启动终端（${shellPath}）：${message.slice(0, 2000)}`, 500)
       }
+      /* project.forget 可能在 await 期间清空并删除分组：此时立即终止新 PTY，避免残留孤儿进程。 */
+      if (disposed || !groups.has(project.root)) {
+        try {
+          Promise.resolve(handle.terminate()).catch(() => {})
+        } catch {
+          /* ignore */
+        }
+        releaseReservation()
+        throw new ApiError('terminal-unavailable', '项目已忘记，终端创建已取消', 409)
+      }
       let session
       try {
         session = new TerminalSession({
@@ -556,6 +648,8 @@ export function register(router, env) {
     await session.dispose()
     return { ok: true }
   })
+
+  router.method('terminal.issueExternalTicket', async (body) => issueExternalTicket(body, env))
 
   /* ── 自检探针：直接走 Live Host 的 subprocess.spawnTerminal，验证真实 PTY ── */
   router.method('terminal.probe', async (body) => {

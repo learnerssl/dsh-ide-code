@@ -3773,7 +3773,7 @@ G.IdeApp = function IdeApp(props) {
     }
     let doc
     if (isTerminalExternal) {
-      doc = await G.api('fs.readExternal', { root, path: absolutePath })
+      doc = await G.api('fs.readExternal', { root, path: absolutePath, ticket: typeof detail.ticket === 'string' ? detail.ticket : '' })
     } else if (isLspExternal) {
       doc = await G.api('lsp.readExternal', { root, path: absolutePath })
     } else {

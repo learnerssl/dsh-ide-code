@@ -170,7 +170,17 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
   document.addEventListener('click', onPointer, true)
   document.addEventListener('pointerdown', onPointer, true)
   try {
-    observer = new MutationObserver(() => scheduleScan(60))
+    /* 经典模式长会话流式输出会持续改 DOM：只有工作区菜单（含删除/重命名）出现时排全量扫描，
+       其余由指针事件触发，避免每秒十几次遍历整个 body。 */
+    observer = new MutationObserver(() => {
+      for (const menu of document.querySelectorAll('[role="menu"]')) {
+        const text = menu.textContent ?? ''
+        if (isDeleteText(text) && /重命名|rename/i.test(text)) {
+          scheduleScan(60)
+          return
+        }
+      }
+    })
     observer.observe(document.body, { childList: true, subtree: true })
   } catch {
     observer = null
