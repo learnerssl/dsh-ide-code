@@ -417,7 +417,7 @@ check('DOM 桥：复用 G.ideShortcutsBlocked', shortcutsSrc.includes('G.ideShor
     const gOnSrc = gBody.slice(gOnFnStart, matchingBrace(gBody, gOnOpen) + 1)
 
     const runScenario = (initial) => {
-      const log = { shortcuts: 0, aiTurns: 0, lsp: 0, modal: 0, workspace: 0 }
+      const log = { shortcuts: 0, aiTurns: 0, lsp: 0, modal: 0, workspace: 0, definition: 0 }
       const fakeWin = {
         handlers: [],
         addEventListener(type, fn) { if (type === 'keydown') this.handlers.push(fn) },
@@ -432,7 +432,8 @@ check('DOM 桥：复用 G.ideShortcutsBlocked', shortcutsSrc.includes('G.ideShor
         shortcutsOpen: initial.shortcuts === true,
         aiTurnsOpen: initial.aiTurns === true,
         lspGuide: initial.lsp ?? null,
-        shellOverlayStateRef: { current: { shortcutsOpen: initial.shortcuts === true, aiTurnsOpen: initial.aiTurns === true, lspGuide: initial.lsp ?? null } },
+        shellOverlayStateRef: { current: { shortcutsOpen: initial.shortcuts === true, aiTurnsOpen: initial.aiTurns === true, lspGuide: initial.lsp ?? null, definitionPicker: initial.definition === true ? { word: 'x' } : null } },
+        definitionPicker: initial.definition === true ? { word: 'x' } : null,
         setModal: () => { log.modal += 1 },
         setModalError: () => {},
         closeWorkspaceDialog: () => { log.workspace += 1 },
@@ -441,6 +442,7 @@ check('DOM 桥：复用 G.ideShortcutsBlocked', shortcutsSrc.includes('G.ideShor
         setShortcutsOpen: (v) => { if (v === false) log.shortcuts += 1; env.shortcutsOpen = v },
         setAiTurnsOpen: (v) => { if (v === false) log.aiTurns += 1; env.aiTurnsOpen = v },
         setLspGuide: (v) => { if (v === null) log.lsp += 1; env.lspGuide = v },
+        setDefinitionPicker: () => { log.definition += 1; env.shellOverlayStateRef.current.definitionPicker = null },
         console,
       }
       const vctx = vm.createContext(env)
@@ -474,6 +476,8 @@ check('DOM 桥：复用 G.ideShortcutsBlocked', shortcutsSrc.includes('G.ideShor
     check('Esc：shortcuts + aiTurns 只关 aiTurns', r.log.aiTurns === 1 && r.log.shortcuts === 0, JSON.stringify(r.log))
     r = runScenario({ shortcuts: true })
     check('Esc：仅 shortcuts 打开时关闭它', r.log.shortcuts === 1, JSON.stringify(r.log))
+    r = runScenario({ definition: true, shortcuts: true })
+    check('Esc：转到定义菜单压在最上层，先关它', r.log.definition === 1 && r.log.shortcuts === 0, JSON.stringify(r.log))
     r = runScenario({ modal: 'm' })
     check('Esc：无上层弹窗时全局仍关闭 Modal', r.log.modal >= 1, JSON.stringify(r.log))
   }

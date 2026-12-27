@@ -960,20 +960,29 @@ function toManifestPath(rel) {
  * 而撤销的顺序是 root 锁 → 路径写锁，持路径锁再取 root 锁会形成锁顺序反转。
  */
 export async function noteUserWrite(root, path) {
-  if (typeof root !== 'string' || root === '' || typeof path !== 'string' || path === '') return
-  try {
-    safeJoin(root, path)
-  } catch {
-    return
+  if (typeof root !== 'string' || root === '') return
+  /* 允许一次记一批：复制/粘贴/上传一批文件时逐个调用会反复抢 root 锁。
+     任何一个路径非法都只跳过它，不影响其余路径。 */
+  const paths = Array.isArray(path) ? path : [path]
+  const valid = []
+  for (const item of paths) {
+    if (typeof item !== 'string' || item === '') continue
+    try {
+      safeJoin(root, item)
+    } catch {
+      continue
+    }
+    valid.push(item)
   }
+  if (valid.length === 0) return
   await withLock(root, async () => {
     const active = (await listManifests(root)).filter((manifest) => manifest.status === 'active')
     for (const manifest of active) {
-      /* 统一路径形态（./、Win 反斜杠）后再比对，避免 noteUserWrite 记为另一个 key 导致撤销覆盖用户保存。 */
-      const canonical = toManifestPath(path)
       const userPaths = Array.isArray(manifest.userPaths) ? manifest.userPaths : []
-      if (userPaths.some((item) => typeof item === 'string' && toManifestPath(item) === canonical)) continue
-      manifest.userPaths = [...userPaths, canonical]
+      const canonical = valid.map((item) => toManifestPath(item))
+      /* 统一路径形态（./、Win 反斜杠）后再比对，避免 noteUserWrite 记为另一个 key 导致撤销覆盖用户保存。 */
+      if (canonical.every((item) => userPaths.some((kept) => typeof kept === 'string' && toManifestPath(kept) === item))) continue
+      manifest.userPaths = [...userPaths, ...canonical.filter((item) => !userPaths.some((kept) => typeof kept === 'string' && toManifestPath(kept) === item))]
       await writeManifest(root, manifest)
     }
   })

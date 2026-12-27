@@ -342,6 +342,20 @@ async function projectOf(env, body) {
   return project.root
 }
 
+/**
+ * 记录「用户在 AI 回合进行中亲自做的文件操作」，让整轮撤销跳过这些路径。
+ * 只调 env.turns（跨模块唯一入口）；turns 内部只取 root 锁，调用点必须已释放路径锁，
+ * 否则构成 root→path 的锁序反转。新建/重命名/复制/粘贴/上传/删除都走这里，
+ * 只记 fs.write 会让用户在这些操作产生的文件被「撤销整轮」静默删掉。
+ */
+async function recordUserWrites(env, root, paths) {
+  const turns = env.turns
+  if (turns === null || typeof turns !== 'object' || typeof turns.noteUserWrite !== 'function') return
+  const list = (Array.isArray(paths) ? paths : [paths]).filter((item) => typeof item === 'string' && item !== '')
+  if (list.length === 0) return
+  await turns.noteUserWrite(root, list).catch(() => undefined)
+}
+
 /* ── 未保存草稿：按项目根隔离，存在用户主目录的独立目录，重启后仍可恢复 ── */
 const DRAFT_MAX_BYTES = 512 * 1024
 function draftDirectory(env) {
@@ -1030,7 +1044,7 @@ export function register(router, env) {
     assertNoWindowsReservedSegment(body.path)
     const absolute = await resolveProjectPath(root, body.path, { create: true })
     /* 新建与保存/重命名/上传共用目标路径锁：否则 open wx 可抢在 rename 的 lstat 判空与 rename 之间写入。 */
-    return withPathLock(absolute, async () => {
+    const created = await withPathLock(absolute, async () => {
       if (body.kind === 'dir') {
         await mkdir(absolute).catch((error) => {
           if (error !== null && typeof error === 'object' && error.code === 'EEXIST') throw new ApiError('exists', '同名目录已存在', 409)
@@ -1045,6 +1059,8 @@ export function register(router, env) {
       await handle.close()
       return { path: relativePath(root, absolute), kind: 'file' }
     })
+    await recordUserWrites(env, root, created.path)
+    return created
   })
 
   router.method('fs.rename', async (body) => {
@@ -1055,7 +1071,7 @@ export function register(router, env) {
     const source = await resolveProjectPath(root, body.path)
     const target = await resolveProjectPath(root, body.nextPath, { create: true })
     /* 源与目标一起按规范键加锁：与 write/replace/create/upload/copy 等串行，避免旧路径被并发保存复活或目标被抢占。 */
-    return withPathLocks([source, target], async () => {
+    const renamed = await withPathLocks([source, target], async () => {
       /* lstat：悬空软链也占着目标名，access 会误判未占用并把它悄悄覆盖成普通文件 */
       const occupied = await lstat(target).then(() => true, (error) => {
         if (error !== null && typeof error === 'object' && error.code === 'ENOENT') return false
@@ -1067,6 +1083,9 @@ export function register(router, env) {
       await fsOps.rename(source, target)
       return { path: relativePath(root, target) }
     })
+    /* 旧路径也要记：撤销整轮时若只认新路径，旧路径会被当成基线缺失而删掉/恢复错位。 */
+    await recordUserWrites(env, root, [relativePath(root, source), renamed.path])
+    return renamed
   })
 
   router.method('fs.delete', async (body) => {
@@ -1074,10 +1093,13 @@ export function register(router, env) {
     dropQuickFiles(root)
     const absolute = await resolveProjectPath(root, body.path)
     if (absolute === root) throw new ApiError('refuse', '不能删除项目根目录', 400)
-    return withPathLock(absolute, async () => {
+    const result = await withPathLock(absolute, async () => {
       await rm(absolute, { recursive: true, force: false })
       return { ok: true }
     })
+    /* 用户在回合中亲手删掉：记录后整轮撤销会跳过它，不会把用户删的文件又恢复回来。 */
+    await recordUserWrites(env, root, relativePath(root, absolute))
+    return result
   })
 
   /**
@@ -1145,6 +1167,7 @@ export function register(router, env) {
         failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
       }
     }
+    await recordUserWrites(env, root, copied.map((item) => item.to))
     return { copied, failed }
   })
 
@@ -1205,6 +1228,7 @@ export function register(router, env) {
     if (copied.length === 0 && failed.length === 0) {
       throw new ApiError('clipboard-empty', '系统剪贴板里没有文件或文件夹', 400)
     }
+    await recordUserWrites(env, root, copied.map((item) => item.to))
     return { copied, failed }
   })
 
@@ -1668,10 +1692,8 @@ export function register(router, env) {
         replacedCount += outcome.count
       }
     }
-    /* 批量替换也是用户亲自改文件：AI 回合进行中撤销时不能静默覆盖。所有路径锁已释放再记。 */
-    if (env.turns !== null && typeof env.turns === 'object' && typeof env.turns.noteUserWrite === 'function') {
-      for (const rel of replacedFiles) await env.turns.noteUserWrite(root, rel).catch(() => undefined)
-    }
+    /* 批量替换也是用户亲自改文件：AI 回合进行中撤销时不能静默覆盖。所有路径锁已释放再记，一批只抢一次 root 锁。 */
+    await recordUserWrites(env, root, replacedFiles)
     return { replacedFiles, replacedCount, failed, scanned: candidates.length, truncated, stale: false }
   })
 
@@ -1843,6 +1865,7 @@ export function register(router, env) {
         await rm(temp, { force: true }).catch(() => undefined)
       }
     }
+    await recordUserWrites(env, root, written.map((item) => item.path))
     return { written, failed }
   })
 
@@ -1852,11 +1875,13 @@ export function register(router, env) {
     dropQuickFiles(root)
     const absolute = await resolveProjectPath(root, body.path)
     if (absolute === root) throw new ApiError('refuse', '不能删除项目根目录', 400)
-    return withPathLock(absolute, async () => {
+    const trashed = await withPathLock(absolute, async () => {
       const info = await lstat(absolute)
       await moveToTrash(absolute)
       return { path: relativePath(root, absolute), kind: info.isDirectory() ? 'dir' : 'file' }
     })
+    await recordUserWrites(env, root, trashed.path)
+    return trashed
   })
 
   /** 在系统文件管理器里显示（macOS Finder / Windows 资源管理器 / Linux 文件管理器）。 */

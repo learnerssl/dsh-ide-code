@@ -207,18 +207,18 @@ async function readySearch(env, initialTree) {
   return { tree: env.h.update(props), treeRef };
 }
 
-// 1. view.total(350) > renderedView.total(150)：确认框与替换载荷必须按渲染上限走，不能静默 return。
+// 1. view.total(350) > renderedView.total(150)：确认框与替换载荷按完整 view 走，渲染上限只截 DOM。
 {
   const env = mountComponent(COMPONENT, 'SearchPanel');
   env.replaces = [];
   const { tree } = await readySearch(env, bigTree());
   buttonOf(tree, 'search.replaceAll').props.onClick();
   env.h.flush(); let next = env.h.update(props);
-  check('确认框数量来自 renderedView 而非未截断 view', textOf(next).includes('"count":150,"files":1'), textOf(next).slice(0, 300));
+  check('确认框数量来自完整 view 而非渲染上限', textOf(next).includes('"count":350,"files":2'), textOf(next).slice(0, 300));
   buttonOf(next, 'search.confirmYes').props.onClick();
   await tick(); await tick(); env.h.flush(); env.h.update(props);
   check('大结果点击全部替换必须实际调用 fs.replace', env.replaces.length === 1, JSON.stringify(env.replaces));
-  check('替换载荷受渲染上限约束', env.replaces.length === 1 && env.replaces[0].paths.length === 1 && env.replaces[0].paths[0] === 'src/a.js' && env.replaces[0].maxReplacements === 150, JSON.stringify(env.replaces));
+  check('替换载荷覆盖完整结果集', env.replaces.length === 1 && env.replaces[0].paths.length === 2 && env.replaces[0].maxReplacements === 350, JSON.stringify(env.replaces));
 }
 
 // 2. 确认框停留期间忽略项变化：不能沿用旧确认数。

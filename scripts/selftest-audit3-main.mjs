@@ -36,7 +36,7 @@ const assignedFn = (src, marker, name, stubs) => {
   ], total: 7 }
   const out = limit(view, 2, 5)
   check('渲染预算不足时整文件丢弃，不留半截文件', out.files.length === 2 && out.files.some((f) => f.path === 'b.ts') === false && out.total === 3, JSON.stringify(out))
-  check('确认框计数取 renderedView', /count:\s*renderedView\?\.total\b/.test(panels) && /files:\s*\(renderedView\?\.files\s*\?\?\s*\[\]\)\.length/.test(panels))
+  check('确认框计数取完整 view，替换也按完整结果集', /count:\s*view\.total\b/.test(panels) && /files:\s*view\.files\.length/.test(panels) && /view\.total\s*!==\s*pending\.count/.test(panels))
   check('applyReplace 不吞 truncated', /value\?\.truncated\s*===\s*true/.test(panels) && /setReplaceError\(/.test(panels))
 }
 

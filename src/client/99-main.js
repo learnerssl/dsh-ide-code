@@ -363,6 +363,9 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
       abortStream = G.stream('open.watch', {}, (event) => {
         if (event === null || event === undefined) return
         if (event.type === 'pending') void handlePending(event)
+        /* Host 没有可用的文件管理器集成时发 unsupported 并主动结束流：
+           这里必须停止重连，否则会每 1.5s 重开一次流、反复读 pending 文件。 */
+        else if (event.type === 'unsupported') stopped = true
         else if (event.type === 'error') scheduleReconnect()
       }, () => scheduleReconnect())
       log('open-with stream connected')

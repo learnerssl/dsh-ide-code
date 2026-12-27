@@ -802,17 +802,18 @@ G.Explorer = function Explorer(props) {
           event.preventDefault()
           event.stopPropagation()
           containerRef.current?.focus?.()
-          const currentIndex = currentSelection === null ? -1 : entryRows.findIndex((row) => row.path === currentSelection.path)
+          /* 行对象是 explorerBuildRows 的行：路径/类型挂在 row.entry 上，读 row.path 永远是 undefined。 */
+          const currentIndex = currentSelection === null ? -1 : entryRows.findIndex((row) => row.entry.path === currentSelection.path)
           const step = event.key === 'ArrowDown' ? 1 : -1
           const nextIndex = event.key === 'Home' ? 0
             : event.key === 'End' ? entryRows.length - 1
             : Math.max(0, Math.min(entryRows.length - 1, (currentIndex < 0 ? (step > 0 ? -1 : entryRows.length) : currentIndex) + step))
           const nextRow = entryRows[nextIndex]
           setMulti([])
-          setSelected({ path: nextRow.path, kind: nextRow.kind })
+          setSelected({ path: nextRow.entry.path, kind: nextRow.entry.kind })
           const body = bodyRef.current
           if (body !== null && body !== undefined) {
-            const flatIndex = flatRows.findIndex((row) => row.type === 'entry' && row.path === nextRow.path)
+            const flatIndex = flatRows.findIndex((row) => row.type === 'entry' && row.entry.path === nextRow.entry.path)
             const top = Math.max(0, flatIndex) * 24
             const viewTop = Number(body.scrollTop) || 0
             const viewH = Number(body.clientHeight) || 0
@@ -1265,17 +1266,18 @@ G.SearchPanel = function SearchPanel(props) {
     if (!canReplace || view === null) return
     setReplaceError('')
     /* 确认框必须绑定发起时的完整请求：工作区/查询/替换词在确认前变化都不能改用它 */
+    /* 确认与替换都取完整 view，不取 renderedView：渲染上限只截 DOM，断言「全部替换仍作用于所有结果」必须兑现。
+       host 已封顶 200 文件 / 500 匹配，超限的批次会被 search.truncated 单独提示。 */
     setConfirming({
-      count: renderedView?.total ?? 0,
-      files: (renderedView?.files ?? []).length,
+      count: view.total,
+      files: view.files.length,
       payload: {
         root,
         query: query.trim(),
         replacement,
         options: { caseSensitive, regex, wholeWord, preserveCase, include: includeText, exclude: excludeText },
-        /* 确认框只授权用户看得见的匹配：渲染结果已被截掉的文件和匹配不能被批量改掉。 */
-        paths: (renderedView?.files ?? []).map((file) => file.path),
-        maxReplacements: renderedView?.total ?? 0,
+        paths: view.files.map((file) => file.path),
+        maxReplacements: view.total,
         /* 面板上被「忽略」的匹配不能被替换，否则确认数 ≠ 实际改动数 */
         dismissed: [...ignored],
       },
@@ -1299,8 +1301,8 @@ G.SearchPanel = function SearchPanel(props) {
       || !payload.dismissed.every((key) => ignored.has(key))
     if (changed) return
     /* 确认框停留期间结果被新搜索/条件变化作废，或结果数量已变：不能沿用旧确认数。
-       count/files 与载荷同源 renderedView，未截断的 view 会因渲染上限必然不相等。 */
-    if (!canReplace || view === null || renderedView === null || renderedView.total !== pending.count || renderedView.files.length !== pending.files) return
+       count/files 与载荷同源 view（完整结果集），不能用 renderedView 比较，否则渲染上限必然不等。 */
+    if (!canReplace || view === null || view.total !== pending.count || view.files.length !== pending.files) return
     void applyReplace(payload)
   }
   const replaceFile = (file) => {
@@ -1529,6 +1531,8 @@ G.SearchPanel = function SearchPanel(props) {
               event.preventDefault()
               void runSearch(query)
             } else if (event.key === 'Escape') {
+              /* 输入法合成中的 Esc 是取消候选词，不是「清空并失焦」：吞掉会毁掉用户正在打的词。 */
+              if (G.isImeEnter(event)) return
               event.preventDefault()
               setQuery('')
               inputRef.current?.blur?.()
@@ -2390,7 +2394,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                     staged: true,
                     onResolve: change.conflict === true ? () => setConflict(changeWithRepo(change)) : undefined,
                     onOpen: () => props.onOpenDiff?.(changeWithRepo(change)),
-                    onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange }),
+                    /* stagedSide 记录菜单来自哪一列：部分暂存的文件同一 change 会同时进两列，只看 change.staged 会给「未暂存」那一行出「取消暂存」。 */
+                    onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange, stagedSide: true }),
                     onAction: change.conflict === true ? undefined : () => void act(async () => G.api('git.unstage', { root, repo: repoParam, paths: [change.path] })),
                     actionLabel: t('git.unstage'),
                     actionIcon: 'minus',
@@ -2404,7 +2409,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                     pending,
                     onResolve: change.conflict === true ? () => setConflict(changeWithRepo(change)) : undefined,
                     onOpen: () => props.onOpenDiff?.(changeWithRepo(change)),
-                    onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange }),
+                    onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange, stagedSide: false }),
                     /* 冲突条目是 unmerged pathspec：git restore/checkout 都会拒绝，只留冲突解决入口。 */
                     onRevert: change.conflict === true ? undefined : () => {
                       if (change.untracked === true
@@ -2533,7 +2538,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
             onMouseDown: (event) => event.stopPropagation(),
           },
           h(G.MenuItem, { icon: 'code', label: t('git.viewDiff'), onClick: menuAction(() => props.onOpenDiff?.(changeWithRepo(rowMenu.change))) }),
-          rowMenu.change.staged === true
+          rowMenu.stagedSide === true
             ? h(G.MenuItem, {
                 icon: 'minus',
                 label: t('git.unstage'),
@@ -2550,7 +2555,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                 label: t('git.stage'),
                 onClick: menuAction(() => void act(async () => { await G.api('git.stage', { root, repo: repoParam, paths: [rowMenu.change.path] }) })),
               }),
-          rowMenu.change.staged !== true && rowMenu.change.conflict !== true
+          rowMenu.stagedSide !== true && rowMenu.change.conflict !== true
             ? h(G.MenuItem, {
                 icon: 'undo',
                 label: rowMenu.change.untracked === true ? t('git.deleteUntrackedFile') : t('git.discardFile'),

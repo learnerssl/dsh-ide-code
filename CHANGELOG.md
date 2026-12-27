@@ -8,6 +8,14 @@
 
 ### 修复
 
+- **Host（第四轮审计）**：AI 回合进行中用户亲手新建/重命名/复制/粘贴/上传/删除的文件现在都会记进 `userPaths`，「撤销整轮」不再静默删掉这些文件或把旧路径恢复错位（此前只记 `fs.write` 与批量替换）。批量替换一次只抢一把 root 锁。
+- **Host**：Emmet 展开接受 `body[contenteditable]` 触发的输入事件（无 `keydown` 的软件键盘/输入法回车不再展开失败）；括号折叠把标签内 `>`、`=>` 视为箭头而非括号，`<div a={b}>` 尾部不再被误当未闭合标签。
+- **Host**：补全 `documentation` 对象统一拍平；`highlightMarkdown` 的 XSS 白名单补 `mark/hljs` 类与 `data-*` 属性。
+- **客户端**：文件树方向键/Home/End 选中读到 `row.entry`（此前写进 `{path: undefined}`，Enter/F2/Delete 全部失效）；搜索面板 IME 合成中的 Esc 不再清空查询。
+- **客户端**：暂存/工作树 diff 与 Git 面板右键菜单按「来自哪一列」判断动作，部分暂存文件（`MM`/`AM`）不再被下一次刷新关掉工作树 diff、也不再在未暂存行显示「取消暂存」。
+- **客户端**：diff 工具栏的「还原文件」先确认（`git restore` 在 IDE 内不可撤销）；「全部替换」按完整结果集授权与替换，不再只覆盖渲染上限内的 100 文件/300 匹配。
+- **客户端**：转到定义的多结果菜单进入 Esc 层级并聚焦首项；标签栏活动标签自动滚入视口，方向键切换且只保留一个 Tab 停靠点；Quick Open 缓存随文件树变化立即失效；`open.watch` 收到 `unsupported` 后停止重连（此前每 1.5s 重开一次流）。
+
 - **Host（第三轮审计）**：未知异常的 `message` 不再原样下发（`fs.stat` 等 ENOENT/EACCES 会带绝对路径，404 变 500），统一 `内部错误` 并写 Host 日志；静态资源写到一半出错改 `res.destroy()`，客户端能看到失败而不是把截断内容当完整文件；`decodeUriPath` 移进 API/`/asset` 的 `try`，`%zz` 这类越界请求恢复插件自己的 400 JSON 契约。`/asset` 的 vendor 文件按 realpath 复核，软链不能指到包外。
 - **Host**：终端输出 SSE 的 `Access-Control-Allow-Origin` 从前缀放行改为精确放行 `dsh-app://app`（`dsh-app://evil` 这类同前缀来源不再能读票据 URL）。
 - **Host**：「打开方式」的 AppleScript 每次不再清空 pending 文件（冷启动/第二次请求不再抹掉上一次），读取侧按路径去重；HTML 正文里 `Hello.`、`Text` 这类句尾/大写单词不再被 Emmet 展开成标签（jsx/tsx 的组件名照旧展开）；PHP 7.3+ 的 `LABEL);`、`LABEL, 1)` heredoc 收尾能正确结束，不再把正文当代码。

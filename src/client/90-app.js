@@ -228,8 +228,8 @@ G.IdeApp = function IdeApp(props) {
   const [aiTurnsOpen, setAiTurnsOpen] = useState(false)
   const [lspGuide, setLspGuide] = useState(null)
   /* 更上层弹窗的 Esc 监听常驻在 App 挂载时注册，用 ref 读最新打开状态，避免重新注册落到 G.Modal 之后 */
-  const shellOverlayStateRef = useRef({ shortcutsOpen: false, aiTurnsOpen: false, lspGuide: null })
-  shellOverlayStateRef.current = { shortcutsOpen, aiTurnsOpen, lspGuide }
+  const shellOverlayStateRef = useRef({ shortcutsOpen: false, aiTurnsOpen: false, lspGuide: null, definitionPicker: null })
+  shellOverlayStateRef.current = { shortcutsOpen, aiTurnsOpen, lspGuide, definitionPicker }
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => (typeof G.onboarding?.dismissed === 'function' ? G.onboarding.dismissed() : false))
   /* 保存流水线两个开关（整理 / 自检）：状态栏可点，偏好存 localStorage */
   const [pipelinePrefs, setPipelinePrefs] = useState(() => (typeof G.savePipeline?.read === 'function' ? G.savePipeline.read() : { format: true, lint: true }))
@@ -240,6 +240,8 @@ G.IdeApp = function IdeApp(props) {
   /* 编辑器显示偏好（字号 / 自动换行 / Tab 宽度）：状态栏点开弹层修改，存 localStorage */
   const [editorPrefs, setEditorPrefs] = useState(() => (typeof G.editorPrefs?.read === 'function' ? G.editorPrefs.read() : { fontSize: 13, wordWrap: false, tabSize: null }))
   const [definitionPicker, setDefinitionPicker] = useState(null)
+  const definitionPickerRef = useRef(null)
+  const tabsStripRef = useRef(null)
   /* ⌘P / ⌘⇧P / ⌥⇧T 共用的选择器状态：{ kind, items, loading } */
   const [picker, setPicker] = useState(null)
   const taskPickerSeqRef = useRef(0)
@@ -802,7 +804,9 @@ G.IdeApp = function IdeApp(props) {
     if (project === null || project.isGit !== true || gitStatus === null) return
     const changes = Array.isArray(gitStatus.changes) ? gitStatus.changes : []
     const stagedPaths = new Set(changes.filter((item) => item?.staged === true).map((item) => item.path))
-    const unstagedPaths = new Set(changes.filter((item) => item?.staged !== true).map((item) => item.path))
+    /* host 对部分暂存文件同时给出 staged:true 与 unstaged:true：只看 staged 会把「仍留在工作树」的误判成已无改动，
+       打开的工作树 diff 会在下一次刷新被静默关掉。 */
+    const unstagedPaths = new Set(changes.filter((item) => item?.staged !== true || item?.unstaged === true).map((item) => item.path))
     const current = tabsRef.current ?? []
     const kept = current.filter((tab) => {
       if (tab === null || tab === undefined || tab.kind !== 'diff') return true
@@ -2952,6 +2956,8 @@ G.IdeApp = function IdeApp(props) {
     const gitPath = typeof diff.gitPath === 'string' ? diff.gitPath : ''
     if (gitPath === '') return
     const repo = typeof diff.gitRepo === 'string' && diff.gitRepo !== '' ? diff.gitRepo : undefined
+    /* git.discard 对已跟踪文件是 git restore --worktree，IDE 内无法撤回：与相邻的弃块/全部丢弃保持一致，先确认。 */
+    if (window.confirm(t('diff.revertFileConfirm')) !== true) return
     const identity = initial.identity
     const diffKey = initial.diffKey
     const sameTab = () => G.projectRoot === root && sessionGenerationRef.current === generation
@@ -3438,6 +3444,9 @@ G.IdeApp = function IdeApp(props) {
 
   /* ── 文件操作（新建 / 重命名 / 删除） ──────────────────────────────── */
   const afterTreeChange = useCallback(() => {
+    /* 文件树变了（新建/重命名/删除/粘贴）就作废 Quick Open 的 30s 文件缓存：
+       否则刚建的文件 Cmd+P 搜不到，已删的文件还在列表里。 */
+    pickerFilesRef.current = { at: 0, root: '', files: null }
     setRefreshToken((token) => token + 1)
     setGitRefreshToken((token) => token + 1)
     void refreshGit()
@@ -4576,7 +4585,9 @@ G.IdeApp = function IdeApp(props) {
       if (event.key !== 'Escape') return
       const open = shellOverlayStateRef.current
       let closeLayer = null
-      if (open.lspGuide !== null) closeLayer = () => setLspGuide(null)
+      /* 转到定义的多结果菜单也是浮层：没有这一层，Esc 会穿透到下层把编辑器/面板一起关掉。 */
+      if (open.definitionPicker !== null) closeLayer = () => setDefinitionPicker(null)
+      else if (open.lspGuide !== null) closeLayer = () => setLspGuide(null)
       else if (open.aiTurnsOpen === true) closeLayer = () => setAiTurnsOpen(false)
       else if (open.shortcutsOpen === true) closeLayer = () => setShortcutsOpen(false)
       if (closeLayer === null) return
@@ -4588,6 +4599,20 @@ G.IdeApp = function IdeApp(props) {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
+
+  /* 活动标签滚动到可见区：标签一多，Cmd+P 打开的新标签会停在视口外，用户以为没打开。 */
+  useEffect(() => {
+    if (activePath === null) return
+    const active = tabsStripRef.current?.querySelector?.('[data-active]')
+    active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [activePath])
+
+  /* 转到定义多结果菜单：打开时把焦点给第一项，键盘才能直接选中；菜单项默认 tabIndex=-1 靠这一步进入。 */
+  useEffect(() => {
+    if (definitionPicker === null) return
+    const first = definitionPickerRef.current?.querySelector?.('.ide-menu-item')
+    if (typeof first?.focus === 'function') first.focus()
+  }, [definitionPicker])
 
   /* 快捷键弹窗焦点：打开时移入弹窗并循环 Tab，关闭时还给原来的控件。 */
   useEffect(() => {
@@ -4795,7 +4820,7 @@ G.IdeApp = function IdeApp(props) {
       ? null
       : h(
           'div',
-          { className: 'ide-tabs', role: 'tablist' },
+          { ref: tabsStripRef, className: 'ide-tabs', role: 'tablist' },
           navButtons,
           ...tabs.map((tab) =>
             h(
@@ -4806,13 +4831,30 @@ G.IdeApp = function IdeApp(props) {
                 'data-active': activePath === tab.path ? '' : undefined,
                 role: 'tab',
                 'aria-controls': 'ide-editor-host',
-                tabIndex: 0,
+                /* 漫游 tabindex：只有活动标签进 Tab 序列，方向键在标签间移动，否则每两个标签就多两个 Tab 停靠点。 */
+                tabIndex: activePath === tab.path ? 0 : -1,
                 'aria-selected': activePath === tab.path ? 'true' : 'false',
                 title: tab.title !== undefined && tab.title !== null ? tab.title : tab.path,
                 'data-preview': tab.preview === true ? '' : undefined,
                 onClick: () => handleSelectTab(tab.path),
                 onKeyDown: (event) => {
                   if (event.target !== event.currentTarget) return
+                  if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                    event.preventDefault()
+                    const index = tabs.findIndex((item) => item.path === tab.path)
+                    if (index < 0 || tabs.length < 2) return
+                    const step = event.key === 'ArrowRight' ? 1 : -1
+                    const next = tabs[(index + step + tabs.length) % tabs.length]
+                    handleSelectTab(next.path)
+                    /* DOM 重排后活动节点换了 tabIndex：显式把焦点交给它，键盘才能继续走 */
+                    const raf = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+                      ? window.requestAnimationFrame.bind(window)
+                      : null
+                    const focusActive = () => tabsStripRef.current?.querySelector?.('[data-active]')?.focus?.()
+                    if (raf === null) focusActive()
+                    else raf(focusActive)
+                    return
+                  }
                   if (event.key !== 'Enter' && event.key !== ' ') return
                   event.preventDefault()
                   handleSelectTab(tab.path)
@@ -5436,6 +5478,9 @@ G.IdeApp = function IdeApp(props) {
           h(
             'div',
             {
+              ref: definitionPickerRef,
+              role: 'menu',
+              'aria-label': t('editor.gotoDefinition'),
               className: 'ide-menu',
               style: {
                 position: 'fixed',

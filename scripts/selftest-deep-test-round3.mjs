@@ -63,7 +63,7 @@ check('cmd.exe 调用启用命令扩展并关闭延迟展开',
 check('lint 的 docker 调用统一走 resolveExecutable',
   lintSrc.includes("resolveExecutable('docker')") &&
   !/spawn(?:Sync)?\('docker',/.test(lintSrc) &&
-  (lintSrc.match(/dockerBin\(\)/g) ?? []).length >= 8,
+  (lintSrc.match(/dockerBin\(\)/g) ?? []).length >= 3,
   `dockerBin() 调用数 ${(lintSrc.match(/dockerBin\(\)/g) ?? []).length}`)
 
 /* ── 5. PHP 语法错误不误报 Docker 不可用（行为断言） ──────────────────────── */

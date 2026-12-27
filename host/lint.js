@@ -584,16 +584,16 @@ let sweptOrphans = false
 /**
  * 清掉已退出 Host 留下的孤儿 lint 容器：只回收带本工具 label、且记录的所有者 PID 已不存在的容器，
  * 不碰并行运行的另一个 Host 实例（它的 PID 仍存活）。看不清归属的容器保持不动。
+ * 全部改用异步子进程：这些 docker 调用最长可达 20s，同步版会冻住 Host 事件循环，
+ * 第一次 PHP 诊断时整个 IDE（RPC/终端流）一起卡住。
  */
-function sweepOrphanContainers() {
+async function sweepOrphanContainers() {
   try {
-    const listed = spawnSyncExternal(dockerBin(), ['ps', '-aq', '--filter', `label=${PHP_CONTAINER_LABEL}`], { encoding: 'utf8', timeout: 5000 })
-    if (listed.status !== 0) return
-    const ids = String(listed.stdout ?? '').trim().split(/\s+/).filter((id) => id !== '')
+    const listed = await runDocker(['ps', '-aq', '--filter', `label=${PHP_CONTAINER_LABEL}`], 5000)
+    const ids = String(listed ?? '').trim().split(/\s+/).filter((id) => id !== '')
     for (const id of ids) {
-      const owner = spawnSyncExternal(dockerBin(), ['inspect', '-f', '{{.Config.Labels.ide_host_pid}}', id], { encoding: 'utf8', timeout: 3000 })
-      if (owner.status !== 0) continue
-      const pid = Number(String(owner.stdout ?? '').trim())
+      const owner = await runDocker(['inspect', '-f', '{{.Config.Labels.ide_host_pid}}', id], 3000)
+      const pid = Number(String(owner ?? '').trim())
       if (!Number.isInteger(pid) || pid <= 0) continue
       let alive = true
       try {
@@ -602,53 +602,74 @@ function sweepOrphanContainers() {
         alive = error?.code === 'EPERM'
       }
       if (alive) continue
-      spawnSyncExternal(dockerBin(), ['rm', '-f', id], { timeout: 10_000 })
+      await runDocker(['rm', '-f', id], 10_000)
     }
   } catch {
     /* Docker 不可用或权限不足：不阻塞本次 lint */
   }
 }
 
-function containerRunning() {
-  try {
-    const result = spawnSyncExternal(dockerBin(), ['inspect', '-f', '{{.State.Running}}', PHP_CONTAINER], { encoding: 'utf8', timeout: 3000 })
-    return result.status === 0 && String(result.stdout).trim() === 'true'
-  } catch {
-    return false
-  }
+/**
+ * 异步 docker 调用：走 spawnExternal 保留 Windows .cmd 包装，失败/超时一律返回空串，
+ * 由调用方按「不可用」处理。
+ */
+async function runDocker(args, timeout) {
+  return await new Promise((resolve) => {
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    try {
+      const child = spawnExternal(dockerBin(), args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+      const chunks = []
+      const timer = setTimeout(() => {
+        try { child.kill('SIGKILL') } catch { /* 已退出 */ }
+      }, timeout)
+      child.stdout?.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+      child.on('error', () => { clearTimeout(timer); finish('') })
+      child.on('close', (code) => {
+        clearTimeout(timer)
+        finish(code === 0 ? Buffer.concat(chunks).toString('utf8') : '')
+      })
+    } catch {
+      finish('')
+    }
+  })
 }
 
-/** 起常驻容器（已在跑就复用）。同步起 + 短暂等就绪，避免第一次保存时 exec 打空。 */
-function ensurePhpContainer() {
+async function containerRunning() {
+  const out = await runDocker(['inspect', '-f', '{{.State.Running}}', PHP_CONTAINER], 3000)
+  return out !== undefined && String(out).trim() === 'true'
+}
+
+/** 起常驻容器（已在跑就复用）。异步起 + 短暂等就绪，避免第一次保存时 exec 打空。 */
+async function ensurePhpContainer() {
   if (phpContainerState === 'ready') return true
   if (sweptOrphans !== true) {
     sweptOrphans = true
-    sweepOrphanContainers()
+    await sweepOrphanContainers()
   }
   if (phpContainerState === 'starting' && Date.now() - phpContainerStartedAt < 10_000) return false
-  if (containerRunning()) {
+  if (await containerRunning()) {
     phpContainerState = 'ready'
     return true
   }
   phpContainerState = 'starting'
   phpContainerStartedAt = Date.now()
-  const start = () => spawnSyncExternal(dockerBin(), [
+  const start = () => runDocker([
     'run', '-d', '--rm', '--name', PHP_CONTAINER, '--label', PHP_CONTAINER_LABEL, '--label', `ide_host_pid=${process.pid}`,
     '--network', 'none', '--memory', '256m',
     '--entrypoint', 'sh', PHP_IMAGE, '-c', 'while true; do sleep 3600; done',
-  ], { encoding: 'utf8', timeout: 20_000 })
-  try {
-    let started = start()
-    if (started.status !== 0) {
-      /* 同名残留只可能是本实例上一次异常启动留下的：只清自己的名字，再重建一次。 */
-      spawnSyncExternal(dockerBin(), ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })
-      started = start()
-    }
-    if (started.status !== 0) {
-      phpContainerState = 'unknown'
-      return false
-    }
-  } catch {
+  ], 20_000)
+  let started = await start()
+  if (started === undefined) {
+    /* 同名残留只可能是本实例上一次异常启动留下的：只清自己的名字，再重建一次。 */
+    await runDocker(['rm', '-f', PHP_CONTAINER], 5000)
+    started = await start()
+  }
+  if (started === undefined) {
     phpContainerState = 'unknown'
     return false
   }
@@ -680,14 +701,12 @@ if (!exitHook.registered) {
   process.once('exit', () => exitHook.stop())
 }
 
-function runPhpLint(content) {
+async function runPhpLint(content) {
+  if (dockerUnavailable()) return { diagnostics: [], complete: false }
+  /* 容器准备最长几十秒：必须在进入同步请求路径前 await，否则会冻住整个 Host 事件循环。 */
+  const persistent = (await ensurePhpContainer()) === true
   return new Promise((resolvePromise) => {
-    if (dockerUnavailable()) {
-      resolvePromise({ diagnostics: [], complete: false })
-      return
-    }
     let child
-    const persistent = ensurePhpContainer() === true
     const args = persistent
       ? ['exec', '-i', PHP_CONTAINER, 'php', '-l']
       /* 常驻容器起不来（镜像没拉、docker 刚重启）时回落到一次性容器，行为与以前一致 */

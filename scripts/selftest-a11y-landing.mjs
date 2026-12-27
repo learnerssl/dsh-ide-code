@@ -148,7 +148,7 @@ const mockG = () => ({
   const code = enclosingCall(appSrc, "className: 'ide-tabs'")
   const tabs = [{ path: 'a.php', title: 'a' }, { path: 'b.php', title: 'b' }]
   const node = evalExpr(code, {
-    h, t, G: mockG(), tabs, navButtons: null, activePath: 'a.php', problems: {},
+    h, t, G: mockG(), tabs, navButtons: null, activePath: 'a.php', problems: {}, tabsStripRef: { current: null },
     handleSelectTab: () => {}, pinTab: () => {}, setTabMenu: () => {},
   })
   check('标签容器 role=tablist', node.props.role === 'tablist', String(node.props.role))

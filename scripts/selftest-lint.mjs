@@ -217,7 +217,7 @@ try {
 
   const lintSrc = readFileSync(join(dirname(self), '..', 'host', 'lint.js'), 'utf8')
   const syncDockerCalls = lintSrc.match(/spawnSyncExternal\(dockerBin\(\)/g) ?? []
-  check('lint 的 Docker 同步调用经 Windows .cmd 安全封装', syncDockerCalls.length === 7 && /spawnExternal\(dockerBin\(\)/.test(lintSrc), `sync=${syncDockerCalls.length}`)
+  check('lint 的 Docker 调用经 Windows .cmd 安全封装', syncDockerCalls.length === 1 && /spawnExternal\(dockerBin\(\)/.test(lintSrc) && /async function runDocker/.test(lintSrc), `sync=${syncDockerCalls.length}`)
 
   console.log(`\n${passed} passed, ${failed} failed`)
   if (failed > 0) process.exitCode = 1

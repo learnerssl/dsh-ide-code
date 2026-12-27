@@ -97,7 +97,7 @@ function check(name, cond, detail) {
   check('85-shortcuts macOS 不抢占 ⌘⇧`', read('src/client/85-shortcuts.js').includes("return mac === true ? null : 'newTerminal'"))
   const panelsSrc = read('src/client/50-panels.js')
   check('50-panels 冲突行不渲染行内还原', panelsSrc.includes('onRevert: change.conflict === true ? undefined :'))
-  check('50-panels 冲突行不渲染右键还原', panelsSrc.includes('rowMenu.change.staged !== true && rowMenu.change.conflict !== true'))
+  check('50-panels 冲突行不渲染右键还原', panelsSrc.includes('rowMenu.stagedSide !== true && rowMenu.change.conflict !== true'))
   check('00-core 不再保留失效的打开完整对话文案', !read('src/client/00-core.js').includes("'dock.fullConversation'"))
   check('README 不再宣称不存在的打开完整对话入口', !read('README.md').includes('打开完整对话'))
 }
