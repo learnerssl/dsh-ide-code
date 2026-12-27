@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const editorSrc = readFileSync(join(ROOT, 'src/client/20-editor.js'), 'utf8')
-const appSrc = readFileSync(join(ROOT, 'src/client/90-app.js'), 'utf8')
+const appSrc = readFileSync(join(ROOT, 'src/client/89-app-helpers.js'), 'utf8') + readFileSync(join(ROOT, 'src/client/90-app.js'), 'utf8')
 const termSrc = readFileSync(join(ROOT, 'src/client/30-terminal.js'), 'utf8')
 const dockSrc = readFileSync(join(ROOT, 'src/client/60-dock.js'), 'utf8')
 

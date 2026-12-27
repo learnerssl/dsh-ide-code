@@ -53,6 +53,37 @@ check('未直接 append 到 document.body', !/document\.body\.append/.test(termi
 check('未修改 props.height', !/props\.height\s*=(?!=)/.test(terminalSource))
 check('注册 G.TerminalPane', /G\.TerminalPane\s*=\s*function\s+TerminalPane/.test(terminalSource))
 
+/* pendingOutput 截断：退到换行边界，不把保留段从任意字节开始（半截 CSI 会花屏） */
+{
+  const marker = 'function ideTermTrimPendingOutput(text, limit) {'
+  const start = terminalSource.indexOf(marker)
+  check('30-terminal.js 有 pendingOutput 截断助手', start >= 0)
+  if (start >= 0) {
+    let depth = 0
+    let end = -1
+    for (let i = terminalSource.indexOf('{', start); i < terminalSource.length; i += 1) {
+      if (terminalSource[i] === '{') depth += 1
+      else if (terminalSource[i] === '}') {
+        depth -= 1
+        if (depth === 0) { end = i; break }
+      }
+    }
+    const fnSrc = terminalSource.slice(start, end + 1)
+    const trim = vm.runInNewContext(`${fnSrc}; ideTermTrimPendingOutput`, {})
+    const limit = 4096
+    const short = 'short\noutput'
+    check('未超上限时原样返回', trim(short, limit) === short)
+    /* 超限文本：唯一换行落在窗口内部，截断必须从该换行之后开始，且长度不超上限 */
+    const filler = 'x'.repeat(6000)
+    const text = `${filler}\n\x1b[1;32mAFTER-NEWLINE\x1b[0m\n`
+    const out = trim(text, limit)
+    check('超上限时从最近的换行之后开始保留', out.startsWith('\x1b[1;32mAFTER-NEWLINE') && out.length <= limit, JSON.stringify(out.slice(0, 40)))
+    check('保留段仍是原文本的后缀（不破坏内容）', text.endsWith(out))
+    const singleLine = 'y'.repeat(9000)
+    check('无换行时硬切仍是有界后缀', trim(singleLine, limit) === singleLine.slice(-limit))
+  }
+}
+
 /* 终端与面板回归断言 */
 check('TerminalPane assets 携带 SearchAddon', /setAssets\(\{ status: 'ready', Terminal: value\.Terminal, FitAddon: value\.FitAddon, SearchAddon: value\.SearchAddon/.test(terminalSource))
 check('addon-search 失败只禁用查找', terminalSource.includes('SearchCtor = null')
@@ -685,7 +716,7 @@ console.log('任务输出发送目标校验')
 console.log('外部终端链接一次性票据接线')
 {
   const termSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
-  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/client/89-app-helpers.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   check('终端点击先向 Host 申请外部文件票据并透传 ticket',
     termSource.includes("G.api('terminal.issueExternalTicket'") && termSource.includes('ticket,\n                })'),
     '30-terminal.js')

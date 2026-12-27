@@ -73,7 +73,7 @@ try {
     && discard.indexOf('const realRoot =') < discard.indexOf('for (const { gitPath, path } of requested)')
     && (clean.match(/const realRoot = await realpath\(ctx\.apiBase\)/g) ?? []).length === 1
     && clean.indexOf('const realRoot =') < clean.indexOf('for (const gitPath of untracked)'))
-  const appSrc = read('src/client/90-app.js')
+  const appSrc = read('src/client/89-app-helpers.js') + read('src/client/90-app.js')
   check('App 行号用 useMemo 单次数换行而非 split',
     !/String\(activeTab\.content \?\? ''\)\.split\('\\n'\)/.test(appSrc)
     && /content\.charCodeAt\(i\) === 10/.test(appSrc)

@@ -21,11 +21,11 @@
  *            { type:'exit', code, signal? } / { type:'error', message }
  *   offset 是该段文本在终端输出流中的绝对 UTF-8 字节偏移，客户端据此校准 since。
  */
-import { chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, writeSync } from 'node:fs'
+import { appendLogLine } from './log-file.js'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { ApiError, badRequest, parseWsJson, wsJson } from './context.js'
+import { ApiError, missingArgument, parseWsJson, wsJson } from './context.js'
 import {
   clampInteger,
   defaultShellPath,
@@ -51,31 +51,11 @@ const DEBUG_LOG_DIR = join(homedir(), '.dsh', 'ide-code', 'logs')
 const DEBUG_LOG_PATH = join(DEBUG_LOG_DIR, 'ide-code-debug.log')
 function debugLog(...parts) {
   if (process.env.DEBUG_LOG !== '1' && process.env.DEBUG_LOG !== 'true' && process.env.IDE_CODE_DEBUG !== '1') return
-  try {
-    mkdirSync(DEBUG_LOG_DIR, { recursive: true, mode: 0o700 })
-    const dirInfo = lstatSync(DEBUG_LOG_DIR)
-    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return
-    chmodSync(DEBUG_LOG_DIR, 0o700)
-    try {
-      const fileInfo = lstatSync(DEBUG_LOG_PATH)
-      if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) return
-    } catch (error) {
-      if (error?.code !== 'ENOENT') return
-    }
-    const line = `[${new Date().toISOString()}] ${parts
-      .map((part) => (typeof part === 'string' ? part : JSON.stringify(part)))
-      .join(' ')}
+  const line = `[${new Date().toISOString()}] ${parts
+    .map((part) => (typeof part === 'string' ? part : JSON.stringify(part)))
+    .join(' ')}
 `
-    const fd = openSync(DEBUG_LOG_PATH, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0), 0o600)
-    try {
-      fchmodSync(fd, 0o600)
-      writeSync(fd, line)
-    } finally {
-      closeSync(fd)
-    }
-  } catch {
-    /* 调试日志失败不影响功能 */
-  }
+  appendLogLine(DEBUG_LOG_PATH, line)
 }
 
 /** 终端 WS 的短期票据：页面通过已鉴权的 HTTP API 取票，桌面壳（dsh-app://）下用它替代 Origin 围栏。 */
@@ -163,7 +143,7 @@ function outputMentionsPath(text, candidate) {
 export function issueExternalTicket(body, env) {
   const project = env.projects.ensure(body?.root)
   const rawPath = typeof body?.path === 'string' ? body.path : ''
-  if (rawPath === '' || rawPath.includes('\0') || rawPath.length > 4096) throw badRequest('path is required')
+  if (rawPath === '' || rawPath.includes('\0') || rawPath.length > 4096) throw missingArgument('path')
   if (!isAbsolute(rawPath)) throw new ApiError('path-invalid', '外部文件路径必须是绝对路径', 400)
   const target = resolve(rawPath)
   const output = terminalTextForRoot(project.root)

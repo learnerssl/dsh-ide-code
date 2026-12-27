@@ -21,7 +21,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { ApiError, badRequest } from './context.js'
+import { ApiError, badRequest, hostLog, HOST_LOG_PATH, missingArgument } from './context.js'
 import { killProcessTree, resolveExecutable, spawnExternal } from './process-utils.js'
 import { IDE_LANGUAGE_CAPABILITIES, IDE_LSP_SERVERS, IDE_LSP_LANGUAGES_LIST } from '../shared/languages.js'
 
@@ -35,6 +35,39 @@ const sessions = idleStore.sessions
 /* 单条 LSP 消息体上限：超过即视为非法/损坏流，避免 Content-Length 伪造导致 buffer 无限膨胀 OOM */
 const MAX_LSP_MESSAGE = 64 * 1024 * 1024
 const installPromises = new Map()
+/* server → { reason, at }：自动安装失败必须能从 lsp.status 看到。否则诊断通道把 500 吞掉后，
+   用户只看到「未就绪 + 首次打开会自动装」，同一句话在失败后继续骗人。 */
+const installFailures = new Map()
+/* 测试缝：单飞 / 退出码 / 缺入口三条分支不该靠真 npm 联网才能验证。 */
+const installHooks = {
+  spawn: (command, args, options) => spawnExternal(command, args, options),
+  exists: async (file) => fileExists(file),
+}
+
+/** 仅测试用：替换 npm 启动与入口探测；传 null 恢复默认实现。 */
+export function setInstallHooks(hooks) {
+  const supplied = hooks !== null && typeof hooks === 'object' ? hooks : {}
+  installHooks.spawn = typeof supplied.spawn === 'function' ? supplied.spawn : (command, args, options) => spawnExternal(command, args, options)
+  installHooks.exists = typeof supplied.exists === 'function' ? supplied.exists : async (file) => fileExists(file)
+}
+
+/** 仅测试用：直接驱动 ensureServer（生产路径由 resolveLaunch 调用）。 */
+export async function ensureServerForTest(server, entry) {
+  return await ensureServer(server, entry)
+}
+
+/** 自动安装失败对外只给稳定 code + 短句；npm 原文进诊断日志。 */
+function installApiError(server, error) {
+  const label = IDE_LSP_SERVERS[server]?.label ?? server
+  const reason = String(error instanceof Error ? error.message : error).split('\n')[0].slice(0, 160)
+  /* 手动命令必须指到插件自己的 packageRoot：npm 按当前目录解析 node_modules，
+     在用户项目里裸跑 `npm install <server>` 装进的是项目，补装仍会失败。 */
+  return new ApiError(
+    'lsp-install-failed',
+    `自动安装 ${label} 失败：${reason}。检查网络后重试，或手动执行 npm install --prefix ${packageRoot} ${server}（详情见 ${HOST_LOG_PATH}）`,
+    503,
+  )
+}
 
 /** 用户自备语言服务命令/参数；默认 ~/.dsh/ide-code/language-servers.json。 */
 export function lspConfigPath() {
@@ -157,34 +190,45 @@ async function fileExists(file) {
 
 /** 只对插件自带 npm 服务自动补装；用户自备命令缺失只提示，不下载。 */
 async function ensureServer(server, entry = serverEntry(server)) {
-  if (entry === '' || (await fileExists(entry))) return entry
+  if (entry === '' || (await installHooks.exists(entry))) {
+    installFailures.delete(server)
+    return entry
+  }
   let pending = installPromises.get(server)
   if (pending === undefined) {
     pending = (async () => {
       const npm = resolveExecutable('npm') || (process.platform === 'win32' ? 'npm.cmd' : 'npm')
-      await new Promise((resolvePromise, rejectPromise) => {
-        const child = spawnExternal(npm, ['install', server, '--no-audit', '--no-fund'], {
-          cwd: packageRoot,
-          env: process.env,
-          stdio: ['ignore', 'ignore', 'pipe'],
+      try {
+        await new Promise((resolvePromise, rejectPromise) => {
+          const child = installHooks.spawn(npm, ['install', server, '--no-audit', '--no-fund'], {
+            cwd: packageRoot,
+            env: process.env,
+            stdio: ['ignore', 'ignore', 'pipe'],
+          })
+          let stderr = ''
+          child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+          const timer = setTimeout(() => {
+            killProcessTree(child)
+            rejectPromise(new Error(`安装 ${server} 超时（npm install）`))
+          }, 180000)
+          child.on('error', (error) => {
+            clearTimeout(timer)
+            rejectPromise(new Error(`无法执行 npm：${error.message}`))
+          })
+          child.on('exit', (code) => {
+            clearTimeout(timer)
+            if (code === 0) resolvePromise()
+            else rejectPromise(new Error(`npm install ${server} 失败（exit ${code}）：${stderr.slice(-400)}`))
+          })
         })
-        let stderr = ''
-        child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
-        const timer = setTimeout(() => {
-          killProcessTree(child)
-          rejectPromise(new Error(`安装 ${server} 超时（npm install）`))
-        }, 180000)
-        child.on('error', (error) => {
-          clearTimeout(timer)
-          rejectPromise(new Error(`无法执行 npm：${error.message}`))
-        })
-        child.on('exit', (code) => {
-          clearTimeout(timer)
-          if (code === 0) resolvePromise()
-          else rejectPromise(new Error(`npm install ${server} 失败（exit ${code}）：${stderr.slice(-400)}`))
-        })
-      })
-      if (!(await fileExists(entry))) throw new Error(`${server} 安装完成但找不到入口文件`)
+        if (!(await installHooks.exists(entry))) throw new Error(`${server} 安装完成但找不到入口文件`)
+      } catch (error) {
+        const reason = String(error instanceof Error ? error.message : error).split('\n')[0].slice(0, 160)
+        installFailures.set(server, { reason, at: Date.now() })
+        hostLog('lsp-install', `auto install ${server} failed`, error instanceof Error ? error.stack ?? error.message : String(error))
+        throw installApiError(server, error)
+      }
+      installFailures.delete(server)
       return entry
     })().finally(() => { installPromises.delete(server) })
     installPromises.set(server, pending)
@@ -826,11 +870,11 @@ function syncDocument(session, absolutePath, content, languageId, force = false)
  * 返回 {session, root, absolute, uri, content, language, line, column}。
  */
 async function openDocument(body, env, beforeSync, holdLock = false) {
-  if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const root = project.root
   const rawPath = typeof body.path === 'string' ? body.path : ''
-  if (rawPath === '') throw badRequest('path is required')
+  if (rawPath === '') throw missingArgument('path')
   const language = typeof body.language === 'string' && body.language !== '' ? body.language : 'python'
   const server = serverOfLanguage(language)
   if (server === '') throw new ApiError('unsupported-language', `没有语义层的语言：${language}`, 400)
@@ -945,8 +989,8 @@ function unsupportedLocationCount(result) {
 }
 
 async function readExternal(body, env) {
-  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
-  if (typeof body?.path !== 'string' || body.path === '' || body.path.includes('\u0000')) throw badRequest('path is required')
+  if (typeof body?.root !== 'string' || body.root === '') throw missingArgument('root')
+  if (typeof body?.path !== 'string' || body.path === '' || body.path.includes('\u0000')) throw missingArgument('path')
   const project = env.projects.ensure(body.root)
   const root = project.root
   const target = resolve(body.path)
@@ -1839,7 +1883,7 @@ export async function detectedWorkspaceLanguages(root) {
 }
 
 async function workspaceSymbols(body, env) {
-  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body?.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const root = project.root
   const query = typeof body.query === 'string' ? body.query.trim().slice(0, 200) : ''
@@ -2079,7 +2123,7 @@ async function diagnostics(body, env) {
 }
 
 async function warm(body, env) {
-  if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const requested = typeof body.language === 'string' && body.language !== '' ? body.language : ''
   const languages = requested === '' ? IDE_LSP_LANGUAGES_LIST : [requested]
@@ -2131,9 +2175,19 @@ async function status(body) {
   const availableServers = servers.filter((item) => item.available)
   const languages = availableServers.map((item) => item.language)
   const hints = []
+  /* 首次打开要等 npm install（20–60s，网络慢更久）；不给「正在装」提示时，
+     这段时间界面只是没有响应，用户会以为卡死或功能坏了。 */
+  if (installPromises.size > 0) {
+    hints.push(`正在自动安装：${Array.from(installPromises.keys()).map((item) => (IDE_LSP_SERVERS[item]?.label ?? item)).join('、')}（首次约 20–60s，网络慢更久）`)
+  }
   const missing = servers.filter((item) => !item.available)
   const missingBundled = missing.filter((item) => item.kind === 'bundled')
   if (missingBundled.length > 0) hints.push(`随包语言服务未就绪：${missingBundled.map((item) => `${item.language}(${item.server})`).join('、')}；首次打开对应文件会自动安装，失败可配置 ${configPath}`)
+  /* 安装失败过就不再只说「会自动装」：把原因和日志路径摆出来，用户才知道去查网络还是查日志。 */
+  const failedInstalls = servers.filter((item) => item.kind === 'bundled' && !item.available && installFailures.has(item.server))
+  if (failedInstalls.length > 0) {
+    hints.push(`自动安装失败：${failedInstalls.map((item) => `${item.server}（${installFailures.get(item.server).reason}）`).join('、')}；检查网络后重试，详见 ${HOST_LOG_PATH}`)
+  }
   const missingExternal = missing.filter((item) => item.kind !== 'bundled')
   if (missingExternal.length > 0) hints.push(`缺少语言服务：${missingExternal.map((item) => `${item.language}(${item.server})`).join('、')}；可安装或配置 ${configPath}`)
   /* 直接暴露「看起来没生效」的两类环境依赖，让用户不用翻日志就能自查：
@@ -2209,6 +2263,11 @@ export function registerLsp(router, env) {
   router.method('lsp.workspaceSymbols', (body) => workspaceSymbols(body, env))
   router.method('lsp.readExternal', (body) => readExternal(body, env))
   router.method('lsp.diagnostics', (body) => diagnostics(body, env))
+}
+
+/** 测试缝：status 不对外暴露，自测要在不改路由的情况下看 hint 拼装。 */
+export async function statusForTest(body) {
+  return await status(body)
 }
 
 /* 供未来其他 host 模块复用 */

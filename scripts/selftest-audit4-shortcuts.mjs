@@ -14,7 +14,7 @@ const end = source.indexOf(endMarker, start)
 assert.ok(start >= 0 && end > start, '无法从 85-shortcuts.js 抽取 onKeyDown 源码')
 const onKeyDownSource = source.slice(start, end)
 
-function makeHarness({ action, focusEditor, handler, activeElement }) {
+function makeHarness({ action, focusEditor, handler, activeElement, focusRegion, regions }) {
   let preventCalls = 0
   let stopCalls = 0
   let handlerCalls = 0
@@ -30,6 +30,7 @@ function makeHarness({ action, focusEditor, handler, activeElement }) {
       closest: (selector) => (focusEditor && selector === '.monaco-editor' ? {} : null),
     } : activeElement,
   }
+  const region = focusRegion === undefined ? (focusEditor ? 'editable' : 'page') : focusRegion
   const sandbox = {
     G,
     document,
@@ -38,6 +39,11 @@ function makeHarness({ action, focusEditor, handler, activeElement }) {
     ideKeyDiagnosticsLeft: 0,
     ideShortcutFiredLogsLeft: 0,
     ideShortcutHandlers: { [action]: () => { handlerCalls += 1; handler() } },
+    ideFocusRegion: () => region,
+    ideShortcutRegionsAllow: (candidate, targetRegion) => {
+      const list = regions === undefined ? undefined : regions[candidate]
+      return list === undefined || list.length === 0 ? true : list.includes(targetRegion)
+    },
   }
   const onKeyDown = vm.runInNewContext(`${onKeyDownSource}\n onKeyDown`, sandbox, { filename: '85-shortcuts.js#onKeyDown' })
   const event = {
@@ -83,7 +89,7 @@ function makeHarness({ action, focusEditor, handler, activeElement }) {
 
 // 快捷键清单把生效范围写进帮助面板：三个有焦点/上下文限制的动作必须带 scopeKey 并被渲染
 {
-  const help = fs.readFileSync(path.join(root, 'src/client/90-app.js'), 'utf8')
+  const help = fs.readFileSync(path.join(root, 'src/client/89-app-helpers.js'), 'utf8') + fs.readFileSync(path.join(root, 'src/client/90-app.js'), 'utf8')
   const scopeKeys = ['shortcuts.scope.commitInput', 'shortcuts.scope.clearTerminal', 'shortcuts.scope.toggleTerminal']
   for (const key of scopeKeys) {
     assert.ok(source.includes(`scopeKey: '${key}'`), `85-shortcuts.js 缺少 ${key}`)
@@ -100,7 +106,7 @@ function makeHarness({ action, focusEditor, handler, activeElement }) {
   const actions = [...list.matchAll(/\{ action: '([^']+)'/g)].map((match) => match[1])
   assert.ok(actions.length > 0, 'SHORTCUTS 清单为空')
 
-  const help = fs.readFileSync(path.join(root, 'src/client/90-app.js'), 'utf8')
+  const help = fs.readFileSync(path.join(root, 'src/client/89-app-helpers.js'), 'utf8') + fs.readFileSync(path.join(root, 'src/client/90-app.js'), 'utf8')
   const handlersStart = help.indexOf('const ideShortcutHandlers = useMemo(() => ({')
   const handlersEnd = help.indexOf('}), [', handlersStart)
   assert.ok(handlersStart >= 0 && handlersEnd > handlersStart, '无法从 90-app.js 抽取 ideShortcutHandlers')
@@ -111,4 +117,46 @@ function makeHarness({ action, focusEditor, handler, activeElement }) {
   }
 }
 
-console.log('PASS 5/5')
+// 终端焦点：命令表 regions 未声明 terminal 的动作必须放行给 shell（Ctrl+W 不能关编辑器标签）
+{
+  const h = makeHarness({
+    action: 'closeTab',
+    focusEditor: false,
+    focusRegion: 'terminal',
+    regions: { closeTab: ['page', 'editable'] },
+    handler: () => {},
+  })
+  h.fire()
+  assert.deepEqual(h.counts(), { preventCalls: 0, stopCalls: 0, handlerCalls: 0 },
+    '焦点在终端时 closeTab 不得拦截 Ctrl+W')
+}
+
+// 终端焦点：声明了 terminal 的动作照常拦截（保存/清终端/开关终端面板）
+{
+  const h = makeHarness({
+    action: 'save',
+    focusEditor: false,
+    focusRegion: 'terminal',
+    regions: { save: ['page', 'editable', 'terminal'] },
+    handler: () => {},
+  })
+  h.fire()
+  assert.deepEqual(h.counts(), { preventCalls: 1, stopCalls: 1, handlerCalls: 1 },
+    '焦点在终端时 save 应正常拦截')
+}
+
+// 命令表真身：closeTab 的 regions 不含 terminal，save/clearTerminal 含 terminal
+{
+  const tableStart = source.indexOf('const IDE_SHORTCUT_COMMANDS = [')
+  const tableEnd = source.indexOf('\n]', tableStart)
+  assert.ok(tableStart >= 0 && tableEnd > tableStart, '无法抽取 IDE_SHORTCUT_COMMANDS')
+  const table = vm.runInNewContext(`${source.slice(tableStart, tableEnd + 2).replace('const ', 'globalThis.__table = ')}; __table`, {})
+  const regionsOf = (action) => table.find((cmd) => cmd.action === action)?.regions ?? null
+  assert.ok(Array.isArray(regionsOf('closeTab')) && regionsOf('closeTab').includes('terminal') === false
+    && regionsOf('closeTab').includes('editable'), 'closeTab 应只声明 page/editable，不含 terminal')
+  for (const action of ['save', 'clearTerminal', 'toggleTerminal', 'newTerminal']) {
+    assert.ok(regionsOf(action)?.includes('terminal') === true, `${action} 应声明 terminal 区域`)
+  }
+}
+
+console.log('PASS 8/8')

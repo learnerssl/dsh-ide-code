@@ -2,10 +2,11 @@
  * 开发/诊断信息：供客户端在启动时探测「Host 半是否为最新代码」。
  * 旧版本 Host（没有本方法）会让 api('dev.version') 返回 not-found，客户端据此提示重启 Harness。
  */
-import { appendFileSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { appendLogLine } from './log-file.js'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const DEBUG_LOG_PATH = join(tmpdir(), 'ide-code-debug.log')
@@ -20,11 +21,8 @@ const PLUGIN_VERSION = (() => {
 
 /** 追加一条客户端诊断日志（排查桌面壳/终端连接问题用）。 */
 export function debugLog(message) {
-  try {
-    appendFileSync(DEBUG_LOG_PATH, `[${new Date().toISOString()}] client: ${String(message).slice(0, 4000)}\n`, { mode: 0o600 })
-  } catch {
-    /* 调试日志失败不影响功能 */
-  }
+  /* 和 hostLog 共用一份硬化实现（拒软链 + 轮转），避免调试日志成为追加写任意文件的跳板。 */
+  appendLogLine(DEBUG_LOG_PATH, `[${new Date().toISOString()}] client: ${String(message).slice(0, 4000)}\n`)
 }
 
 export function register(router, env) {

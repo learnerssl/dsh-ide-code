@@ -20,7 +20,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')
 const coreSrc = read('src/client/00-core.js')
 const i18nSrc = read('src/client/05-i18n.js')
-const appSrc = read('src/client/90-app.js')
+const appSrc = read('src/client/89-app-helpers.js') + read('src/client/90-app.js')
 const dragSrc = read('src/client/58b-drag-ref.js')
 const shortcutsSrc = read('src/client/85-shortcuts.js')
 const editorSrc = read('src/client/20-editor.js')
@@ -184,6 +184,75 @@ attempt('isUtf8 拒绝 GBK 字节', () => {
       JSON.stringify(shown))
   } finally {
     rmSync(sandbox, { recursive: true, force: true })
+  }
+}
+
+/* ── 6) G.stream：失败响应也要走 finish()，否则 open.watch 等调用方不再重连 ── */
+{
+  const marker = 'G.stream = function stream(method, body, onEvent, onEnd) {'
+  const start = coreSrc.indexOf(marker)
+  check('00-core.js 有 G.stream', start >= 0)
+  if (start >= 0) {
+    let depth = 0
+    let end = -1
+    for (let i = coreSrc.indexOf('{', start); i < coreSrc.length; i += 1) {
+      if (coreSrc[i] === '{') depth += 1
+      else if (coreSrc[i] === '}') {
+        depth -= 1
+        if (depth === 0) { end = i; break }
+      }
+    }
+    const fnSrc = coreSrc.slice(start, end + 1)
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    /* 失败分支：502 响应体存在，onEvent(error) 之后必须 onEnd 且取消 body、abort 请求 */
+    {
+      const events = []
+      let ended = 0
+      let cancelled = 0
+      let signal = null
+      const stream = vm.runInNewContext(`${fnSrc.replace(/^G\.stream = /, '')}; stream`, {
+        G: { t: (key) => key, api: () => '/api' },
+        AbortController,
+        fetch: async (_url, options) => {
+          signal = options?.signal ?? null
+          return {
+            ok: false,
+            status: 502,
+            json: async () => ({ message: 'bad gateway' }),
+            body: { cancel: () => { cancelled += 1 } },
+          }
+        },
+      })
+      const abort = stream('open.watch', {}, (event) => events.push(event), () => { ended += 1 })
+      await tick()
+      check('失败响应触发 error 事件', events.length === 1 && events[0].type === 'error', JSON.stringify(events))
+      check('失败响应仍调用 onEnd（调用方重连契约）', ended === 1, `ended=${ended}`)
+      check('失败响应的 body 被取消', cancelled === 1, `cancelled=${cancelled}`)
+      check('失败响应后请求已 abort', signal !== null && signal.aborted === true, String(signal?.aborted))
+      check('abort 返回值仍可安全调用', typeof abort === 'function' && (abort(), true))
+    }
+
+    /* 成功分支：正常读完也必须 onEnd 一次，且不重复；取消后不再读 */
+    {
+      const chunks = [{ done: false, value: new TextEncoder().encode('data: {"type":"ready"}\n\n') }, { done: true }]
+      let ended = 0
+      const stream = vm.runInNewContext(`${fnSrc.replace(/^G\.stream = /, '')}; stream`, {
+        G: { t: (key) => key, api: () => '/api' },
+        AbortController,
+        TextDecoder,
+        fetch: async () => ({
+          ok: true,
+          status: 200,
+          body: { getReader: () => ({ read: async () => chunks.shift() ?? { done: true }, releaseLock() {} }) },
+        }),
+      })
+      const events = []
+      stream('open.watch', {}, (event) => events.push(event), () => { ended += 1 })
+      await tick()
+      check('成功流结束只调用一次 onEnd', ended === 1, `ended=${ended}`)
+      check('成功流把 ready 帧交给 onEvent', events.length >= 1 && events[0].type === 'ready', JSON.stringify(events))
+    }
   }
 }
 

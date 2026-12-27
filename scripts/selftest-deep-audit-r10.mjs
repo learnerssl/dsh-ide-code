@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')
-const app = read('src/client/90-app.js')
+const app = read('src/client/89-app-helpers.js') + read('src/client/90-app.js')
 const term = read('src/client/30-terminal.js')
 const workbench = read('src/client/62-workbench.js')
 const format = read('host/format.js')

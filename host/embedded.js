@@ -24,7 +24,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 import ts from 'typescript'
 
-import { ApiError, badRequest } from './context.js'
+import { ApiError, badRequest, missingArgument } from './context.js'
 import { kindAt, markupBlocks, maskOf, normalizeScriptLang, segmentsOf } from './segments.js'
 
 function inside(root, target) {
@@ -280,12 +280,12 @@ function itemOf(label, kind, detail, documentation, insertText, insertTextFormat
 /* ── 参数校验 ─────────────────────────────────────────────────── */
 
 function prepare(body, env, needsOffset = true) {
-  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body?.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const root = project.root
   const rawPath = typeof body?.path === 'string' ? body.path : ''
-  if (rawPath === '') throw badRequest('path is required')
-  if (rawPath.includes('\0')) throw badRequest('path is required')
+  if (rawPath === '') throw missingArgument('path')
+  if (rawPath.includes('\0')) throw missingArgument('path')
   if (isAbsolute(rawPath)) throw new ApiError('path-invalid', '内嵌语言路径必须是相对路径', 400)
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)

@@ -8,7 +8,7 @@
  */
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { ApiError, badRequest } from './context.js'
+import { ApiError, badRequest, missingArgument } from './context.js'
 import { gitEnv } from './git-env.js'
 import { runCommand } from './process-utils.js'
 
@@ -368,7 +368,7 @@ export async function definition(body, env) {
     const root = project.root
     const realRoot = await realpath(root).catch(() => root)
     const rawPath = typeof body.path === 'string' ? body.path : ''
-    if (rawPath === '') throw badRequest('path is required')
+    if (rawPath === '') throw missingArgument('path')
     const line = Number(body.line)
     const column = Number(body.column)
     if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) throw badRequest('line/column is invalid')

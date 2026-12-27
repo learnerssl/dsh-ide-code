@@ -13,7 +13,7 @@ import vm from 'node:vm'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const refSrc = readFileSync(join(root, 'src/client/58-insert-ref.js'), 'utf8')
 const panelsSrc = readFileSync(join(root, 'src/client/50-panels.js'), 'utf8')
-const appSrc = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
+const appSrc = readFileSync(join(root, 'src/client/89-app-helpers.js'), 'utf8') + readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
 const assistSrc = readFileSync(join(root, 'host/assist.js'), 'utf8')
 
 let failed = 0

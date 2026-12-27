@@ -15,8 +15,8 @@
 
 ## 0.6 语言服务（LSP / Python）与 JS/TS 预加载
 
-- Python 定义跳转走 **Pyright LSP**：npm 依赖 `pyright`，Host 用 `spawn(process.execPath, [node_modules/pyright/langserver.index.js, '--stdio'])` 以 JSON-RPC over stdio 管理 initialize/didOpen/didChange/textDocument/definition；client 通过 `lsp.definition` API 调用，不在 renderer 里实现 LSP。
-- pyright 是 optional 安装时自动补的：宿主先找 `node_modules/pyright`，缺失时 `npm install pyright` 兜底一次；Python 第一次点击会有 2~5s 语言服务初始化延迟。
+- Python 定义跳转走 **Pyright LSP**：Host 用 `spawn(process.execPath, [serverEntry('pyright'), '--stdio'])` 以 JSON-RPC over stdio 管理 initialize/didOpen/didChange/textDocument/definition；client 通过 `lsp.definition` API 调用，不在 renderer 里实现 LSP。
+- `pyright` 与 `intelephense` 都在 `devDependencies`：发布包不含这两个语言服务器，首用懒装。宿主先按 Node 解析找包，缺失时 `npm install <server>` 兜底一次（cwd 为包目录，180s 超时），装完再校验入口文件。理由：两者共约 120MB（intelephense 还拖入 applicationinsights/@opentelemetry 约 46MB），预装只是把体积转嫁给每个 profile。代价：首次打开 PHP/Python 文件要联网等待 20–60s；离线时补装失败会提示安装命令，不静默降级。
 - JS/TS 用 Monaco 内置 TS worker；它只认识**已加载进 Monaco 的 model**，所以 Cmd+点击前要把当前文件的相对 import 依赖按需 `fs.read` + `createModel` 预加载，跨文件定义/变量才能解析。系统库（lib.d.ts）由 TS worker 自带的 lib 处理。
 - LSP 细节：server→client 请求（workspace/configuration、registerCapability、workDoneProgress）必须回 null，否则 Pyright 初始化会挂住；`textDocument/definition` 返回 LocationLink 也要归一化（targetUri/targetRange）。
 - fs.js 热重载只重载 fs.js 本身，`lsp.js` 是静态 import 缓存的；session 在模块级 Map 里，改 lsp.js 需要重启 Host 才生效（不影响功能）。
@@ -379,4 +379,3 @@ AI 是通过 Host 工具直接写盘，客户端收不到任何通知。
 - 正则模式禁止「能匹配空字符串」的表达式（如 `a*`），否则会在每个字符间插入替换文本。
 - 替换前客户端先 `beforeSearchReplace`：flush 编辑器缓冲 + 保存所有脏标签，避免磁盘旧内容覆盖用户输入；替换后 `onSearchFilesChanged` 重新读盘并 patch 已打开标签、刷新目录/Git。
 - 前端替换入口在搜索输入框右侧 chevron：展开后出现替换输入、`全部替换`、每个文件头部的单文件替换铅笔按钮；全部替换需要一次内联确认（直接写盘，编辑器撤销无效）。
-

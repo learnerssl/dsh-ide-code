@@ -20,7 +20,7 @@ function slice(src, start, end) {
   return src.slice(a, b);
 }
 
-const app = read('src/client/90-app.js');
+const app = read('src/client/89-app-helpers.js') + read('src/client/90-app.js');
 const term = read('src/client/30-terminal.js');
 const git = read('host/git.js');
 const openWith = read('host/open-with.js');

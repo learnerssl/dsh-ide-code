@@ -14,7 +14,7 @@ const core = read('00-core.js')
 const workbench = read('62-workbench.js')
 const shortcuts = read('85-shortcuts.js')
 const editor = read('20-editor.js')
-const app = read('90-app.js')
+const app = read('89-app-helpers.js') + read('90-app.js')
 
 check('强度滑杆样式规则带左花括号', /\.ide-strength-range\{/.test(core))
 const picker = workbench.slice(workbench.indexOf('function PickerOverlay'))

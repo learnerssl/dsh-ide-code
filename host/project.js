@@ -4,7 +4,7 @@
 import { realpathSync } from 'node:fs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve, sep } from 'node:path'
-import { ApiError, badRequest } from './context.js'
+import { ApiError, badRequest, missingArgument } from './context.js'
 import { debugLog } from './dev.js'
 import { assertNoWindowsReservedSegment } from './fs.js'
 import { disposeTerminalsForRoot } from './terminal.js'
@@ -32,7 +32,7 @@ export function sameWorkspacePath(left, right) {
 }
 
 async function describeDirectory(rawPath) {
-  if (typeof rawPath !== 'string' || rawPath.trim() === '') throw badRequest('path is required')
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') throw missingArgument('path')
   if (!isAbsolute(rawPath)) throw badRequest('path must be absolute')
   const absolute = resolve(rawPath)
   let canonical

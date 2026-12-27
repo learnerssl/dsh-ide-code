@@ -349,6 +349,16 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
   }
   const connect = () => {
     if (stopped) return
+    /* 上次失败的流可能还挂着：先断旧引用再建新流，否则每轮重连泄漏一个连接。 */
+    if (abortStream !== null) {
+      const previous = abortStream
+      abortStream = null
+      try {
+        previous()
+      } catch {
+        /* 旧流已结束 */
+      }
+    }
     try {
       abortStream = G.stream('open.watch', {}, (event) => {
         if (event === null || event === undefined) return

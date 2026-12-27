@@ -236,8 +236,13 @@ G.api = async function api(method, body, signal) {
     throw new Error(G.t('api.requestFailed', { status: response.status }))
   }
   if (!response.ok || payload.ok !== true) {
-    const error = new Error(payload?.error?.message ?? G.t('api.requestFailed', { status: response.status }))
-    error.code = payload?.error?.code
+    const code = payload?.error?.code
+    const fallback = payload?.error?.message ?? G.t('api.requestFailed', { status: response.status })
+    const params = payload?.error?.params
+    const error = new Error(typeof G.apiErrorMessage === 'function' ? G.apiErrorMessage(code, fallback, params) : fallback)
+    error.code = code
+    error.detail = payload?.error?.message
+    if (params !== null && typeof params === 'object') error.params = params
     throw error
   }
   return payload.value
@@ -275,6 +280,15 @@ G.stream = function stream(method, body, onEvent, onEnd) {
           /* 保留默认信息 */
         }
         onEvent({ type: 'error', message })
+        /* onEnd 是调用方的重连契约（open.watch 只在 onEnd 里排下一轮）：
+           失败分支也必须 finish()，并把无人消费的 body 取消、断掉请求。 */
+        finish()
+        try {
+          response.body?.cancel?.()
+        } catch {
+          /* body 已结束或已锁 */
+        }
+        controller.abort()
         return
       }
       const reader = response.body.getReader()

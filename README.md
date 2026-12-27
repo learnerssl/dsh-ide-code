@@ -120,7 +120,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
-首次安装时，插件管理器会问一次是否允许 `protobufjs` 的构建脚本（PHP 语言服务器 `intelephense` 的依赖）。**允许或拒绝都能正常用**——它只在 protobuf 的命令行工具里用到，插件运行时不依赖那段构建产物。拒绝后若想改，改 profile 的 `pnpm-workspace.yaml` 里 `allowBuilds` 即可。
+语言服务器（PHP 的 `intelephense`、Python 的 `pyright`）不再随插件预装：它们现在放在 `devDependencies`，安装时只占约 120MB。第一次打开 PHP/Python 文件时，Host 会自动 `npm install` 补装（需联网，约 20–60s）；离线时这次补装会失败：请求返回 `lsp-install-failed`（含失败原因、手动 `npm install --prefix <插件目录> <服务名>` 命令与诊断日志路径），状态栏提示同时列出上次失败原因，联网后重开文件即可。改用户配置里 `lsp.php` / `lsp.python` 的 `command` 可直接用系统命令，跳过补装。
 
 ## 功能
 
@@ -301,7 +301,7 @@ npm publish --registry=https://registry.npmjs.org
 ## 开发
 
 ```sh
-# 首次：装依赖（含 build:client 需要的 esbuild，以及 prettier / emmet / pyright / ws 等）
+# 首次：装依赖（含 build:client 需要的 esbuild，以及 prettier / emmet / ws 等；pyright / intelephense 也在 devDependencies，仅本地开发与测试需要）
 npm install
 
 # 构建 client.js（浏览器端零件按文件名顺序拼接）

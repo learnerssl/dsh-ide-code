@@ -109,7 +109,7 @@ function extractBody(src, startMarker) {
 
 // 2. git 变更后 2s 内的 git.status 不得命中旧缓存
 {
-  const appSrc = read('src/client/90-app.js');
+  const appSrc = read('src/client/89-app-helpers.js') + read('src/client/90-app.js');
   const start = appSrc.indexOf('const gitStatusApiRaw = G.api');
   const end = appSrc.indexOf('function readJson', start);
   const slice = appSrc.slice(start, end);
@@ -150,7 +150,7 @@ function extractBody(src, startMarker) {
 
 // 4. 两文件对比标签（虚拟路径）保存必须走 saveCompareRef，不能走 fs.write(saveFile)
 {
-  const appSrc = read('src/client/90-app.js');
+  const appSrc = read('src/client/89-app-helpers.js') + read('src/client/90-app.js');
   const body = extractBody(appSrc, 'const beforeSearchReplace = useCallback(');
   const saved = [];
   const fn = vm.runInNewContext(`(async () => ${body})`, {
@@ -168,7 +168,7 @@ function extractBody(src, startMarker) {
 
 // 切项目发生在首屏渲染之后：useCallback 捕获的 project 仍是 null，projectRef 才是当前值
 {
-  const appSrc = read('src/client/90-app.js');
+  const appSrc = read('src/client/89-app-helpers.js') + read('src/client/90-app.js');
   const body = extractBody(appSrc, 'const applyProject = useCallback(');
   const saved = [];
   const noop = () => {};
@@ -211,7 +211,7 @@ function extractBody(src, startMarker) {
 
 // 工作区会话恢复失败：只清恢复标记，不用当前（可能为空）的标签集合覆写磁盘快照
 {
-  const appSrc = read('src/client/90-app.js');
+  const appSrc = read('src/client/89-app-helpers.js') + read('src/client/90-app.js');
   const start = appSrc.indexOf('const session = readJson(ideWorkspaceSessionKey(root))');
   const block = appSrc.slice(start, appSrc.indexOf('}, [project?.root, restoreWorkspaceSession, recoverDrafts])', start));
   check('恢复会话 IIFE 捕获失败且只在成功后写回快照',

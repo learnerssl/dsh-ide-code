@@ -81,7 +81,7 @@ function check(name, cond, detail) {
 
 /* ── 静态 9：客户端守卫与数据保护 ────────────────────────────────────── */
 {
-  const appSrc = read('src/client/90-app.js')
+  const appSrc = read('src/client/89-app-helpers.js') + read('src/client/90-app.js')
   check('90-app 卸载时复位引用跨工作区守卫', appSrc.includes('G.ideRefWorkspaceMismatch = false }, [])'))
   const closeOthers = appSrc.slice(appSrc.indexOf('const closeOtherTabs'), appSrc.indexOf('const closeAllTabs'))
   const closeAll = appSrc.slice(appSrc.indexOf('const closeAllTabs'), appSrc.indexOf('const tabAbsolutePath'))

@@ -12,7 +12,7 @@ import vm from 'node:vm'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const code = readFileSync(join(root, 'client.js'), 'utf8')
-const appSrc = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
+const appSrc = readFileSync(join(root, 'src/client/89-app-helpers.js'), 'utf8') + readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
 const shortcutsSrc = readFileSync(join(root, 'src/client/85-shortcuts.js'), 'utf8')
 const pkgName = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name
 

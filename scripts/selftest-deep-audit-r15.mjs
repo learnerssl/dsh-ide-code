@@ -59,7 +59,7 @@ function check(name, cond, detail) {
 
 /* ── 行为 2：openSessionInWorkspace 错误分支保留提示且不残留 pin ──────── */
 {
-  const src = read('src/client/90-app.js')
+  const src = read('src/client/89-app-helpers.js') + read('src/client/90-app.js')
   const start = src.indexOf('const openSessionInWorkspace = useCallback')
   const body = src.slice(start, src.indexOf('}, [project])', start))
   const errorIdx = body.indexOf("setBanner(G.t('session.uiNoSwitchSession'))")

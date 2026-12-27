@@ -460,6 +460,18 @@ function ideTermStripEscapes(text) {
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
 }
 
+/** 面板未 open 时攒下的输出超上限：退到最近的换行再截，避免保留段从转义序列中间开始
+   （按字节盲切会让 xterm 把半截 CSI 和后续文本一起吞掉，表现为花屏/丢 prompt）。
+   ponytail: 单行超过 512KB 且窗口内无换行时仍硬切，残段交给 xterm 容错；
+   真需要时再按 ESC 语法做精确对齐。 */
+function ideTermTrimPendingOutput(text, limit) {
+  if (typeof text !== 'string' || text.length <= limit) return text
+  let tail = text.slice(-limit)
+  const newline = tail.indexOf('\n')
+  if (newline >= 0 && newline + 1 < tail.length) tail = tail.slice(newline + 1)
+  return tail
+}
+
 /** 当前终端选区：xterm 读 model；降级纯文本模式只认 pre 内部的系统选区。 */
 function ideTermReadSelection(term, pre) {
   if (term !== null) {
@@ -712,7 +724,7 @@ function IdeTerminalView(props) {
         return
       }
       pendingOutput += data
-      if (pendingOutput.length > 512 * 1024) pendingOutput = pendingOutput.slice(-512 * 1024)
+      if (pendingOutput.length > 512 * 1024) pendingOutput = ideTermTrimPendingOutput(pendingOutput, 512 * 1024)
     }
 
     const appendFallback = (data) => {

@@ -73,6 +73,14 @@ const newKeys = [
   'shortcuts.scope.commitInput', 'shortcuts.scope.clearTerminal', 'shortcuts.scope.toggleTerminal',
   'dock.quickDisabled.noComposer', 'dock.quickDisabled.mismatch', 'dock.quickDisabled.noFile',
   'ssh.notAvailable',
+  'api.code.path-outside', 'api.code.path-invalid', 'api.code.path-readonly', 'api.code.not-found',
+  'api.code.exists', 'api.code.too-large', 'api.code.read-failed', 'api.code.git-failed',
+  'api.code.terminal-unavailable', 'api.code.upload-failed', 'api.code.worktree-dirty',
+  'api.code.branch-exists', 'api.code.bad-range', 'api.code.hunk-stale',
+  'api.code.unsupported-language', 'api.code.lsp-failed', 'api.code.forbidden',
+  'api.code.turn-conflict', 'api.code.turn-overlap', 'api.code.turn-active',
+  'api.code.external-not-allowed', 'api.code.format-failed',
+  'api.code.lsp-install-failed', 'api.code.missing-argument', 'api.code.invalid-argument',
 ]
 const enValues = new Map(
   [...enBody.matchAll(/^[ \t]*'([^']+)'[ \t]*:[ \t]*'((?:[^'\\]|\\.)*)'/gm)].map((match) => [match[1], match[2]]),
@@ -80,6 +88,45 @@ const enValues = new Map(
 const chinese = /[\u4e00-\u9fff]/
 const dirty = newKeys.filter((key) => !enValues.has(key) || chinese.test(enValues.get(key)))
 check(`新增 ${newKeys.length} 个 key 的 EN 值均为纯英文`, dirty.length === 0, dirty.join(','))
+
+/* ── Host 错误码翻译（G.apiErrorMessage） ─────────────────────────────── */
+const helperStart = code.indexOf('G.apiErrorMessage = function apiErrorMessage')
+if (helperStart < 0) throw new Error('未找到 G.apiErrorMessage')
+const helperEnd = code.indexOf('\n}', helperStart)
+const helperSrc = code.slice(helperStart, helperEnd + 2)
+const makeHelper = new Function('G', 'DICT_ZH', `${helperSrc}\nreturn G.apiErrorMessage`)
+const zhValues = new Map(
+  [...zhBody.matchAll(/^[ \t]*'([^']+)'[ \t]*:[ \t]*'((?:[^'\\]|\\.)*)'/gm)].map((match) => [match[1], match[2]]),
+)
+const zhLookup = Object.fromEntries(zhValues)
+const interpolate = (text, params) => (params === undefined || params === null
+  ? text
+  : text.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match)))
+const translate = makeHelper(
+  { t: (key, params) => interpolate(key in zhLookup ? zhLookup[key] : key, params), ideUsesChineseUi: () => false },
+  zhLookup,
+)
+const translateZh = makeHelper(
+  { t: (key) => (key in zhLookup ? zhLookup[key] : key), ideUsesChineseUi: () => true },
+  zhLookup,
+)
+const apiCodes = zhKeys.filter((key) => key.startsWith('api.code.'))
+check(`Host 错误码翻译覆盖 ${apiCodes.length} 个码`, apiCodes.length >= 20, apiCodes.length)
+check('非中文界面：已知码换成翻译文案',
+  translate('path-outside', '路径 /a 不在工作区 /b 内') === zhLookup['api.code.path-outside'])
+check('中文界面：已知码保留 Host 原文（含路径细节）',
+  translateZh('path-outside', '路径 /a 不在工作区 /b 内') === '路径 /a 不在工作区 /b 内')
+check('未知码回落到 Host 原文', translate('some-new-code', 'Some host message') === 'Some host message')
+check('无码回落到 Host 原文', translate(undefined, 'Fallback') === 'Fallback')
+check('无码且无原文不报错', translate('', null) === '')
+check('参数化错误码按 params 渲染', translate('missing-argument', '缺少必要参数：path', { field: 'path' }) === '缺少必要参数：path')
+check('params 缺失时模板原样保留占位', translate('invalid-argument', '参数无效：path', undefined) === '参数无效：{field}')
+check('语言判定单一来源：G.ideUsesChineseUi 定义在 05-i18n，20-editor 只委托',
+  code.includes('G.ideUsesChineseUi = function ideUsesChineseUi') &&
+  readFileSync(join(root, 'src', 'client', '20-editor.js'), 'utf8').includes('return G.ideUsesChineseUi()'))
+check('G.api 用翻译并保留原文作 detail、params 透传',
+  coreCode.includes('G.apiErrorMessage(code, fallback, params)') && coreCode.includes('error.detail = payload?.error?.message') &&
+  coreCode.includes('error.params = params'))
 
 /* ── CSS 无整条重复规则 ────────────────────────────────────────────────── */
 const cssMarker = '/* IDE 模式下：官方 MenuSurface/Menu 弹层'

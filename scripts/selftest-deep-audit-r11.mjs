@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const appSrc = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+const appSrc = readFileSync(new URL('../src/client/89-app-helpers.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
 const coreSrc = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
 
 let passed = 0

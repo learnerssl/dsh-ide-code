@@ -28,6 +28,7 @@
 | `host/git.js`、`host/project.js`、`host/terminal.js`、`host/ts-definition.js` | 针对本轮发现的缺陷做的小修补（详见 README 1.0.0 节各条） |
 | `src/client/00-core.js` | 保存流水线（`G.savePipeline`）、格式化/Emmet/assist/embedded 的客户端接线；默认文案与 `G.t` 委托 `05-i18n.js` |
 | `src/client/20-editor.js`、`46-gitgraph.js`、`50-panels.js`、`58b-drag-ref.js`、`85-shortcuts.js`、`90-app.js` | 编辑器与面板接线、Git 图、拖拽引用、快捷键、问题面板 |
+| `src/client/89-app-helpers.js`（未发布） | 从 `90-app.js` 拆出的顶层助手：`G.api` 封装与请求竞态守卫、`gitStatusCache`、`useSplitter` / `useModalFocus`、`reopenHistory`、工作区会话序列化与导航历史 |
 | `src/client/99-main.js` | `inject` 补 `uiSession.sessionStatus`（DSH 0.2.2-rc.2 起必需）、入口与面板标题 |
 | `locale/en.json`、`locale/zh.json` | 文案补齐与品牌文案统一 |
 | `scripts/selftest-client.mjs`、`scripts/selftest-host.mjs`、`scripts/test-editor.mjs` | 为上述改动补的断言（当前 412 / 540 / 24 / 129；另有 59 个回归套件，`npm test` 共 63 组） |

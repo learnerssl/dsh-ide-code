@@ -5,14 +5,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { createReadStream } from 'node:fs'
-import { access, chmod, cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { access, chmod, cp, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import trash from 'trash'
-import { ApiError, badRequest, mimeOf } from './context.js'
+import { ApiError, badRequest, mimeOf, missingArgument } from './context.js'
 import { dropAllSessions, registerLsp } from './lsp.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 import { gitEnv } from './git-env.js'
@@ -914,7 +914,7 @@ export function register(router, env) {
   /** 只读打开用户在终端里明确点击的项目外绝对路径：只认终端点击签发的短期单次票据。 */
   router.method('fs.readExternal', async (body) => {
     const rawPath = typeof body.path === 'string' ? body.path : ''
-    if (rawPath === '' || rawPath.includes('\u0000')) throw badRequest('path is required')
+    if (rawPath === '' || rawPath.includes('\u0000')) throw missingArgument('path')
     if (!isAbsolute(rawPath)) throw new ApiError('path-invalid', '外部文件路径必须是绝对路径', 400)
     if (!consumeExternalTicket(body, env)) {
       throw new ApiError('external-not-allowed', '该外部文件未被终端点击授权，或授权已过期。请重新点击终端中的路径。', 403)
@@ -1767,26 +1767,47 @@ export function register(router, env) {
       /* 40MB：base64 后约 53MB，连同 JSON 外壳仍能塞进 64MB 的 fs.upload 请求体
          （旧的 300MB 声明在 8MB 默认 body 上限下必然 413） */
       if (data.length > 40 * 1024 * 1024) throw new ApiError('too-large', `文件过大（单个文件上限 40MB）：${safeBase}`, 400)
+      /* 先整块写进同目录临时文件，再 link 到最终名：link 原子且不覆盖已存在的目标。
+         直接 wx 写最终名时，磁盘满/中断会留下「文件名正常但内容截断」的半截文件，
+         它不在 written 里却立刻出现在资源树里，用户会当成拷贝成功。 */
+      const temp = join(dir, `.${randomUUID()}.upload.tmp`)
+      try {
+        await writeFile(temp, data, { flag: 'wx', mode: 0o666 })
+      } catch (error) {
+        throw new ApiError('upload-failed', `写入失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}`, 409)
+      }
       let target = join(dir, safeBase)
-      let suffix = 1
-      /* wx 本身就是原子占位：EEXIST 说明并发抢到同名，回循环改名，不把裸 EEXIST 抛成 500 */
-      for (;;) {
-        try {
-          /* 每个候选目标单独入锁：rename 的 lstat 判空到 rename 之间不会被这里的 wx 抢写。 */
-          await withPathLock(target, () => writeFile(target, data, { flag: 'wx' }))
-          break
-        } catch (error) {
-          if (error !== null && typeof error === 'object' && error.code === 'EEXIST') {
-            if (suffix >= 500) throw new ApiError('upload-name-failed', '无法生成目标文件名', 409)
-            const dot = safeBase.lastIndexOf('.')
-            const stem = dot > 0 ? safeBase.slice(0, dot) : safeBase
-            const ext = dot > 0 ? safeBase.slice(dot) : ''
-            target = join(dir, `${stem} 副本${suffix > 1 ? ` ${suffix}` : ''}${ext}`)
-            suffix += 1
-            continue
+      try {
+        let suffix = 1
+        for (;;) {
+          try {
+            await withPathLock(target, () => link(temp, target))
+            break
+          } catch (error) {
+            if (error !== null && typeof error === 'object' && error.code === 'EEXIST') {
+              if (suffix >= 500) throw new ApiError('upload-name-failed', '无法生成目标文件名', 409)
+              const dot = safeBase.lastIndexOf('.')
+              const stem = dot > 0 ? safeBase.slice(0, dot) : safeBase
+              const ext = dot > 0 ? safeBase.slice(dot) : ''
+              target = join(dir, `${stem} 副本${suffix > 1 ? ` ${suffix}` : ''}${ext}`)
+              suffix += 1
+              continue
+            }
+            /* 文件系统不支持硬链接（少数网络盘/FUSE）：退回到「锁内判空 + rename」，
+               仍有原子替换但不保证判空与落位之间不被外部进程抢占。 */
+            if (error !== null && typeof error === 'object' && ['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EXDEV'].includes(error.code)) {
+              await withPathLock(target, async () => {
+                const existing = await lstat(target).catch(() => undefined)
+                if (existing !== undefined) throw new ApiError('upload-name-race', '目标同名文件刚刚出现，请重试', 409)
+                await rename(temp, target)
+              })
+              break
+            }
+            throw new ApiError('upload-failed', `写入失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}`, 409)
           }
-          throw new ApiError('upload-failed', `写入失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}`, 409)
         }
+      } finally {
+        await rm(temp, { force: true }).catch(() => undefined)
       }
       written.push({ path: relativePath(root, target), size: data.length })
     }

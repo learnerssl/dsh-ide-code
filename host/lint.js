@@ -16,7 +16,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ESLint } from 'eslint'
 import ts from 'typescript'
 
-import { ApiError, badRequest } from './context.js'
+import { ApiError, missingArgument } from './context.js'
 import { killProcessTree, resolveExecutable, spawnExternal, spawnSyncExternal } from './process-utils.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 
@@ -92,11 +92,11 @@ function rememberTscDiagnostics(key, diagnostics, deps) {
 }
 
 async function diagnoseWithTsc(body, env, content) {
-  if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const root = project.root
   const rawPath = typeof body.path === 'string' ? body.path : ''
-  if (rawPath === '') throw badRequest('path is required')
+  if (rawPath === '') throw missingArgument('path')
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   /* 项目内指向外部的软链不能借 lint 读取越界文件。 */
@@ -787,11 +787,11 @@ async function phpDiagnostics(absolute, content) {
 }
 
 export async function diagnose(body, env) {
-  if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const root = project.root
   const rawPath = typeof body.path === 'string' ? body.path : ''
-  if (rawPath === '') throw badRequest('path is required')
+  if (rawPath === '') throw missingArgument('path')
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   /* 项目内指向外部的软链不能借 lint 读取越界文件。 */
@@ -874,11 +874,11 @@ async function getEslintFixer(root) {
  * 修复不落盘：客户端拿到文本后自己走编辑器替换，保留撤销栈。
  */
 export async function fix(body, env) {
-  if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const root = project.root
   const rawPath = typeof body.path === 'string' ? body.path : ''
-  if (rawPath === '') throw badRequest('path is required')
+  if (rawPath === '') throw missingArgument('path')
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''

@@ -584,7 +584,7 @@ const { G } = loadClient(runtime.react)
   check('没有 secondary 时不多渲染按钮', noSecondary.length === 2, String(noSecondary.length))
 
   /* 7.2 源码守卫（防回归；这些是结构断言，不等于行为覆盖） */
-  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/client/89-app-helpers.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
   const i18nSource = readFileSync(new URL('../src/client/05-i18n.js', import.meta.url), 'utf8')
   const normalize = (text) => text.replace(/\s+/g, ' ')

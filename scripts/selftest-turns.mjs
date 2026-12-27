@@ -328,7 +328,7 @@ try {
   check('hunk revert refuses a file the user saved mid-turn', userHunkError?.code === 'turn-user-edited' && readFileSync(join(userRepo, 'shared.txt'), 'utf8') === 'base\nmy edit mid-turn\n', JSON.stringify(userHunkError))
   const userWhole = await call(wired, 'ai.turnRestore', { root: userRepo, turnId: userEnd.turn.turnId })
   check('whole-turn restore skips the user-saved file and restores the rest', userWhole.ok === true && userWhole.restored.join(',') === 'other.txt' && Array.isArray(userWhole.userEdited) && userWhole.userEdited.includes('shared.txt') && readFileSync(join(userRepo, 'shared.txt'), 'utf8') === 'base\nmy edit mid-turn\n' && readFileSync(join(userRepo, 'other.txt'), 'utf8') === 'other base\n', JSON.stringify(userWhole))
-  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/client/89-app-helpers.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   check('client turn watch skips a session whose cwd differs from the IDE project root', appSource.includes("const trackedRoot = root === '' || cwd === '' || G.sameWorkspacePath(cwd, root) === true ? root : ''") && appSource.includes("G.api('ai.turnBegin', { root: trackedRoot, sessionId })") && appSource.includes("G.api('ai.turnEnd', { root: trackedRoot, sessionId })"))
 
   const guardedBegin = await call(router, 'ai.turnBegin', { root: repo, sessionId: 'session-guard' })

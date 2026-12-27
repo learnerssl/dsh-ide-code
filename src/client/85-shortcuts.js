@@ -203,6 +203,10 @@ G.installShortcutBridge = function installShortcutBridge() {
     }
     if (action === null) return
     if (G.shortcutServiceActive !== null && G.shortcutServiceActive !== undefined && G.shortcutServiceActive.runtime === 'web' && G.shortcutServiceActive.actions.has(action)) return
+    /* 焦点在终端时只放行命令表 regions 里声明了 terminal 的动作：
+       Ctrl+W/Ctrl+B/Ctrl+T 等必须留给 shell 的 readline，否则 delete-word-backward、
+       backward-char、transpose 全被吞掉，Ctrl+W 还会顺带关掉编辑器标签。 */
+    if (ideFocusRegion() === 'terminal' && ideShortcutRegionsAllow(action, 'terminal') !== true) return
     /* ⌘⇧K 删除行、⌘/ 注释行只属于编辑器；焦点在终端/聊天时不能拦截，否则会吞掉按键 */
     if (action === 'deleteLine' || action === 'commentLine') {
       const active = document.activeElement
@@ -273,6 +277,31 @@ const IDE_SHORTCUT_COMMANDS = [
   { action: 'rerunTask', id: 'ide.ide.rerunTask', labelKey: 'tasks.rerunLast', code: 'KeyT', modifiers: ['primary', 'alt'], regions: ['page', 'editable', 'terminal'] },
   { action: 'insertSelectionRef', id: 'ide.ide.insertSelectionRef', labelKey: 'palette.insertSelectionRef', code: 'Enter', modifiers: ['primary', 'alt'], regions: ['page', 'editable'] },
 ]
+
+/** 当前焦点的区域：terminal / editable / page。 */
+function ideFocusRegion() {
+  try {
+    const active = document.activeElement
+    if (active === null || active === undefined || typeof active.closest !== 'function') return 'page'
+    if (active.closest('.xterm') !== null) return 'terminal'
+    if (active.closest('.monaco-editor') !== null) return 'editable'
+    return 'page'
+  } catch {
+    return 'page'
+  }
+}
+
+/** 动作在命令表里声明的可用区域；表外动作（导航、问题跳转等）不受区域限制。 */
+let ideShortcutRegionMap = null
+function ideShortcutRegionsAllow(action, region) {
+  if (ideShortcutRegionMap === null) {
+    ideShortcutRegionMap = new Map()
+    for (const cmd of IDE_SHORTCUT_COMMANDS) ideShortcutRegionMap.set(cmd.action, cmd.regions)
+  }
+  const regions = ideShortcutRegionMap.get(action)
+  if (regions === undefined || regions.length === 0) return true
+  return regions.includes(region)
+}
 
 /** 把 IDE 命令的物理键位渲染成 DSH 快捷键目录的 keys 文案，用于识别原生已占用的命令。 */
 function ideShortcutDisplay(cmd) {

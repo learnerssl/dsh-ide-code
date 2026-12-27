@@ -403,7 +403,7 @@ async function main() {
         winManifest = JSON.parse(readFileSync(manifestPath(fakeHome, winRepo, begin.turn.turnId, true), 'utf8'))
       })
       const entry = winManifest?.baseline?.['bad\\name.txt']
-      check('win32 快照中不可用路径记录 unsupported 而不是静默跳过', entry?.unsupported === 'invalid-path' && entry?.code === 'bad-request', JSON.stringify(entry))
+      check('win32 快照中不可用路径记录 unsupported 而不是静默跳过', entry?.unsupported === 'invalid-path' && entry?.code === 'invalid-argument', JSON.stringify(entry))
     } else {
       console.log('  skip POSIX 反斜杠文件名（当前为 win32）')
     }

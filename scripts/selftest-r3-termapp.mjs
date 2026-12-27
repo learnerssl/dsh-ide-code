@@ -21,7 +21,7 @@ function slice(src, start, end) {
 }
 
 const term = read('src/client/30-terminal.js');
-const app = read('src/client/90-app.js');
+const app = read('src/client/89-app-helpers.js') + read('src/client/90-app.js');
 
 {
   const part = slice(term, 'const drainPending = () => {', 'const createSession = useCallback');

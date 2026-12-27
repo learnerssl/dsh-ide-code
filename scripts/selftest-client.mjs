@@ -1080,7 +1080,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
    顺序颠倒时 esbuild 压缩后在真实桌面触发 TDZ（Cannot access 'nt' before initialization），
    IDE 覆盖层整页渲染失败；fake hooks 的烟雾测试抓不到这一点。 */
 {
-  const appSource = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
+  const appSource = readFileSync(join(root, 'src/client/89-app-helpers.js'), 'utf8') + readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
   const patchDecl = appSource.indexOf('const patchTab = useCallback(')
   const draftDecl = appSource.indexOf('const advanceDraftPrompt = useCallback(')
   check('patchTab is declared before draft recovery callback (no render-time TDZ)', patchDecl > 0 && draftDecl > patchDecl)
@@ -1117,7 +1117,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
 
 /* 双端：任务命令用 CR 提交（cmd/ConPTY 与 POSIX PTY 都认）；提交提示不硬编码单一平台修饰键。 */
 {
-  const appSource = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
+  const appSource = readFileSync(join(root, 'src/client/89-app-helpers.js'), 'utf8') + readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
   check('terminal task submit uses CR (cross-platform)', appSource.includes('${task.id}\\r') && !appSource.includes('${task.id}\\n'), 'terminal:send payload')
   const i18nSource = readFileSync(join(root, 'src/client/05-i18n.js'), 'utf8')
   const messages = [...i18nSource.matchAll(/'git\.commitNeedsMessage':\s*'([^']*)'/g)].map((match) => match[1])
@@ -1170,7 +1170,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
 
 /* 性能：编辑器按键只登记懒读取器，flush/保存/备份才 getValue；同步回环不触发 setValue。 */
 {
-  const appSource = readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
+  const appSource = readFileSync(join(root, 'src/client/89-app-helpers.js'), 'utf8') + readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
   const editorSource = readFileSync(join(root, 'src/client/20-editor.js'), 'utf8')
   check('editor lazy change path registers reader before returning', editorSource.includes('onLazyChange(path, () => {') && editorSource.includes('lastPropContentRef.current.set(path, value)'))
   check('app wires onLazyChange to markEditorDirty', appSource.includes('onLazyChange: markEditorDirty') && appSource.includes('editorPendingReadersRef.current.set(path, readContent)'))
@@ -1319,7 +1319,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
 
   const problemsSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
   const terminalSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
-  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/client/89-app-helpers.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   check('Problems 面板发送入口仅在选区非空时可用', problemsSource.includes('onReference') && problemsSource.includes('G.problemsContextText') && problemsSource.includes('disabled: currentGroup === undefined') && problemsSource.includes('disabled: groups.length === 0'))
   const coreSource = readFileSync(new URL('../src/client/00-core.js', import.meta.url), 'utf8')
   const mainSource = readFileSync(new URL('../src/client/99-main.js', import.meta.url), 'utf8')
@@ -1368,7 +1368,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
     }
   }
   if (typeof G3?.sameWorkspacePath === 'function') {
-    const appSourceForPath = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+    const appSourceForPath = readFileSync(new URL('../src/client/89-app-helpers.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
     const workspaceChecks = [
       ['入口会话归属', "G.sameWorkspacePath(sessionCwd, targetPath)"],
       ['入口项目根对齐', "if (!G.sameWorkspacePath(liveRoot, targetPath)) await openProjectPath(targetPath)"],
@@ -1421,7 +1421,7 @@ if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
   const newKeys = ['worktree.merge', 'worktree.mergeConfirm', 'worktree.merged', 'worktree.mergeUpToDate', 'git.aiReview', 'git.aiCommitMessage', 'git.aiNeedsStaged', 'git.aiInsertFailed', 'git.aiStagedOnlyHint', 'git.aiResolveConflict', 'git.aiConflictHint', 'ai.changesRunning', 'ai.changesTitle', 'ai.recentTurns', 'ai.turnOptionLatest', 'ai.turnOption', 'ai.restoreFile', 'ai.restoreFileConfirm', 'ai.restoreAll', 'ai.restoreAllConfirm', 'ai.restored', 'ai.restoredAll', 'ai.viewDiff', 'tasks.outputSend', 'tasks.outputSendNone', 'tasks.outputEmpty', 'tasks.outputSent', 'tasks.outputInsertFailed', 'shortcuts.commentLine', 'dock.workspaceMismatch', 'dock.switchSession', 'ref.workspaceMismatch', 'tasks.retry', 'tasks.retryDetail', 'tasks.loadFailed', 'tasks.partialFailed', 'app.enterIdeHint', 'explorer.collapseAll', 'git.currentBranchLabel', 'editor.closeOthers', 'editor.closeAll', 'editor.copyPath', 'editor.copyRelativePath', 'editor.pinTab', 'editor.closeOthersConfirm', 'editor.closeAllConfirm']
   check('新增文案中英成对', newKeys.every((key) => (i18nSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length === 2), newKeys.filter((key) => (i18nSource.match(new RegExp(`'${key.replaceAll('.', '\\.')}'`, 'g')) ?? []).length !== 2).join(','))
   const panelSource = readFileSync(new URL('../src/client/50-panels.js', import.meta.url), 'utf8')
-  const appSource = readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/client/89-app-helpers.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   const aiEditorSource = readFileSync(new URL('../src/client/20-editor.js', import.meta.url), 'utf8')
   const replaceBody = panelSource.slice(panelSource.indexOf('const applyReplace = useCallback('), panelSource.indexOf('const replaceOne = (path, match)'))
   check('单条替换传实际命中串 matched', panelSource.includes("typeof match.matched === 'string' ? match.matched : undefined") && !panelSource.includes("typeof match.text === 'string' ? match.text : undefined"))
@@ -1629,7 +1629,7 @@ if (windowStub.__IDE_CODE__?.G !== undefined) {
     documentStub.activeElement = savedActive
   }
   const shortcutSrc = readFileSync(join(root, 'src', 'client', '85-shortcuts.js'), 'utf8')
-  const appSrc = readFileSync(join(root, 'src', 'client', '90-app.js'), 'utf8')
+  const appSrc = readFileSync(join(root, 'src', 'client', '89-app-helpers.js'), 'utf8') + readFileSync(join(root, 'src', 'client', '90-app.js'), 'utf8')
   const panelSrc = readFileSync(join(root, 'src', 'client', '50-panels.js'), 'utf8')
   check('提交快捷键仅由按键 bridge 守卫，命令面板可直接调用 handler',
     shortcutSrc.includes("if (action === 'commit' && G.isGitCommitInputFocused() !== true) return")
@@ -1692,7 +1692,7 @@ if (windowStub.__IDE_CODE__?.G !== undefined) {
 {
   /* 会话弹窗与 UsageDock 是组件内联逻辑，无可独立挂载的导出函数；这里钉住接线，
      行为侧分别由 test-client-races（会话新建过期）与 selftest-audit4-panels（冲突残留）覆盖。 */
-  const appSrc = readFileSync(join(root, 'src', 'client', '90-app.js'), 'utf8')
+  const appSrc = readFileSync(join(root, 'src', 'client', '89-app-helpers.js'), 'utf8') + readFileSync(join(root, 'src', 'client', '90-app.js'), 'utf8')
   const dockSrc = readFileSync(join(root, 'src', 'client', '60-dock.js'), 'utf8')
   check('会话弹窗：当前会话注入受弹窗工作区限制',
     appSrc.includes("const dialogIsCurrentWorkspace = dialogPath === '' || currentRoot === '' || G.sameWorkspacePath(dialogPath, currentRoot)")

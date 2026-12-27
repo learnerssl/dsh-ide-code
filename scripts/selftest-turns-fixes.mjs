@@ -415,6 +415,34 @@ async function main() {
     check('ignored unreadable directory is not recorded as an unsupported snapshot entry', ignoredManifest.baseline?.['ignored-dir'] === undefined && ignoredManifest.baseline?.['tracked.txt']?.hash !== undefined, JSON.stringify(ignoredManifest.baseline?.['ignored-dir']))
     const ignoredEnd = await call(router, 'ai.turnEnd', { root: ignoredRepo, sessionId: 'session-ignored' })
     check('ignored unreadable directory does not produce changed files', ignoredEnd.turn?.files?.length === 0, JSON.stringify(ignoredEnd.turn?.files))
+    /* ── 9. 超过 2MB 的文件记 oversize：不整读、不落 blob、不参与撤销 ── */
+    const bigRepo = join(temp, 'oversize workspace')
+    mkdirSync(bigRepo)
+    initGitRepo(bigRepo)
+    writeFileSync(join(bigRepo, 'small.txt'), 'small-base\n')
+    /* 2MB + 1：越过快照上限一点点，整读即失败点所在 */
+    writeFileSync(join(bigRepo, 'big.txt'), 'A'.repeat(2 * 1024 * 1024 + 1))
+    execFileSync('git', ['add', 'small.txt', 'big.txt'], { cwd: bigRepo })
+    execFileSync('git', ['commit', '-q', '-m', 'big'], { cwd: bigRepo })
+    const blobsBefore = existsSync(join(fakeHome, '.dsh', 'ide-code', 'turns', 'blobs'))
+      ? readdirSync(join(fakeHome, '.dsh', 'ide-code', 'turns', 'blobs')).length
+      : 0
+    await projects.open(bigRepo)
+    const bigBegin = await call(router, 'ai.turnBegin', { root: bigRepo, sessionId: 'session-big' })
+    const bigManifest = JSON.parse(readFileSync(manifestPath(fakeHome, bigRepo, bigBegin.turn.turnId), 'utf8'))
+    check('oversize file recorded as unsupported: oversize', bigManifest.baseline?.['big.txt']?.unsupported === 'oversize', JSON.stringify(bigManifest.baseline?.['big.txt']))
+    const blobsAfter = existsSync(join(fakeHome, '.dsh', 'ide-code', 'turns', 'blobs'))
+      ? readdirSync(join(fakeHome, '.dsh', 'ide-code', 'turns', 'blobs')).length
+      : 0
+    /* 只应新增 small.txt 一份内容块；big.txt 一个字节都不进 blob */
+    check('oversize file writes no blob', blobsAfter - blobsBefore === 1, `before=${blobsBefore} after=${blobsAfter}`)
+    const bigEnd = await call(router, 'ai.turnEnd', { root: bigRepo, sessionId: 'session-big' })
+    check('unchanged oversize file is not listed as changed', bigEnd.turn?.files?.length === 0, JSON.stringify(bigEnd.turn?.files))
+    const bigRestore = await call(router, 'ai.turnRestore', { root: bigRepo, turnId: bigBegin.turn.turnId }).then(() => null, (error) => error)
+    check('restore of a turn with only unchanged oversize file either no-ops or refuses',
+      bigRestore === null || bigRestore.code === 'turn-restore-failed', errorDetail(bigRestore))
+    check('oversize file content untouched by restore attempt',
+      statSync(join(bigRepo, 'big.txt')).size === 2 * 1024 * 1024 + 1, 'size changed')
   } finally {
     if (oldHome === undefined) delete process.env.HOME
     else process.env.HOME = oldHome

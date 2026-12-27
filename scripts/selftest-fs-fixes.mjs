@@ -4,7 +4,7 @@
  * 不启动 Host，直接调用 fs 模块注册的 handler。
  * 用法：node scripts/selftest-fs-fixes.mjs
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -240,6 +240,11 @@ try {
   const uploads = await Promise.allSettled([call('fs.upload', uploadBody), call('fs.upload', uploadBody)])
   const uploadPaths = uploads.flatMap((item) => item.status === 'fulfilled' ? item.value.written.map((row) => row.path) : [])
   check('并发上传同名文件自动改名且不抛裸 EEXIST', uploads.every((item) => item.status === 'fulfilled') && uploadPaths.includes('upload-race/same.txt') && uploadPaths.includes('upload-race/same 副本.txt') && read('upload-race/same.txt') === 'same\n' && read('upload-race/same 副本.txt') === 'same\n', JSON.stringify(uploads.map((item) => item.status === 'fulfilled' ? item.value : item.reason?.code ?? String(item.reason))))
+
+  const uploadLeftovers = readdirSync(join(root, 'upload-race')).filter((name) => name.includes('.upload.tmp'))
+  check('上传成功后不留 .upload.tmp 临时文件', uploadLeftovers.length === 0, uploadLeftovers.join(','))
+  check('上传落盘的是完整字节', readFileSync(join(root, 'upload-race', 'same.txt')).length === 5
+    && readFileSync(join(root, 'upload-race', 'same 副本.txt')).length === 5, '')
 
   console.log('Windows 保留设备名在 win32 桩下拒绝')
   mkdirSync(join(root, 'reserved'), { recursive: true })

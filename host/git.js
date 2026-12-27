@@ -8,7 +8,7 @@ import { realpathSync } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { ApiError, badRequest } from './context.js'
+import { ApiError, badRequest, missingArgument, invalidArgument } from './context.js'
 import { gitEnv } from './git-env.js'
 import { isUtf8, moveToTrash } from './fs.js'
 import { killProcessTree } from './process-utils.js'
@@ -121,7 +121,7 @@ function toGitPath(ctx, apiPath) {
 function toGitPaths(ctx, body) {
   if (!Array.isArray(body?.paths)) throw badRequest('paths is required')
   const paths = body.paths.map((item) => toGitPath(ctx, item))
-  if (paths.some((item) => item === undefined)) throw badRequest('path is invalid')
+  if (paths.some((item) => item === undefined)) throw invalidArgument('path')
   if (paths.length === 0) throw badRequest('paths is required')
   return paths
 }
@@ -864,7 +864,7 @@ export function register(router, env) {
     const ctx = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
     const gitPath = toGitPath(ctx, path)
-    if (gitPath === undefined) throw badRequest('path is invalid')
+    if (gitPath === undefined) throw invalidArgument('path')
     const rev = body.rev === 'head' ? 'HEAD:' : ':'
     let bytes = null
     let missing = false
@@ -909,11 +909,11 @@ export function register(router, env) {
       /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进系统回收站而不是直接删除，
          误点「还原」以后还能从系统回收站找回 */
       const target = resolve(ctx.apiBase, path)
-      if (target === ctx.apiBase || !within(ctx.apiBase, target)) throw badRequest('path is invalid')
+      if (target === ctx.apiBase || !within(ctx.apiBase, target)) throw invalidArgument('path')
       /* 纯词法检查拦不住「项目内指向项目外的目录软链」：移入回收站前校验解析软链后的真实目标，
          外部真实文件绝不能被移走 */
       const realTarget = await realpath(target).catch(() => undefined)
-      if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) throw badRequest('path is invalid')
+      if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) throw invalidArgument('path')
       await assertNotUntrackedDirectory(target, path)
       toTrash.push({ target, path })
     }
@@ -1028,7 +1028,7 @@ export function register(router, env) {
     const args = diffArgs(body.staged === true)
     if (isGitPath(body.path)) {
       const gitPath = toGitPath(ctx, body.path)
-      if (gitPath === undefined) throw badRequest('path is invalid')
+      if (gitPath === undefined) throw invalidArgument('path')
       args.push('--', literal(gitPath))
     } else if (ctx.prefix !== '') {
       args.push('--', literal(ctx.prefix))
@@ -1046,7 +1046,7 @@ export function register(router, env) {
     const ctx = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
     const gitPath = toGitPath(ctx, path)
-    if (gitPath === undefined) throw badRequest('path is invalid')
+    if (gitPath === undefined) throw invalidArgument('path')
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
     const staged = body.staged === true
@@ -1072,7 +1072,7 @@ export function register(router, env) {
     const ctx = await repoContext(env, body)
     const path = typeof body.path === 'string' ? body.path : ''
     const gitPath = toGitPath(ctx, path)
-    if (gitPath === undefined) throw badRequest('path is invalid')
+    if (gitPath === undefined) throw invalidArgument('path')
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
     const bytes = await gitSpawn(ctx.root, [...diffArgs(false), '--', literal(gitPath)], Buffer.alloc(0))
@@ -1127,7 +1127,7 @@ export function register(router, env) {
     const path = typeof body.path === 'string' ? body.path : ''
     const hash = typeof body.hash === 'string' ? body.hash.trim() : ''
     const gitPath = toGitPath(ctx, path)
-    if (gitPath === undefined) throw badRequest('path is invalid')
+    if (gitPath === undefined) throw invalidArgument('path')
     if (!/^[0-9a-f]{4,64}$/i.test(hash)) throw badRequest('hash is invalid')
     const ref = `${hash}${body.parent === true ? '^' : ''}:${gitPath}`
     let missing = false
@@ -1188,7 +1188,7 @@ export function register(router, env) {
     /* 前端传工作区相对路径；仓库根由文件所在目录自己推导，嵌套仓库不需要前端再传 repo */
     /* 首尾空格在 POSIX 是合法文件名字符，trim 会把路径改成另一个文件；仅按是否全空白判空 */
     const wsPath = typeof body.path === 'string' ? body.path : ''
-    if (wsPath.trim() === '') throw badRequest('path is required')
+    if (wsPath.trim() === '') throw missingArgument('path')
     const abs = resolve(join(project.root, wsPath))
     if (abs === project.root || !within(project.root, abs)) throw badRequest('path 不在当前工作区内')
     const toplevelText = (await git(dirname(abs), ['rev-parse', '--show-toplevel']).catch(() => '')).trim()

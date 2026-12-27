@@ -9,12 +9,13 @@
  *
  * 鉴权复用 Harness 的 connection 服务（0.3 起是 admit，旧的 requestRejection 已移除），是本机已登录浏览器才能用。
  */
-import { appendFileSync, createReadStream, realpathSync } from 'node:fs'
+import { createReadStream, realpathSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { extname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
+import { appendLogLine } from './log-file.js'
 
 /** 诊断日志：DSH 桌面壳里 logger 看不到，排查接口 400 全落这个文件。 */
 export const HOST_LOG_PATH = join(tmpdir(), 'ide-host.log')
@@ -25,14 +26,11 @@ export const HOST_LOG_PATH = join(tmpdir(), 'ide-host.log')
  */
 export const UPLOAD_BODY_LIMIT = 64 * 1024 * 1024
 export function hostLog(...parts) {
-  try {
-    const line = `[${new Date().toISOString()}] ${parts
-      .map((part) => (typeof part === 'string' ? part : JSON.stringify(part)))
-      .join(' ')}\n`
-    appendFileSync(HOST_LOG_PATH, line, { mode: 0o600 })
-  } catch {
-    /* 日志失败不影响功能 */
-  }
+  /* 统一走 log-file：拒软链、O_NOFOLLOW、5MB 轮转；日志失败不影响功能。 */
+  const line = `[${new Date().toISOString()}] ${parts
+    .map((part) => (typeof part === 'string' ? part : JSON.stringify(part)))
+    .join(' ')}\n`
+  appendLogLine(HOST_LOG_PATH, line)
 }
 hostLog('boot', 'host/context.js loaded', process.pid)
 
@@ -55,13 +53,14 @@ export function guarded(tag, handler) {
   }
 }
 
-/** 业务错误：带稳定 code 与 HTTP 状态。 */
+/** 业务错误：带稳定 code 与 HTTP 状态；params 供客户端按语言渲染文案。 */
 export class ApiError extends Error {
-  constructor(code, message, status = 400) {
+  constructor(code, message, status = 400, params = null) {
     super(message)
     this.name = 'ApiError'
     this.code = code
     this.status = status
+    this.params = params !== null && typeof params === 'object' ? params : null
   }
 }
 
@@ -70,12 +69,22 @@ function decodeUriPath(value) {
   try {
     return decodeURIComponent(value)
   } catch {
-    throw badRequest('path is invalid')
+    throw invalidArgument('path')
   }
 }
 
 export function badRequest(message) {
   return new ApiError('bad-request', message, 400)
+}
+
+/** 必填参数缺失：文案在这里给中文，参数给客户端拼英文文案。 */
+export function missingArgument(field) {
+  return new ApiError('missing-argument', `缺少必要参数：${field}`, 400, { field })
+}
+
+/** 参数格式不对（路径解码失败等）：同上。 */
+export function invalidArgument(field) {
+  return new ApiError('invalid-argument', `参数无效：${field}`, 400, { field })
 }
 
 /** 读取 JSON 请求体（对象）。 */
@@ -119,7 +128,9 @@ export function sendError(res, error) {
     }
     return
   }
-  send(res, known.status, { ok: false, error: { code: known.code, message: known.message } })
+  const payload = { code: known.code, message: known.message }
+  if (known.params !== null) payload.params = known.params
+  send(res, known.status, { ok: false, error: payload })
 }
 
 /**
@@ -202,7 +213,7 @@ export class ProjectRegistry {
 
   /** 登记一个已存在的目录为项目根；返回项目描述。 */
   async open(rawPath) {
-    if (typeof rawPath !== 'string' || rawPath.trim() === '') throw badRequest('path is required')
+    if (typeof rawPath !== 'string' || rawPath.trim() === '') throw missingArgument('path')
     if (!isAbsolute(rawPath)) throw badRequest('path must be absolute')
     const absolute = resolve(normalize(rawPath))
     let canonical
@@ -230,7 +241,7 @@ export class ProjectRegistry {
 
   /** 校验并返回项目根；root 必须是白名单内目录。 */
   ensure(root) {
-    if (typeof root !== 'string' || root === '') throw badRequest('root is required')
+    if (typeof root !== 'string' || root === '') throw missingArgument('root')
     let found = this.#projects.get(root)
     /* 客户端做路径匹配时会把 Windows 根里的反斜杠统一成正斜杠并可能带尾斜杠；
        项目注册表存的是系统原生 canonical root，这里先做同一路径归一化再查。 */

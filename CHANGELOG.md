@@ -1,5 +1,38 @@
 # 更新日志
 
+## 未发布
+
+### 性能与体积
+
+- **依赖**：`intelephense`、`pyright` 从 `dependencies` 移到 `devDependencies`，发布包不再预装语言服务器；首次打开 PHP/Python 文件由 Host 既有的 `ensureServer()` 自动 `npm install` 补装（联网，约 20–60s，离线失败明确报错）。每个 profile 的基础安装体积减约 120MB；本地开发与测试仍在 `npm install` 时装齐。
+
+### 修复
+
+- **Host**：随包语言服务自动安装失败不再是裸 `Error` → 500：落成 `lsp-install-failed`（503，单行原因 + 手动 `npm install --prefix <插件目录> <服务名>` + 诊断日志路径），`lsp.status` 的提示会列出上次失败原因；npm 原文只进诊断日志。此前保存自检会把 500 吞成「未检查」，用户看不到任何原因。并发补装仍是单飞，失败在成功后才清除。
+- **客户端**：键盘监听改成按「焦点区域 + 命令表 `regions`」放行：焦点在终端时，`closeTab` 等未声明 terminal 的命令不再拦截按键，⌘W 恢复关标签；保存、清屏、开/关终端面板这类声明了 terminal 的命令照旧拦截，两端行为由命令表统一。
+- **Host**：回合快照把超过 2MB 的文件记为 `unsupported: oversize`，不再整读；大文件不进 changed、不落 blob，`turnDiff` 返回 422、`turnRestore` 整回合拒绝，避免 200MB 画面卡死与堆内存翻倍。
+- **客户端**：终端面板未挂载时攒的输出超过 512KB 改为退到最近的换行再截，保留段不再从半截 CSI 开始（花屏/丢 prompt）。
+- **Host**：`fs.upload` 先写同目录临时文件再硬链接到最终名，同名冲突与中断不再在资源树里留下「名字正常、内容截断」的半截文件；不支持硬链接的文件系统回退到锁内判空 + rename。
+- **客户端**：`G.stream` 失败响应分支补 `finish()` / `body.cancel()` / `abort()`，会话事件流失败后也能按契约触发重连；重连前先断旧流，不再每轮泄漏一个连接。
+
+### 可维护性
+
+- **Host/客户端**：错误文案开始参数化：`ApiError` 增 `params`，`sendError` 带出；`missingArgument(field)` / `invalidArgument(field)` 两个 helper 替换 `path is required` / `root is required` / `path is invalid` 共 43 处（中文 message + `{field}`），客户端 `G.apiErrorMessage(code, fallback, params)` 按参数渲染，`G.api` 透传并挂 `error.params`。
+- **客户端**：`90-app.js` 首批拆分——库 API 封装与缓存（`G.api`、`gitStatusCache`）、hook 工厂（`useSplitter`、`useModalFocus`）、`reopenHistory`、工作区会话序列化（`workspaceSession`、`buildWorkspaceSession`、`parseWorkspaceSession`）、导航历史等自包含顶层代码移入新零件 `89-app-helpers.js`（按文件名顺序在 `90-app.js` 前执行，行为等价）；`90-app.js` 从 7005 行降到约 6330 行，只留 `G.IdeApp` 根组件。测试侧读取 app 源码处统一改为「助手零件 + 主界面」拼接。
+- **客户端**：Host 错误码映射成当前语言文案（`G.apiErrorMessage`，覆盖 22 个高频码）：非中文界面用通用译文，中文界面保留 Host 原文（带路径/原因细节）；未知码一律回落原文，原文同时保留在 `error.detail`。此前英文界面下 Host 错误一律显示中文。语言判定收敛到单一入口 `G.ideUsesChineseUi`（原在 `20-editor.js`，现委托给 `05-i18n.js`）。
+
+### 安全
+
+- **Host**：诊断日志统一收进新模块 `host/log-file.js`（`hostLog` / `debugLog` 全部改走它）：拒绝软链目录与软链日志文件、`O_NOFOLLOW` + 0600、超过 5MB 轮转为 `.1`；同机其他进程不能再借日志路径把内容追加进任意可写文件。
+
+### 测试
+
+- 补回归：终端焦点快捷键放行与命令表 `regions` 真身（`selftest-audit4-shortcuts`）、over-size 快照不读不写 blob（`selftest-turns-fixes`）、日志软链拒绝与 5MB 轮转（`selftest-host-fixes`）、`G.stream` 失败收尾（`selftest-deep-audit-r9`）、pendingOutput 按行截断（`selftest-terminal-client`）、懒装失败三条分支（`selftest-lsp-install`）、接口名对表（`test-api-names`）。
+
+### 清理
+
+- **Host**：删除 `ts-definition.js` 里从未被调用的 `registerTsDefinition`（路由由 `fs.js` 懒加载转发注册），顺带消掉 `code.tsDefinition` / `code.readTsLib` 的重复注册隐患。
+
 ## 1.19.7（2026-12-27）
 
 ### 修复

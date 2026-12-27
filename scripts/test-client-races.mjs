@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const panelsSrc = fs.readFileSync(join(ROOT, 'src/client/50-panels.js'), 'utf8');
-const appSrc = fs.readFileSync(join(ROOT, 'src/client/90-app.js'), 'utf8');
+const appSrc = fs.readFileSync(join(ROOT, 'src/client/89-app-helpers.js'), 'utf8') + fs.readFileSync(join(ROOT, 'src/client/90-app.js'), 'utf8');
 const mainSrc = fs.readFileSync(join(ROOT, 'src/client/99-main.js'), 'utf8');
 const shortcutsSrc = fs.readFileSync(join(ROOT, 'src/client/85-shortcuts.js'), 'utf8');
 

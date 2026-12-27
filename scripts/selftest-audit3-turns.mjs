@@ -31,6 +31,7 @@ function loadTurns() {
       constructor(code, message, status = 400) { super(message); this.code = code; this.status = status; }
     },
     badRequest: (message) => new ctx.ApiError('bad-request', message, 400),
+    invalidArgument: (field) => new ctx.ApiError('invalid-argument', '参数无效：' + field, 400, { field }),
     process, Buffer, Date, Set, Map, JSON, Math, Number, String, Array, Object, RegExp, Error, Promise,
   });
   vm.runInContext(`${src}\n;globalThis.__register = register;`, ctx);
@@ -66,7 +67,7 @@ const errOf = async (body) => { try { await call(body); return null; } catch (e)
 {
   calls.length = 0;
   const err = await errOf({ root, turnId, path: 123 });
-  check('path:123 → 抛 400 bad-request', err?.status === 400 && err?.code === 'bad-request',
+  check('path:123 → 抛 400 bad-request', err?.status === 400 && err?.code === 'invalid-argument',
     `err=${err ? `${err.code}/${err.status}/${err.message}` : 'none'}; restoreCalls=${JSON.stringify(calls)}`);
   check('path:123 → 不调用 restoreLocked', calls.length === 0, JSON.stringify(calls));
 }
@@ -75,7 +76,7 @@ const errOf = async (body) => { try { await call(body); return null; } catch (e)
 {
   calls.length = 0;
   const err = await errOf({ root, turnId, path: '' });
-  check('path:\'\' → 抛 400 bad-request', err?.status === 400 && err?.code === 'bad-request',
+  check('path:\'\' → 抛 400 bad-request', err?.status === 400 && err?.code === 'invalid-argument',
     `err=${err ? `${err.code}/${err.status}/${err.message}` : 'none'}; restoreCalls=${JSON.stringify(calls)}`);
   check('path:\'\' → 不调用 restoreLocked', calls.length === 0, JSON.stringify(calls));
 }

@@ -7,7 +7,7 @@
  * 用法：node scripts/selftest-host-fixes.mjs
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -17,6 +17,7 @@ import { ProjectRegistry } from '../host/context.js'
 import { sameWorkspacePath } from '../host/project.js'
 import { ReplayBuffer, defaultShellPath } from '../host/terminal-pty.js'
 import * as terminal from '../host/terminal.js'
+import { appendLogLine, MAX_LOG_BYTES } from '../host/log-file.js'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const sandbox = mkdtempSync(join(tmpdir(), 'ide-code-fixes-'))
@@ -94,6 +95,40 @@ try {
     rmSync(join(childLogDir, 'ide-host.log'), { force: true })
     const debug = runChild(true)
     check('调试模式写入请求日志', debug.next === 3 && debug.reqLines === 3 && debug.after > debug.before, JSON.stringify(debug))
+  }
+
+  console.log('log-file: 拒软链 + 5MB 轮转')
+  {
+    /* 软链目标：攻击者预置同名软链，追加日志不能写进链接指向的文件 */
+    const logDir = join(sandbox, 'logs', 'symlink')
+    mkdirSync(logDir, { recursive: true })
+    const victim = join(sandbox, 'logs', 'victim.txt')
+    writeFileSync(victim, 'victim-base\n')
+    const linked = join(logDir, 'ide-host.log')
+    symlinkSync(victim, linked)
+    const rejected = appendLogLine(linked, 'should-not-land\n')
+    check('日志文件是软链时拒写，目标文件不被污染',
+      rejected === false && readFileSync(victim, 'utf8') === 'victim-base\n',
+      JSON.stringify({ rejected }))
+
+    /* 日志目录本身是软链：同样拒写 */
+    const realDir = join(sandbox, 'logs', 'real-dir')
+    mkdirSync(realDir, { recursive: true })
+    const dirLink = join(sandbox, 'logs', 'dir-link')
+    symlinkSync(realDir, dirLink)
+    appendLogLine(join(dirLink, 'x.log'), 'nope\n')
+    check('日志目录是软链时拒写', existsSync(join(realDir, 'x.log')) === false, readdirSync(realDir).join(','))
+
+    /* 正常路径写入 + 超过 5MB 轮转成 .1，原文件重新从小体积开始 */
+    const rotating = join(sandbox, 'logs', 'rotate', 'host.log')
+    appendLogLine(rotating, 'first-line\n')
+    check('正常路径写入成功', readFileSync(rotating, 'utf8') === 'first-line\n', '')
+    writeFileSync(rotating, 'B'.repeat(MAX_LOG_BYTES))
+    appendLogLine(rotating, 'after-rotate\n')
+    check('超过 5MB 轮转，只保留一份 .1',
+      statSync(rotating).size === 'after-rotate\n'.length
+      && readFileSync(`${rotating}.1`, 'utf8').length === MAX_LOG_BYTES,
+      JSON.stringify({ size: statSync(rotating).size, backup: statSync(`${rotating}.1`).size }))
   }
 
   console.log('fs.list: 有界并发列表与容错')

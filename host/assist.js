@@ -8,7 +8,7 @@
 import { open, readdir } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { ApiError, badRequest } from './context.js'
+import { ApiError, missingArgument } from './context.js'
 import { detectPhpVersion } from './format.js'
 import { mapBounded } from './fs.js'
 import { MARKUP_LANGUAGES, segmentsOf } from './segments.js'
@@ -623,9 +623,9 @@ function wrapNewParensActions(absolute, content) {
  * @returns {Promise<{actions: Array<{id: string, title: string, kind: string, edits: object[]}>}>}
  */
 export async function actions(body, env) {
-  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body?.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
-  if (typeof body?.path !== 'string' || body.path === '') throw badRequest('path is required')
+  if (typeof body?.path !== 'string' || body.path === '') throw missingArgument('path')
   const absolute = resolve(project.root, body.path)
   const rel = relative(project.root, absolute)
   if (rel !== '' && (isAbsolute(rel) || rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)
@@ -771,9 +771,9 @@ const MAX_FOLDING_RANGES = 2000
  * @returns {Promise<{ranges: Array<{start: number, end: number}>, truncated: boolean}>}
  */
 export async function folding(body, env) {
-  if (typeof body?.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body?.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
-  if (typeof body?.path !== 'string' || body.path === '') throw badRequest('path is required')
+  if (typeof body?.path !== 'string' || body.path === '') throw missingArgument('path')
   const absolute = resolve(project.root, body.path)
   const rel = relative(project.root, absolute)
   if (rel !== '' && (isAbsolute(rel) || rel.startsWith(`..${sep}`) || rel === '..')) throw new ApiError('path-outside', '路径超出项目范围', 403)

@@ -695,6 +695,31 @@ const DICT_ZH = {
   'tasks.goTest': '运行全部 Go 包测试',
   'tasks.rustTest': '运行 Rust 测试',
   'api.requestFailed': '请求失败（HTTP {status}）',
+  'api.code.path-outside': '路径不在当前工作区内',
+  'api.code.path-invalid': '路径无效',
+  'api.code.path-readonly': '该路径只读，不能写入',
+  'api.code.not-found': '找不到目标',
+  'api.code.exists': '目标已存在',
+  'api.code.too-large': '内容过大，已超过上限',
+  'api.code.read-failed': '读取失败',
+  'api.code.git-failed': 'Git 操作失败',
+  'api.code.terminal-unavailable': '终端不可用',
+  'api.code.upload-failed': '上传失败',
+  'api.code.worktree-dirty': '隔离工作区有未提交改动，先处理再操作',
+  'api.code.branch-exists': '同名分支已存在',
+  'api.code.bad-range': '范围越界',
+  'api.code.hunk-stale': '改动块已过期，请刷新后重试',
+  'api.code.unsupported-language': '该语言没有语义层支持',
+  'api.code.lsp-failed': '语言服务启动失败',
+  'api.code.lsp-install-failed': '语言服务自动安装失败',
+  'api.code.missing-argument': '缺少必要参数：{field}',
+  'api.code.invalid-argument': '参数无效：{field}',
+  'api.code.forbidden': '没有权限执行该操作',
+  'api.code.turn-conflict': '该轮改动与当前状态冲突',
+  'api.code.turn-overlap': '该轮改动与其他轮重叠',
+  'api.code.turn-active': '该轮仍在运行',
+  'api.code.external-not-allowed': '不允许访问工作区外的路径',
+  'api.code.format-failed': '格式化失败',
   'problems.renamePlaceholder': '新名字',
   'monaco.initFailed': 'Monaco 初始化失败：window.monaco 不可用',
   'monaco.loaderMissing': '没有可用的 Monaco AMD loader（window.require 缺失）',
@@ -1401,6 +1426,31 @@ const DICT_EN = {
   'tasks.goTest': 'Run all Go packages',
   'tasks.rustTest': 'Run Rust tests',
   'api.requestFailed': 'Request failed (HTTP {status})',
+  'api.code.path-outside': 'The path is outside the current workspace',
+  'api.code.path-invalid': 'Invalid path',
+  'api.code.path-readonly': 'The path is read-only',
+  'api.code.not-found': 'Target not found',
+  'api.code.exists': 'The target already exists',
+  'api.code.too-large': 'The content exceeds the size limit',
+  'api.code.read-failed': 'Read failed',
+  'api.code.git-failed': 'Git operation failed',
+  'api.code.terminal-unavailable': 'Terminal unavailable',
+  'api.code.upload-failed': 'Upload failed',
+  'api.code.worktree-dirty': 'The isolated worktree has uncommitted changes; handle them first',
+  'api.code.branch-exists': 'A branch with that name already exists',
+  'api.code.bad-range': 'The range is out of bounds',
+  'api.code.hunk-stale': 'The hunk is stale; refresh and try again',
+  'api.code.unsupported-language': 'No semantic support for this language',
+  'api.code.lsp-failed': 'The language server failed to start',
+  'api.code.lsp-install-failed': 'Automatic language server install failed',
+  'api.code.missing-argument': 'Missing required argument: {field}',
+  'api.code.invalid-argument': 'Invalid argument: {field}',
+  'api.code.forbidden': 'This operation is not permitted',
+  'api.code.turn-conflict': 'These turn changes conflict with the current state',
+  'api.code.turn-overlap': 'These turn changes overlap another turn',
+  'api.code.turn-active': 'That turn is still running',
+  'api.code.external-not-allowed': 'Paths outside the workspace are not allowed',
+  'api.code.format-failed': 'Formatting failed',
   'problems.renamePlaceholder': 'New name',
   'monaco.initFailed': 'Monaco initialization failed: window.monaco is unavailable',
   'monaco.loaderMissing': 'No Monaco AMD loader available (window.require is missing)',
@@ -1421,3 +1471,42 @@ G.translate = function translate(key, params) {
   return raw.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match))
 }
 G.t = G.translate
+
+/**
+ * 当前界面是否中文。
+ *
+ * 取值顺序：locale 服务的 active → `<html lang>`（locale 服务会同步它）→ 默认中文。
+ * 最后的默认值是中文，因为插件在没有 locale 服务时用的是内置 DICT_ZH，
+ * 两边必须一致，否则会出现「插件中文、右键菜单英文」的割裂。
+ */
+G.ideUsesChineseUi = function ideUsesChineseUi() {
+  let active = ''
+  try {
+    const locale = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('locale')
+    if (locale !== undefined && locale !== null && typeof locale.getSnapshot === 'function') {
+      const snapshot = locale.getSnapshot()
+      if (snapshot !== null && typeof snapshot === 'object' && typeof snapshot.active === 'string') active = snapshot.active
+    }
+  } catch (error) {
+    active = ''
+  }
+  if (active === '') {
+    // 测试沙箱里 document 可能没有 documentElement，取不到就当没设置。
+    const root = typeof document === 'undefined' ? undefined : document.documentElement
+    const lang = root === undefined || root === null || typeof root.getAttribute !== 'function' ? '' : root.getAttribute('lang') || ''
+    if (lang !== '') active = lang
+  }
+  return active === '' ? true : /^zh/i.test(active)
+}
+
+/* Host 错误只带中文详情文案；已知错误码换成当前语言的通用描述，未知码回落到原文。
+   中文界面保留 Host 原文（带路径/原因），只给非中文界面换通用描述。
+   ponytail: 通用描述会丢掉 Host 文案里的路径/原因细节，要让详情也跟随语言需 Host 按码返回参数。 */
+G.apiErrorMessage = function apiErrorMessage(code, fallback, params) {
+  const raw = typeof fallback === 'string' ? fallback : ''
+  if (typeof code !== 'string' || code === '') return raw
+  if (G.ideUsesChineseUi()) return raw
+  const key = `api.code.${code}`
+  if (!(key in DICT_ZH)) return raw
+  return G.t(key, params !== null && typeof params === 'object' ? params : undefined)
+}

@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { diffLines } from 'diff'
 import { format as prettierFormat, resolveConfig } from 'prettier'
 import * as phpPluginModule from '@prettier/plugin-php'
-import { ApiError, badRequest } from './context.js'
+import { ApiError, badRequest, missingArgument } from './context.js'
 import { markupBlocks } from './segments.js'
 import { IDE_FORMAT_TOOLS, IDE_LANGUAGE_CAPABILITIES } from '../shared/languages.js'
 import { resolveExecutable, runWithStdin } from './process-utils.js'
@@ -173,10 +173,10 @@ function effectiveParser(parser, rawPath, content) {
 
 /** 校验 root/path/content，并把扩展名解析成 parser；解析不到直接抛错。 */
 function prepare(body, env) {
-  if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const rawPath = typeof body.path === 'string' ? body.path : ''
-  if (rawPath === '') throw badRequest('path is required')
+  if (rawPath === '') throw missingArgument('path')
   if (typeof body.content !== 'string') throw badRequest('content must be a string')
   const declared = parserOf(rawPath)
   const external = declared === undefined ? externalTargetOf(rawPath) : null

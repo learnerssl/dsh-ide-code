@@ -8,7 +8,7 @@ import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm,
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { applyPatch, formatPatch, structuredPatch } from 'diff'
-import { ApiError, badRequest } from './context.js'
+import { ApiError, badRequest, invalidArgument } from './context.js'
 import { gitEnv } from './git-env.js'
 import { withWriteLock } from './write-lock.js'
 import { runCommand as run } from './process-utils.js'
@@ -16,6 +16,10 @@ import { runCommand as run } from './process-utils.js'
 const MAX_BUFFER = 32 * 1024 * 1024
 const MAX_DIFF_BYTES = 512 * 1024
 const MAX_TURNS = 10
+/* 快照上限：更大的文件不读盘、不落 blob。整读超大文件会撑爆宿主内存，还会在 10 份
+   manifest 生命周期内把内容重复写到磁盘；oversize 条目让 diff 明确「太大无法预览」，
+   撤销走 baselineUnsupportedEntry 的保守拒绝。 */
+const MAX_SNAPSHOT_FILE_BYTES = 2 * 1024 * 1024
 const HISTORY_FILE = 'history.json'
 const SKIP_DIRS = new Set([
   '.git', 'node_modules', 'dist', 'build', 'out', 'target', '.next', '.turbo', '.cache', 'coverage',
@@ -63,9 +67,9 @@ function within(root, target) {
 
 function safeJoin(root, rel) {
   /* 反斜杠只在 Windows 是分隔符；POSIX 允许文件名里出现字面反斜杠，不能一概拒绝。 */
-  if (typeof rel !== 'string' || rel === '' || rel.includes('\0') || (process.platform === 'win32' && rel.includes('\\'))) throw badRequest('path is invalid')
-  if (rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) throw badRequest('path is invalid')
-  if (rel.split('/').some((part) => part === '' || part === '.' || part === '..')) throw badRequest('path is invalid')
+  if (typeof rel !== 'string' || rel === '' || rel.includes('\0') || (process.platform === 'win32' && rel.includes('\\'))) throw invalidArgument('path')
+  if (rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) throw invalidArgument('path')
+  if (rel.split('/').some((part) => part === '' || part === '.' || part === '..')) throw invalidArgument('path')
   const absolute = resolve(root, ...rel.split('/'))
   if (!within(root, absolute)) throw badRequest('path is outside workspace')
   return absolute
@@ -282,6 +286,10 @@ async function snapshotWorkspaceLocked(root) {
       }
       if (!info.isFile()) {
         entries[rel] = unsupportedSnapshotEntry('special')
+        continue
+      }
+      if (info.size > MAX_SNAPSHOT_FILE_BYTES) {
+        entries[rel] = unsupportedSnapshotEntry('oversize')
         continue
       }
       const prior = reusable === null ? undefined : reusable.get(rel)
@@ -718,6 +726,7 @@ async function currentSnapshotEntry(abs) {
     return { link, linkType: targetInfo?.isDirectory() ? 'dir' : 'file', mode: info.mode & 0o777 }
   }
   if (!info.isFile()) return unsupportedSnapshotEntry('special')
+  if (info.size > MAX_SNAPSHOT_FILE_BYTES) return unsupportedSnapshotEntry('oversize')
   let buffer
   try {
     buffer = await readFile(abs)
@@ -1159,7 +1168,7 @@ export function register(router, env) {
     /* path 省略才代表恢复整轮；字段存在但非字符串/空串时拒绝，否则会被 restoreLocked 当成「未指定」而撤销全部文件。 */
     let path = ''
     if (Object.prototype.hasOwnProperty.call(body, 'path')) {
-      if (typeof body.path !== 'string' || body.path === '') throw badRequest('path is invalid')
+      if (typeof body.path !== 'string' || body.path === '') throw invalidArgument('path')
       path = body.path
     }
     return await withLock(root, () => restoreLocked(root, turnId, path))

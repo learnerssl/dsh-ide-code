@@ -11,7 +11,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 import ts from 'typescript'
 
-import { ApiError, badRequest } from './context.js'
+import { ApiError, missingArgument } from './context.js'
 
 const GLOBALS_FILE = resolve('/', '__ide_code_tsdef_globals__.d.ts')
 const GLOBALS_TEXT = 'declare var process: any;\ndeclare var require: any;\ndeclare var module: any;\ndeclare var exports: any;\n'
@@ -130,14 +130,14 @@ function collectScriptFiles(realRoot, realLibDir, currentAbsolute, currentConten
 }
 
 export async function tsDefinition(body, env) {
-  if (typeof body.root !== 'string' || body.root === '') throw badRequest('root is required')
+  if (typeof body.root !== 'string' || body.root === '') throw missingArgument('root')
   const project = env.projects.ensure(body.root)
   const root = project.root
   /* 单次定义请求内复用 realpath / 文件内容；同一文件会被 TS 语言服务反复读取。 */
   const memo = { real: new Map(), text: new Map() }
   const realRoot = realPathOf(root, memo) ?? root
   const rawPath = typeof body.path === 'string' ? body.path : ''
-  if (rawPath === '') throw badRequest('path is required')
+  if (rawPath === '') throw missingArgument('path')
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const realAbsolute = realPathOf(absolute, memo)
@@ -299,9 +299,4 @@ export async function readTsLib(body) {
     /* Windows 上 path.resolve 返回反斜杠绝对路径，硬编码 '/' 会把整条路径当 name（lastIndexOf 返回 -1） */
     name: absolute.slice(absolute.lastIndexOf(sep) + 1),
   }
-}
-
-export function registerTsDefinition(router, env) {
-  router.method('code.tsDefinition', (body) => tsDefinition(body, env))
-  router.method('code.readTsLib', (body) => readTsLib(body))
 }

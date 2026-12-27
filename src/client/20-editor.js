@@ -298,31 +298,9 @@
   /** Monaco 内置 UI 的中文语言包名（离线资产：vendor/monaco/vs/nls.messages.zh-cn.js）。 */
   const IDE_MONACO_NLS_LANGUAGE = 'zh-cn'
 
-  /**
-   * 当前界面是否中文。
-   *
-   * 取值顺序：locale 服务的 active → `<html lang>`（locale 服务会同步它）→ 默认中文。
-   * 最后的默认值是中文，因为插件在没有 locale 服务时用的是内置 DICT_ZH，
-   * 两边必须一致，否则会出现"插件中文、右键菜单英文"的割裂。
-   */
+  /* 语言判定与错误码文案共用 05-i18n.js 的 G.ideUsesChineseUi（单一来源）。 */
   function ideUsesChineseUi() {
-    let active = ''
-    try {
-      const locale = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('locale')
-      if (locale !== undefined && locale !== null && typeof locale.getSnapshot === 'function') {
-        const snapshot = locale.getSnapshot()
-        if (snapshot !== null && typeof snapshot === 'object' && typeof snapshot.active === 'string') active = snapshot.active
-      }
-    } catch (error) {
-      active = ''
-    }
-    if (active === '') {
-      // 测试沙箱里 document 可能没有 documentElement，取不到就当没设置。
-      const root = typeof document === 'undefined' ? undefined : document.documentElement
-      const lang = root === undefined || root === null || typeof root.getAttribute !== 'function' ? '' : root.getAttribute('lang') || ''
-      if (lang !== '') active = lang
-    }
-    return active === '' ? true : /^zh/i.test(active)
+    return G.ideUsesChineseUi()
   }
 
   /**
