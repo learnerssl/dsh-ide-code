@@ -163,17 +163,17 @@ function makeModel({ uriPath, fsPath, text = '', maxColumn = 20, lineCount = 100
   };
 }
 
-function makeEditor({ model, dom, focus = false, selection = null }) {
+function makeEditor({ model, dom, textFocus = false, selection = null }) {
   return {
     model,
     dom,
-    focus,
+    textFocus,
     selection,
     selectionCalls: [],
     getModel() { return this.model; },
     getSelection() { return this.selection; },
     getDomNode() { return this.dom; },
-    hasTextFocus() { return this.focus; },
+    hasTextFocus() { return this.textFocus; },
     setSelection(range) { this.selectionCalls.push(range); this.selection = range; },
     revealRangeInCenter() {},
     revealLineInCenter() {},
@@ -222,7 +222,7 @@ const multiLine = (start = 2, end = 4) => ({
 {
   const dom = editorDom();
   const model = makeModel({ uriPath: '/rootA/src/a.js', fsPath: '/rootA/src/a.js', text: 'line2\nline3\nline4' });
-  const editor = makeEditor({ model, dom, focus: true, selection: multiLine() });
+  const editor = makeEditor({ model, dom, textFocus: true, selection: multiLine() });
   const env = createEnv({ projectRoot: '/rootA', models: [model], editors: [editor] });
   const result = fireCopy(env, new TestElement({}, '', dom));
   const ref = JSON.parse(result.clipboard.getData('application/x-dsh-code-ref') || 'null');
@@ -236,18 +236,18 @@ const multiLine = (start = 2, end = 4) => ({
   const mainDom = editorDom();
   const diffDom = editorDom();
   const mainModel = makeModel({ uriPath: '/rootA/src/main.js', fsPath: '/rootA/src/main.js', text: 'STALE' });
-  const main = makeEditor({ model: mainModel, dom: mainDom, focus: false, selection: multiLine(1, 3) });
+  const main = makeEditor({ model: mainModel, dom: mainDom, textFocus: false, selection: multiLine(1, 3) });
   const env = createEnv({ projectRoot: '/rootA', models: [mainModel], editors: [main] });
   const inDiff = fireCopy(env, new TestElement({}, '', diffDom));
   check('copy inside diff editor is not intercepted by sole normal editor fallback', !inDiff.prevented && inDiff.clipboard.values.size === 0, JSON.stringify({ prevented: inDiff.prevented, data: [...inDiff.clipboard.values] }));
 
   /* 即使主编辑器误报 hasTextFocus，目标不在其 DOM 内也不能接管 */
-  main.focus = true;
+  main.textFocus = true;
   const inDiffFocused = fireCopy(env, new TestElement({}, '', diffDom));
   check('copy target outside editor DOM is rejected even when editor reports text focus', !inDiffFocused.prevented && inDiffFocused.clipboard.values.size === 0, JSON.stringify({ prevented: inDiffFocused.prevented, data: [...inDiffFocused.clipboard.values] }));
 
   /* 同一编辑器 DOM 内的查找/重命名输入框：焦点在输入控件，编辑器 hasTextFocus 为假 */
-  main.focus = false;
+  main.textFocus = false;
   const inputTarget = new TestElement({}, '', mainDom);
   const inInput = fireCopy(env, inputTarget);
   check('copy inside find/rename input is not intercepted by stale selection', !inInput.prevented && inInput.clipboard.values.size === 0, JSON.stringify({ prevented: inInput.prevented, data: [...inInput.clipboard.values] }));
@@ -266,7 +266,7 @@ const multiLine = (start = 2, end = 4) => ({
   for (const item of cases) {
     const dom = editorDom();
     const model = makeModel({ uriPath: item.uriPath, fsPath: item.fsPath, text: 'selected' });
-    const editor = makeEditor({ model, dom, focus: true, selection: multiLine() });
+    const editor = makeEditor({ model, dom, textFocus: true, selection: multiLine() });
     const env = createEnv({ projectRoot: item.projectRoot, windows: item.windows === true, models: [model], editors: [editor] });
     const result = fireCopy(env, new TestElement({}, '', dom));
     const ref = JSON.parse(result.clipboard.getData('application/x-dsh-code-ref') || 'null');

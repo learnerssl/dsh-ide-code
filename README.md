@@ -292,14 +292,14 @@ cd dsh-ide-code && npm install --omit=dev
 
 包已发布在 npm（`dsh-ide-code`）。**只有用户明确要求发版时才发布**；日常改动不发。发版时：
 
+发版前把改动写进 [`CHANGELOG.md`](CHANGELOG.md) 顶部的 `## 未发布` 小节，然后：
+
 ```sh
-npm run build:client                      # 重建 client.js
-npm test                                  # 全量自测（含 LSP、终端、Git、AI 回合与 lint 容器回归）
-git tag -a v<version> -m "<主题>" && git push origin HEAD --tags
-npm publish --registry=https://registry.npmjs.org
+node scripts/release.mjs patch   # 跑全量测试、改三处版本与文档计数、重建产物、打包、本地提交
+# 脚本结尾会打印 push / tag / publish / 发布后校验的具体命令，逐条执行
 ```
 
-发版前把改动写进 [`CHANGELOG.md`](CHANGELOG.md)，`package.json` 与 `index.json` 的版本号同步走 semver，完整步骤见 [`docs/RELEASE.md`](docs/RELEASE.md)。本机 `npm config get registry` 指向 npmmirror（只读镜像），直接 `npm publish` 会报 `ENEEDAUTH`，必须显式打官方源（`~/.npmrc` 里的 token 按 npmjs 配）；发布后元数据约 3 分钟才可见，`npm view` 短暂仍显示旧版属正常。
+`release.mjs` 只做可逆的本地步骤；push、打 tag、`npm publish` 属于不可逆发布，脚本只打印命令。完整步骤见 [`docs/RELEASE.md`](docs/RELEASE.md)。本机 `npm config get registry` 指向 npmmirror（只读镜像），直接 `npm publish` 会报 `ENEEDAUTH`，必须显式打官方源（`~/.npmrc` 里的 token 按 npmjs 配）；发布后元数据约 3 分钟才可见，`npm view` 短暂仍显示旧版属正常。
 
 ## 开发
 
@@ -310,8 +310,11 @@ npm install
 # 构建 client.js（浏览器端零件按文件名顺序拼接）
 npm run build:client
 
-# 全量自测（Host + 客户端 + 各回归套件）
+# 全量自测（Host + 客户端 + 各回归套件；首位跑 lint 与版本一致性校验）
 npm test
+
+# 只跑静态检查（ESLint 最小规则集 + 未压缩产物）
+npm run lint
 
 # 只有 index.js MODULE_FILES 列出的 host 入口（assets/dev/project/fs/git/turns/ssh/terminal/open-with）参与请求级热重载
 # 其余 host 模块及其静态依赖（如 host/context.js、host/lsp.js、host/process-utils.js、host/format.js、host/write-lock.js）

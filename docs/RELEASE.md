@@ -10,24 +10,15 @@
 
 仓库有 `.github/workflows/test.yml`：CI 仅跑测试、不发版（push / pull_request 在 macOS + Windows 上跑 `npm test` 与 `npm pack --dry-run` 包清单校验）；没有 trusted publishing / OIDC，GitHub 上建 Release 不会触发发布，npm 包由维护者在本机直接发布。
 
-1. **改版本号**：`package.json`、`package-lock.json` 与 `index.json`（顶层 `version` 与 `plugins[0].versions[0].version`）一起改；纯修复升 patch，新功能升 minor。
-   `index.json` 的 `publishTimestamp` 在**打包前**写成当前秒级 epoch（与真实上传时间只差打包/上传的几十秒），**发布后不要回填**：回填会让源码与已发布 tarball 的字节不一致（1.19.6 就是这么坏的，npm 上的包还是 0）。
-   改完源码只允许「升新版本」，同版本号绝不再改动。
-2. **写更新日志**：`CHANGELOG.md` 加新版本段（中文正文，标题形如 `## 1.18.5（2026-12-21）`），同步 README 安装命令、更新日志要点与测试徽章，以及 `docs/ENHANCEMENTS.md`、`docs/PERFORMANCE.md`、`docs/market-submission.md` 中的版本/计数。
-3. **验证**：
+1. **写未发布小节**：在 `CHANGELOG.md` 顶部加 `## 未发布`，把本次改动写进去（中文正文）；README 安装命令里的版本号也顺手改成目标版本。
+2. **一条命令做本地部分**：
    ```sh
-   npm run build:client                     # 每次发版都重建：版本号与 shared/languages.js 都内联进 client.js
-   node --check client.js
-   npm test                                 # package.json scripts.test 中全部自测脚本（Host + 客户端 + 各回归套件）
-   npm pack --dry-run                       # 核对包清单
-   npm pack                                 # 产出 dsh-ide-code-<version>.tgz
+   node scripts/release.mjs patch      # 纯修复 patch；新功能 minor；也可直接写 X.Y.Z
    ```
-4. **提交并打 tag**：
-   ```sh
-   git add -A && git commit -m "chore(<version>)：..."
-   git tag -a v<version> -m "<version>：..."
-   git push origin HEAD --tags
-   ```
+   脚本按顺序：校验工作区干净 → `npm test`（含 lint 与版本一致性）→ 改 `package.json` / `package-lock.json` / `index.json`（顶层版本 + `versions` 追加一项，`publishTimestamp` 打包前写当前秒级 epoch）→ 把 `## 未发布` 标题改成 `## <version>（<date>）` → 用实测计数刷新 README 徽章、`docs/PERFORMANCE.md`、`docs/RELEASE.md` → 重建 `client.js` 并校验 → `lint` → `npm pack` 核对版本 → 本地提交。
+3. **复核产物**：`npm pack` 的 tgz 名与版本一致；`index.json` 的 `publishTimestamp` **发布后不要回填**（回填会让源码与已发布 tarball 字节不一致，1.19.6 就是这么坏的）。改完源码只允许「升新版本」，同版本号绝不再改动。
+4. **不可逆步骤逐条执行**：脚本结尾会打印 `git push origin HEAD`、`git tag -f v<version>`、`npm publish <tgz> --registry=https://registry.npmjs.org`、发布后 `check-release` 的具体命令，照抄执行。
+
 5. **发布到 npm**（本机 `npm config get registry` 指向 npmmirror 只读镜像，直接 `npm publish` 会 `ENEEDAUTH`，必须显式打官方源）：
    ```sh
    npm publish dsh-ide-code-<version>.tgz --registry=https://registry.npmjs.org   # 发刚才 npm pack 出的那一份，不要再由 npm 打包
@@ -48,6 +39,6 @@
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（当前主计数 `selftest-client` 412 / `selftest-host` 540 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
+- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（首位 `scripts/lint.mjs` 与版本一致性校验；主计数由 release 脚本实测写回，当前主计数 `selftest-client` 412 / `selftest-host` 540 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/fs.js`、`cordis.patch.yml`（CI 已强制这几项）；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。

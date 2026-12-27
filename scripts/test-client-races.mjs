@@ -187,7 +187,6 @@ function mountComponent(componentText, name) {
     joinPath: (a, b) => [a, b].filter(Boolean).join('/'),
     isImeEnter: () => false,
     Icon: 'Icon', IconButton: 'IconButton', Spinner: 'Spinner', Button: 'Button',
-    Icon: 'Icon',
     bus: { on: () => noop, emit: noop },
     portal: (node) => node,
     resolveConflictText: () => null,

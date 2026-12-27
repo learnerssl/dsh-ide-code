@@ -5351,7 +5351,6 @@ G.IdeApp = function IdeApp(props) {
                 active: true,
                 paused: sessionsOpen,
                 backdrop: backdropActive,
-                theme: uiTheme,
                 sessionTitle,
                 sessionCwd,
                 workspaceMismatch: sessionWorkspaceMismatch,

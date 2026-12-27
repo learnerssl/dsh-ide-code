@@ -151,7 +151,6 @@ function mountComponent(componentText, name, helpers = SEARCH_RENDER_HELPER) {
     aiCommitPrompt: () => '',
     useModalFocus: noop,
     useExplorerMenuFocus: noop,
-    useExplorerMenuFocus: noop,
     useProblems: () => [],
     t: (key) => key,
   };

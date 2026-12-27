@@ -222,13 +222,29 @@ G.useMode = function useMode() {
 }
 
 /* ── 网络 ─────────────────────────────────────────────────────────────── */
+/* 请求兜底超时：Host 的外部命令各有超时，但进程卡死、socket 挂起、网络盘不响应时
+   也没有响应；此时 UI 会永久转圈。显式传入的 signal 仍可提前取消，超时只做兜底。
+   少见的旧 WebView 没有 AbortSignal.timeout/any 时退回原行为（不引入 polyfill）。 */
+const API_TIMEOUT_MS = 120 * 1000
+
 G.api = async function api(method, body, signal) {
-  const response = await fetch(`/ide-code/api/${method}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body ?? {}),
-    signal,
-  })
+  const timeout = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(API_TIMEOUT_MS) : undefined
+  const combined = timeout !== undefined && typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([signal ?? new AbortController().signal, timeout])
+    : signal
+  let response
+  try {
+    response = await fetch(`/ide-code/api/${method}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+      signal: combined,
+    })
+  } catch (error) {
+    /* AbortSignal.any 透传第一个被取消的信号原因：超时是 TimeoutError，调用方取消是 AbortError */
+    if (error?.name === 'TimeoutError') throw new Error(G.t('api.timeout'))
+    throw error
+  }
   let payload
   try {
     payload = await response.json()
