@@ -1573,7 +1573,9 @@ G.IdeApp = function IdeApp(props) {
       setActivePath(targetPath)
       return true
     } catch (error) {
-      if (options?.silent !== true) setBanner(G.errorText(error))
+      /* 读盘失败也要守过期：慢盘期间切了项目/又点了别的文件，错误横幅不能落到新项目上并常驻 */
+      if (G.projectRoot === root && sessionGenerationRef.current === generation && openSeq === openSeqRef.current
+        && options?.silent !== true) setBanner(G.errorText(error))
       return false
     }
   }, [project, tabs, captureNavLocation, recordNav])
@@ -1826,15 +1828,26 @@ G.IdeApp = function IdeApp(props) {
     restoreTaskRef.current = task
     const session = readJson(ideWorkspaceSessionKey(root))
     void (async () => {
+      let restored = false
       try {
         if (session !== null) await restoreWorkspaceSession(root, session, generation)
         if (G.projectRoot === root && sessionGenerationRef.current === generation) await recoverDrafts(root, generation)
+        restored = true
+      } catch (error) {
+        console.error('[ide-code] 恢复工作区会话失败', error)
       } finally {
         if (restoreTaskRef.current === task) restoreTaskRef.current = null
         if (G.projectRoot === root && restoringRootRef.current === root && sessionGenerationRef.current === generation) {
           restoringRootRef.current = null
-          const activeTabPath = activePathRef.current
-          writeJson(ideWorkspaceSessionKey(root), buildWorkspaceSession(tabsRef.current, activeTabPath, G.cursorStore?.get?.() ?? null))
+          /* 只在恢复成功时写回：失败时用当前（可能为空）的标签集合覆写会把上次保存的结构抹掉 */
+          if (restored) {
+            try {
+              const activeTabPath = activePathRef.current
+              writeJson(ideWorkspaceSessionKey(root), buildWorkspaceSession(tabsRef.current, activeTabPath, G.cursorStore?.get?.() ?? null))
+            } catch (error) {
+              console.error('[ide-code] 保存工作区会话失败', error)
+            }
+          }
         }
       }
     })()

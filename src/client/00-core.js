@@ -1478,6 +1478,7 @@ html[data-platform=darwin][data-fullscreen] .ide-titlebar{height:44px;padding-le
 .ide-search-file{margin:0 6px}
 .ide-search-file-head{display:flex;align-items:center;gap:5px;width:100%;height:24px;padding:0 6px;border:0;background:transparent;color:var(--ide-text);border-radius:5px;cursor:pointer;text-align:left}
 .ide-search-file-head:hover{background:var(--ide-hover)}
+.ide-search-file-toggle{flex:1 1 auto;display:flex;align-items:center;gap:5px;min-width:0;height:24px;padding:0;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;text-align:left}
 .ide-search-file-name{flex:0 0 auto;max-width:55%;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ide-search-file-dir{flex:1 1 auto;min-width:0;font-size:10.5px;color:var(--ide-text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ide-search-file-count{flex:0 0 auto;font-size:10.5px;color:var(--ide-text-dim);border:1px solid var(--ide-border);border-radius:999px;padding:0 6px;line-height:15px}

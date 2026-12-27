@@ -501,6 +501,21 @@ const searchTree = (tree, query) => ({ files: query === 'foo'
     found.fileHead?.props?.role === 'group' && typeof found.fileHead?.props?.['aria-label'] === 'string'
     && found.match?.props?.role === 'group' && typeof found.match?.props?.['aria-label'] === 'string',
     JSON.stringify({ fileHead: found.fileHead?.props?.role, match: found.match?.props?.role }));
+  {
+    const toggle = find(found.fileHead, (n) => n.props?.className === 'ide-search-file-toggle');
+    check('SearchPanel 折叠开关是真实按钮并播报 aria-expanded',
+      toggle?.type === 'button' && toggle?.props?.['aria-expanded'] === 'true'
+      && typeof toggle?.props?.['aria-controls'] === 'string',
+      JSON.stringify({ type: toggle?.type, expanded: toggle?.props?.['aria-expanded'], controls: toggle?.props?.['aria-controls'] }));
+    toggle.props.onClick({ stopPropagation() {}, preventDefault() {} });
+    a11yEnv.sync();
+    const after = find(a11yEnv.tree, (n) => n.props?.className === 'ide-search-file-toggle');
+    const hiddenMatch = find(a11yEnv.tree, (n) => n.props?.className === 'ide-search-match' && String(n.props?.title).startsWith('src/a.js:'));
+    check('SearchPanel 折叠后 aria-expanded=false 且匹配行隐藏',
+      after?.props?.['aria-expanded'] === 'false' && after?.props?.['aria-controls'] === undefined
+      && hiddenMatch === undefined,
+      JSON.stringify({ expanded: after?.props?.['aria-expanded'], matchVisible: hiddenMatch !== undefined }));
+  }
   for (const key of ['Enter', ' ']) {
     const label = key === ' ' ? 'Space' : 'Enter';
     const r1 = await mountSearch();

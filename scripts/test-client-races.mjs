@@ -496,6 +496,51 @@ function check(name, condition, detail) {
   check('openFile 迟到的旧点击 B 被丢弃', late === false && state.tabs.length === 1 && state.tabs[0].path === 'a.js', JSON.stringify({ late, activePath: state.activePath, tabs: state.tabs.map((t) => t.path) }));
 }
 
+// 7b. openFile: 慢读盘失败时切了项目，错误横幅不能落到新项目
+{
+  const code = extractCallback(appSrc, 'const openFile = useCallback(');
+  const mount = () => {
+    const state = { banners: [], tabs: [] }
+    const pending = new Map()
+    const ctx = vm.createContext({
+      project: { root: '/projA' }, tabs: [], editorBuffersRef: { current: new Map() },
+      sessionGenerationRef: { current: 0 }, openSeqRef: { current: 0 }, tabIdentityRef: { current: 0 },
+      flushBuffersRef: { current: () => {} }, reloadTabFromDiskRef: { current: async () => false },
+      G: {
+        projectRoot: '/projA',
+        api: (method, params) => (method !== 'fs.read' ? Promise.reject(new Error(method)) : new Promise((resolve, reject) => pending.set(params.path, { resolve, reject }))),
+        bus: { emit: () => {} }, errorText: (e) => String(e?.message ?? e),
+      },
+      setTabs: (updater) => { state.tabs = typeof updater === 'function' ? updater(state.tabs) : updater },
+      setActivePath: () => {}, activePathRef: { current: null }, recordNav: () => {}, captureNavLocation: () => null,
+      setBanner: (value) => state.banners.push(value),
+      ideNormalizeProjectPath: (v) => String(v ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''),
+      window: { setTimeout: () => 0 },
+    })
+    return { openFile: vm.runInNewContext(`(${code})`, ctx), state, pending, ctx }
+  }
+
+  const switched = mount();
+  const pOld = switched.openFile('slow.js');
+  await tick();
+  switched.ctx.G.projectRoot = '/projB';
+  switched.ctx.sessionGenerationRef.current = 1;
+  switched.pending.get('slow.js').reject(new Error('EIO'))
+  const oldResult = await pOld;
+  check('openFile 读盘失败前已切项目时不写错误横幅',
+    oldResult === false && switched.state.banners.length === 0 && switched.state.tabs.length === 0,
+    JSON.stringify({ oldResult, banners: switched.state.banners, tabs: switched.state.tabs.length }));
+
+  const same = mount();
+  const pSame = same.openFile('ok.js');
+  await tick();
+  same.pending.get('ok.js').reject(new Error('EACCES: denied'))
+  const sameResult = await pSame;
+  check('openFile 同项目读盘失败仍提示错误并返回 false',
+    sameResult === false && same.state.banners.length === 1 && String(same.state.banners[0]).includes('EACCES'),
+    JSON.stringify({ sameResult, banners: same.state.banners }));
+}
+
 // 8. 保存版本冲突：不覆盖磁盘，进入左侧最新磁盘 / 右侧本地草稿的可编辑合并视图，并备份草稿
 {
   const code = extractCallback(appSrc, 'const saveFile = useCallback(');

@@ -1366,6 +1366,7 @@ G.SearchPanel = function SearchPanel(props) {
       { className: 'ide-search-results' },
       ...(renderedView === null ? [] : renderedView.files).map((file) => {
         const isCollapsed = collapsed[file.path] === true
+        const matchesId = `ide-search-file-matches-${encodeURIComponent(file.path)}`
         return h(
           'div',
           { key: file.path, className: 'ide-search-file' },
@@ -1373,21 +1374,29 @@ G.SearchPanel = function SearchPanel(props) {
             'div',
             {
               className: 'ide-search-file-head',
+              /* 保持非按钮容器，避免与内嵌操作按钮形成嵌套 button；折叠开关由内部真实按钮承担键盘与播报 */
               role: 'group',
-              tabIndex: 0,
-              title: file.path,
               'aria-label': file.path,
               onClick: () => setCollapsed((current) => ({ ...current, [file.path]: !isCollapsed })),
-              onKeyDown: (event) => {
-                if (event.key !== 'Enter' && event.key !== ' ') return
-                event.preventDefault()
-                setCollapsed((current) => ({ ...current, [file.path]: !isCollapsed }))
-              },
             },
-            h(G.Icon, { name: isCollapsed ? 'chevron-right' : 'chevron-down', size: 11 }),
-            h('span', { className: 'ide-search-file-name' }, G.basename(file.path)),
-            h('span', { className: 'ide-search-file-dir' }, G.dirname(file.path)),
-            h('span', { className: 'ide-search-file-count' }, String(file.matches.length)),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'ide-search-file-toggle',
+                title: file.path,
+                'aria-expanded': isCollapsed ? 'false' : 'true',
+                'aria-controls': isCollapsed ? undefined : matchesId,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  setCollapsed((current) => ({ ...current, [file.path]: !isCollapsed }))
+                },
+              },
+              h(G.Icon, { name: isCollapsed ? 'chevron-right' : 'chevron-down', size: 11 }),
+              h('span', { className: 'ide-search-file-name' }, G.basename(file.path)),
+              h('span', { className: 'ide-search-file-dir' }, G.dirname(file.path)),
+              h('span', { className: 'ide-search-file-count' }, String(file.matches.length)),
+            ),
             replaceOpen
               ? h(
                   'span',
@@ -1426,7 +1435,7 @@ G.SearchPanel = function SearchPanel(props) {
           ),
           isCollapsed
             ? null
-            : file.matches.map((match, index) =>
+            : h('div', { id: matchesId }, file.matches.map((match, index) =>
                 h(
                   'div',
                   {
@@ -1485,7 +1494,7 @@ G.SearchPanel = function SearchPanel(props) {
                     ),
                   ),
                 ),
-              ),
+              )),
         )
       }),
     )

@@ -209,5 +209,15 @@ function extractBody(src, startMarker) {
   check('切换工作区的脏文件写盘不读陈旧 project 闭包', ok === true && saved.length === 1 && saved[0] === 'a.php', JSON.stringify(saved));
 }
 
+// 工作区会话恢复失败：只清恢复标记，不用当前（可能为空）的标签集合覆写磁盘快照
+{
+  const appSrc = read('src/client/90-app.js');
+  const start = appSrc.indexOf('const session = readJson(ideWorkspaceSessionKey(root))');
+  const block = appSrc.slice(start, appSrc.indexOf('}, [project?.root, restoreWorkspaceSession, recoverDrafts])', start));
+  check('恢复会话 IIFE 捕获失败且只在成功后写回快照',
+    /catch \(error\) \{/.test(block) && /if \(restored\) \{/.test(block) && /restored = true/.test(block) && block.includes('恢复工作区会话失败'),
+    JSON.stringify({ hasCatch: /catch \(error\) \{/.test(block), hasGuard: /if \(restored\) \{/.test(block) }));
+}
+
 console.log(`\nRESULT ${passed} passed, ${failed} failed`);
 process.exitCode = failed === 0 ? 0 : 1;
