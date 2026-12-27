@@ -35,7 +35,7 @@
 6. **验证发布**（元数据约 2–3 分钟才传播，`npm view` 短暂显示旧版属正常）：
    ```sh
    curl -s https://registry.npmjs.org/dsh-ide-code \
-    | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions["1.19.7"]))})"
+    | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions["1.19.9"]))})"
    node scripts/check-release.mjs     # 本地 tgz 与 npm 上同版本的 integrity 必须一致，不一致说明源码被事后改过
    ```
    不做任何回填；发布后源码与 npm 包字节一致即完成。
