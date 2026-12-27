@@ -1990,7 +1990,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
    *  Prettier provider 分数相同时按「后注册者优先」，FormattingConflicts 又固定取 [0]，
    *  结果内置 formatter 会抢在 Prettier 前面。直接调 Host 保证用的是同一套 Prettier 配置。
    *  有选区时调 format.range（Host 只保留与选区相交的差异块），无选区调 format.document。 */
-  async function ideFormatModel(model, selection, token, isCurrent) {
+  async function ideFormatModel(model, selection, token, isCurrent, viewOwner) {
     const info = ideFormatTarget(model)
     if (info === null) {
       try {
@@ -2063,7 +2063,19 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       }
       return false
     }
+    /* 整篇替换会让光标跳到文末、滚动清零；撤销后也要能回到原位置，所以替换前后存一次 viewState。
+       viewOwner 由调用方传入当前编辑器，不在这里直接摸 editorRef（单测会抽函数，闭包变量不存在）。 */
+    const editor = viewOwner === undefined ? null : viewOwner
+    const viewState = editor !== null && editor !== undefined && typeof editor.getModel === 'function'
+      && editor.getModel() === model && typeof editor.saveViewState === 'function'
+      ? editor.saveViewState()
+      : null
     model.pushEditOperations([], [{ range: model.getFullModelRange(), text: after }], () => null)
+    if (viewState !== null && viewState !== undefined) {
+      try {
+        editor.restoreViewState(viewState)
+      } catch { /* ignore */ }
+    }
     return true
   }
 
@@ -2076,7 +2088,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           const model = typeof editor.getModel === 'function' ? editor.getModel() : null
           if (model === null || model === undefined) return
           const selection = typeof editor.getSelection === 'function' ? editor.getSelection() : null
-          void ideFormatModel(model, selection, undefined, () => editor.getModel()).catch(() => {})
+          void ideFormatModel(model, selection, undefined, () => editor.getModel(), editor).catch(() => {})
         },
       )
     } catch {
@@ -3416,7 +3428,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                 /* 命令面板的「格式化文档」：直接走 Host，不经过 Monaco 的冲突仲裁。 */
                 format: () => {
                   try {
-                    return ideFormatModel(instance.getModel(), instance.getSelection(), undefined, () => instance.getModel())
+                    return ideFormatModel(instance.getModel(), instance.getSelection(), undefined, () => instance.getModel(), instance)
                   } catch {
                     return Promise.resolve(false)
                   }
@@ -4215,7 +4227,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                   for (const marker of markers) {
                     if (marker.severity === errorLevel) errors += 1
                     else if (marker.severity === warningLevel) warnings += 1
-                    /* 问题面板要「文件 + 行 + 消息」，这里顺手带上；errors/warnings 计数保持不变以兼容旧消费者 */
+                    /* 问题面板要「文件 + 行 + 消息」，这里顺手带上；errors/warnings 计数保持不变以兼容旧消费者。
+                       info/hint 也要进明细：PHP 等语言把「未使用导入」放在 hint 级，只留 error/warning 会静默丢掉。 */
                     items.push({
                       line: Number(marker.startLineNumber) || 1,
                       column: Number(marker.startColumn) || 1,
@@ -4224,7 +4237,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                       source: String(marker.source ?? ''),
                     })
                   }
-                  if (errors > 0 || warnings > 0) next[path] = { errors, warnings, items: items.slice(0, 200) }
+                  if (items.length > 0) {
+                    next[path] = { errors, warnings, items: items.slice(0, 200), itemsTruncated: items.length > 200 }
+                  }
                 }
               } catch {
                 /* ignore */
@@ -4304,6 +4319,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         }
         modelPathRef.current = null
         disposeAllModels()
+        /* viewState 只以 path 为键：切根后同名文件会恢复到上一个根的光标位置 */
+        viewStatesRef.current.clear()
         modelsRootRef.current = root
       }
 
@@ -4752,6 +4769,12 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           const monaco = monacoRef.current
           const view = editorViewRef.current
           if (view.diff === true) {
+            /* 只读 diff（暂存区/提交对比）不接收格式化类命令：改了 modifiedModel 显示文本但不会写盘，
+               用户会误判暂存内容已被格式化。 */
+            if (view.diffReadOnly === true && commandId.includes('format')) {
+              if (typeof G.refToast === 'function') G.refToast(G.t('editor.formatReadOnlyDiff'), 'info')
+              return
+            }
             try {
               const diffEditor = diffEditorRef.current
               if (diffEditor !== null && diffEditor !== undefined) diffEditor.getModifiedEditor().trigger('ide-shortcut', commandId, null)

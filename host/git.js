@@ -971,7 +971,8 @@ export function register(router, env) {
     const ctx = await repoContext(env, body)
     const scope = scopePathspec(ctx)
     const hasHead = (await git(ctx.root, ['rev-parse', '--verify', '-q', 'HEAD']).catch(() => '')).trim() !== ''
-    const staged = await git(ctx.root, ['diff', '--cached', '--name-only', '--', scope]).catch(() => '')
+    /* 探测失败（index.lock/超时/权限）时必须中止：当成「没有暂存」继续执行会直接丢改动 */
+    const staged = await git(ctx.root, ['diff', '--cached', '--name-only', '--', scope])
     if (staged.trim() !== '') {
       if (hasHead) {
         try {
@@ -986,7 +987,8 @@ export function register(router, env) {
     }
     const removed = []
     const skipped = []
-    const untracked = (await git(ctx.root, ['ls-files', '--others', '--exclude-standard', '-z', '--', scope]).catch(() => '')).split('\u0000')
+    /* 同上：清单读不到就不能删文件，否则「没有未跟踪文件」的假象会掩盖真实失败 */
+    const untracked = (await git(ctx.root, ['ls-files', '--others', '--exclude-standard', '-z', '--', scope])).split('\u0000')
     const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
     for (const gitPath of untracked) {
       const path = toApiPath(ctx, gitPath)
@@ -1231,7 +1233,8 @@ export function register(router, env) {
     try {
       text = await git(root, [
         'log', `-n${limit}`, `-L${start},${end}:${gitPath}`,
-        `--format=${format}`, '--patch', '--unified=3', '--no-color', '--no-renames',
+        /* 不能传 --no-renames：文件被重命名过的提交会被当成新文件，重命名前的行历史永久查不到 */
+        `--format=${format}`, '--patch', '--unified=3', '--no-color', '-M',
       ], 60_000)
     } catch (error) {
       return { commits: [], error: error instanceof Error ? error.message : String(error) }

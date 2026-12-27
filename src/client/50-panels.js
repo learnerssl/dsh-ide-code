@@ -1248,6 +1248,10 @@ G.SearchPanel = function SearchPanel(props) {
         return
       }
       if (value?.stale === true) {
+        /* stale 文件被跳过、其余已写盘：先同步打开中的标签再重搜，避免标签停留在旧内容 */
+        const writtenOnStale = Array.isArray(value?.replacedFiles) ? value.replacedFiles : []
+        if (writtenOnStale.length > 0) await props.onFilesChanged?.(writtenOnStale)
+        if (rootRef.current !== targetRoot) return
         setReplaceError(t('search.stale'))
         setIgnored(new Set())
         await runSearchRef.current?.(queryRef.current)
@@ -1256,6 +1260,8 @@ G.SearchPanel = function SearchPanel(props) {
       const files = Array.isArray(value?.replacedFiles) ? value.replacedFiles : []
       await props.onFilesChanged?.(files)
       if (rootRef.current !== targetRoot) return
+      /* 部分文件写失败（二进制/超限/权限/并发改）不能当成功静默收尾，否则确认了全部替换却少改一部分 */
+      if (Array.isArray(value?.failed) && value.failed.length > 0) setReplaceError(t('search.replaceFailed'))
       setIgnored(new Set())
       await runSearchRef.current?.(queryRef.current)
     } catch (err) {
@@ -1280,6 +1286,10 @@ G.SearchPanel = function SearchPanel(props) {
         replacement,
         options: { caseSensitive, regex, wholeWord, preserveCase, include: includeText, exclude: excludeText },
         paths: view.files.map((file) => file.path),
+        /* 搜索时的内容指纹：确认期间文件被外部改过就跳过该文件，不按漂移的行列硬改 */
+        revisions: Object.fromEntries(view.files
+          .filter((file) => typeof file.revision === 'string' && file.revision !== '')
+          .map((file) => [file.path, file.revision])),
         maxReplacements: view.total,
         /* 面板上被「忽略」的匹配不能被替换，否则确认数 ≠ 实际改动数 */
         dismissed: [...ignored],
@@ -2565,8 +2575,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                 danger: true,
                 onClick: menuAction(() => {
                   const change = rowMenu.change
-                  if (change.untracked === true
-                    && window.confirm(t('git.deleteUntrackedConfirm').replace('{path}', change.path)) !== true) return
+                  /* 已跟踪文件也是 restore --worktree 一键抹掉全部未提交改动，必须与 diff 工具栏的「还原」同样确认 */
+                  const text = change.untracked === true ? t('git.deleteUntrackedConfirm') : t('git.discardFileConfirm')
+                  if (window.confirm(text.replace('{path}', change.path)) !== true) return
                   void act(async () => { await G.api('git.discard', { root, repo: repoParam, paths: [change.path] }) })
                 }),
               })
@@ -3033,6 +3044,8 @@ G.ProblemsPanel = function ProblemsPanel(props) {
         path,
         errors: Math.max(0, Number(entry.errors) || 0),
         warnings: Math.max(0, Number(entry.warnings) || 0),
+        /* 明细本身有 200 条上限，被截断要说出来，否则计数与可见行数对不上 */
+        itemsTruncated: entry.itemsTruncated === true,
         items: items.slice().sort((a, b) => (a.line - b.line) || (a.column - b.column)),
       })
     }
@@ -3139,6 +3152,9 @@ G.ProblemsPanel = function ProblemsPanel(props) {
                   h('span', { className: 'ide-problems-file-name' }, G.basename(group.path)),
                   h('span', { className: 'ide-problems-file-dir' }, G.dirname(group.path)),
                 ),
+                group.itemsTruncated === true
+                  ? h('div', { key: `${group.path}:truncated`, className: 'ide-problems-item' }, h('span', { className: 'ide-problems-message' }, t('problems.truncated')))
+                  : null,
                 group.items.map((item, index) =>
                   h(
                     'div',

@@ -2337,7 +2337,9 @@ G.IdeApp = function IdeApp(props) {
       }
       const leftMissing = leftResult?.missing === true
       const rightMissing = rightResult?.missing === true
-      if ((leftMissing && file.status !== 'A') || (rightMissing && file.status !== 'D')) {
+      /* 行历史入口只带 path，没有 file.status；把「左侧不存在=新增」「右侧不存在=删除」当作合法情况，
+         只有两侧都缺才报错。带 status 的调用方语义不变。 */
+      if (leftMissing && rightMissing) {
         setBanner(G.translate('graph.fileVersionMissing'))
         return
       }
@@ -2681,6 +2683,11 @@ G.IdeApp = function IdeApp(props) {
         setBanner(G.t('diff.notUtf8'))
         return
       }
+      /* 超限/二进制一侧是空内容：直接渲染会显示成「无改动」，误导用户以为文件没改 */
+      if (change.staged !== true && (file?.tooLarge === true || file?.binary === true)) {
+        setBanner(G.t('diff.tooLarge'))
+        return
+      }
       let left = ''
       try {
         const shown = await G.api('git.show', {
@@ -2691,6 +2698,10 @@ G.IdeApp = function IdeApp(props) {
         /* 非 UTF-8 文件按 UTF-8 强解会一侧乱码/空白，diff 被误判为整篇改动；拒绝打开并提示 */
         if (shown.notUtf8 === true) {
           setBanner(G.t('diff.notUtf8'))
+          return
+        }
+        if (shown.tooLarge === true || shown.binary === true) {
+          setBanner(G.t('diff.tooLarge'))
           return
         }
         left = typeof shown.text === 'string' ? shown.text : ''
@@ -2706,6 +2717,10 @@ G.IdeApp = function IdeApp(props) {
           const indexDoc = await G.api('git.show', { ...gitBody, path: change.path, rev: 'index' })
           if (indexDoc.notUtf8 === true) {
             setBanner(G.t('diff.notUtf8'))
+            return
+          }
+          if (indexDoc.tooLarge === true || indexDoc.binary === true) {
+            setBanner(G.t('diff.tooLarge'))
             return
           }
           rightContent = typeof indexDoc.text === 'string' ? indexDoc.text : ''
@@ -2734,7 +2749,8 @@ G.IdeApp = function IdeApp(props) {
       }
       if (options?.closeIfUnchanged === true && diffMetaOk && hunks.length === 0) {
         dropEditorBuffer(wsPath)
-        setTabs((current) => current.filter((item) => item.path !== wsPath))
+        /* 只关这次的 diff 标签：按 path 过滤会连带关掉用户刚重开的同路径普通文件标签 */
+        setTabs((current) => current.filter((item) => !(item.path === wsPath && item.kind === 'diff')))
         setActivePath((current) => (current === wsPath ? null : current))
         return
       }

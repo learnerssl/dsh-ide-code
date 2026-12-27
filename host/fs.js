@@ -353,7 +353,48 @@ async function recordUserWrites(env, root, paths) {
   if (turns === null || typeof turns !== 'object' || typeof turns.noteUserWrite !== 'function') return
   const list = (Array.isArray(paths) ? paths : [paths]).filter((item) => typeof item === 'string' && item !== '')
   if (list.length === 0) return
-  await turns.noteUserWrite(root, list).catch(() => undefined)
+  await turns.noteUserWrite(root, await expandTreePaths(root, list)).catch(() => undefined)
+}
+
+/**
+ * 用户手动的复制/粘贴/上传可能是整个目录。撤销按精确路径匹配，只记目录本身等于没记：
+ * 目录下的文件仍会被当成 AI 改动删掉。这里把目录展开成逐个文件路径再登记。
+ * 非目录（含悬空软链或已删除路径）保持原样；上限防止超大目录拖死一次请求。
+ */
+async function expandTreePaths(root, rels) {
+  const MAX_ENTRIES = 20000
+  const out = []
+  const walk = async (rel) => {
+    if (out.length >= MAX_ENTRIES) return
+    const absolute = join(root, rel)
+    let info
+    try {
+      info = await lstat(absolute)
+    } catch {
+      out.push(rel)
+      return
+    }
+    if (info.isDirectory() !== true) {
+      out.push(rel)
+      return
+    }
+    let entries
+    try {
+      entries = await readdir(absolute, { withFileTypes: true })
+    } catch {
+      return
+    }
+    if (entries.length === 0) {
+      out.push(rel)
+      return
+    }
+    for (const entry of entries) await walk(`${rel}/${entry.name}`)
+  }
+  for (const rel of rels) {
+    if (typeof rel !== 'string' || rel === '') continue
+    await walk(rel)
+  }
+  return out
 }
 
 /* ── 未保存草稿：按项目根隔离，存在用户主目录的独立目录，重启后仍可恢复 ── */
@@ -1318,21 +1359,21 @@ export function register(router, env) {
     }
     const searchFile = async (rel) => {
       const actual = await resolveRealInside(root, join(root, rel))
-      if (actual === undefined) return { matches: [], skippedLarge: 0, skippedBinary: 0 }
+      if (actual === undefined) return { matches: [], skippedLarge: 0, skippedBinary: 0, real: '', revision: '', capped: false }
       const info = await stat(actual).catch(() => undefined)
-      if (info === undefined || !info.isFile()) return { matches: [], skippedLarge: 0, skippedBinary: 0 }
+      if (info === undefined || !info.isFile()) return { matches: [], skippedLarge: 0, skippedBinary: 0, real: '', revision: '', capped: false }
       if (info.size > fileSizeLimit) {
-        return { matches: [], skippedLarge: 1, skippedBinary: 0 }
+        return { matches: [], skippedLarge: 1, skippedBinary: 0, real: actual, revision: '', capped: false }
       }
       let buffer
       try {
         buffer = await readFile(actual)
       } catch {
-        return { matches: [], skippedLarge: 0, skippedBinary: 0 }
+        return { matches: [], skippedLarge: 0, skippedBinary: 0, real: actual, revision: '', capped: false }
       }
       /* GBK/UTF-16 等非 UTF-8 文本按 UTF-8 解码会既搜不到中文、又把 ASCII 预览成乱码；与 fs.read 口径一致跳过 */
       if (buffer.includes(0) || isUtf8(buffer) !== true) {
-        return { matches: [], skippedLarge: 0, skippedBinary: 1 }
+        return { matches: [], skippedLarge: 0, skippedBinary: 1, real: actual, revision: '', capped: false }
       }
       const lines = buffer.toString('utf8').split(/\r?\n/)
       const matches = []
@@ -1353,7 +1394,9 @@ export function register(router, env) {
           })
         }
       }
-      return { matches, skippedLarge: 0, skippedBinary: 0 }
+      /* revision 让「批量替换」能确认文件在确认前没被外部改过；capped 让每文件 50 条上限
+         如实回报，否则面板会声称结果完整。 */
+      return { matches, skippedLarge: 0, skippedBinary: 0, real: actual, revision: revisionOf(buffer, info.mtimeMs), capped: matches.length >= 50 }
     }
     /* 并发只做磁盘 IO；计数、上限与入选顺序回到原序消费，避免完成先后改变搜索结果。 */
     const acceptResults = (rels, results) => {
@@ -1377,7 +1420,8 @@ export function register(router, env) {
           break
         }
         const matches = room < results[index].matches.length ? results[index].matches.slice(0, room) : results[index].matches
-        files.push({ path: rel, matches })
+        if (results[index].capped === true || matches.length < results[index].matches.length) truncated = true
+        files.push({ path: rel, matches, ...(typeof results[index].revision === 'string' && results[index].revision !== '' ? { revision: results[index].revision } : {}) })
         total += matches.length
         if (files.length >= maxFiles) {
           truncated = true
@@ -1594,6 +1638,9 @@ export function register(router, env) {
     }
 
     /* 模式 B：批量替换（全部替换 / 单个文件替换）。 */
+    /* 确认框里的匹配来自搜索那一刻；文件在确认前后被外部工具改过，行列会漂移、甚至改到别的词。
+       revisions 是搜索时按内容+ mtime 算的指纹，对不上就整文件跳过，宁可少改不可错改。 */
+    const revisions = body.revisions !== null && typeof body.revisions === 'object' && !Array.isArray(body.revisions) ? body.revisions : null
     const pathsFilter = Array.isArray(body.paths)
       ? body.paths.filter((item) => typeof item === 'string' && item !== '').slice(0, 200)
       : null
@@ -1617,6 +1664,7 @@ export function register(router, env) {
     }
     const replacedFiles = []
     const failed = []
+    const staleFiles = []
     let replacedCount = 0
     let truncated = listedTruncated
     /* 搜索结果每文件只给 50 个匹配；超过这个数替换掉用户看不见的匹配，确认数就没意义了。 */
@@ -1641,6 +1689,9 @@ export function register(router, env) {
           return { kind: 'failed' }
         }
         if (buffer.includes(0) || isUtf8(buffer) !== true) return { kind: 'skip' }
+        if (revisions !== null && typeof revisions[rel] === 'string' && revisions[rel] !== '') {
+          if (revisionOf(buffer, info.mtimeMs) !== revisions[rel]) return { kind: 'stale' }
+        }
         const text = buffer.toString('utf8')
         const lines = linesWithEol(text)
         const parts = []
@@ -1686,6 +1737,7 @@ export function register(router, env) {
         break
       }
       if (outcome.kind === 'failed') failed.push(rel)
+      if (outcome.kind === 'stale') staleFiles.push(rel)
       if (outcome.kind === 'replaced') {
         if (outcome.capped === true) truncated = true
         replacedFiles.push(rel)
@@ -1694,7 +1746,7 @@ export function register(router, env) {
     }
     /* 批量替换也是用户亲自改文件：AI 回合进行中撤销时不能静默覆盖。所有路径锁已释放再记，一批只抢一次 root 锁。 */
     await recordUserWrites(env, root, replacedFiles)
-    return { replacedFiles, replacedCount, failed, scanned: candidates.length, truncated, stale: false }
+    return { replacedFiles, replacedCount, failed, scanned: candidates.length, truncated, stale: staleFiles.length > 0 }
   })
 
   /**

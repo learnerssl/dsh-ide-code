@@ -57,7 +57,7 @@ const enKeys = new Set([...enBody.matchAll(/'([^']+)':/g)].map((m) => m[1]))
 
 /* ── 1) fs.search 跳过非 UTF-8 ───────────────────────────────────────── */
 {
-  const body = seg(fsSrc, 'const searchFile = async (rel) => {', 0, 900)
+  const body = seg(fsSrc, 'const searchFile = async (rel) => {', 0, 1600)
   check('fs.search 用 isUtf8 早退非 UTF-8 文件',
     /buffer\.includes\(0\)\s*\|\|\s*isUtf8\(buffer\)\s*!==\s*true/.test(body), body.slice(0, 500))
 }
