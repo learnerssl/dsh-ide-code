@@ -125,12 +125,19 @@ export function send(res, status, value) {
 
 /** 发送统一错误响应。 */
 export function sendError(res, error) {
+  /* 未知异常只回统一文案：EACCES/路径不存在的原始 message 会带绝对路径，
+     直接下发给客户端等于把本机目录结构暴露出去。细节写 Host 日志。 */
   const known = error instanceof ApiError
     ? error
-    : new ApiError('internal', error instanceof Error ? error.message : String(error), 500)
+    : (() => {
+      hostLog('unhandled-error', error instanceof Error ? error.message : String(error))
+      return new ApiError('internal', '内部错误', 500)
+    })()
   if (res.headersSent) {
     try {
-      res.end()
+      /* 静态资源/流式响应中途出错：内容已写一半且 length 已知，end() 会让客户端
+         把截断内容当成完整文件；destroy 让连接直接断开，客户端能看到失败。 */
+      res.destroy()
     } catch {
       /* 流已中断 */
     }
@@ -404,13 +411,14 @@ export function createRouter(ctx) {
           if (!authorize(req, res, ctx.connection)) return
           if (req.method !== 'POST') return send(res, 405, { ok: false, error: { code: 'method', message: '此接口只接受 POST 请求' } })
           const url = new URL(req.url ?? '/', 'http://dsh.local')
-          const name = decodeUriPath(url.pathname.slice('/ide-code/api/'.length))
           const controller = new AbortController()
           req.once('aborted', () => controller.abort())
           // 流式响应（终端 SSE / open.watch）里客户端断开只有 res 的 'close'，req 的 'aborted'
           // 只在请求体还没读完时触发；只听 'aborted' 会让 SSE 订阅与目录 watcher 永久泄漏。
           res.once('close', () => controller.abort())
           try {
+            /* 解码失败要给插件的 400 JSON 契约，不能抛在 try 外落到宿主默认错误处理。 */
+            const name = decodeUriPath(url.pathname.slice('/ide-code/api/'.length))
             await ensureFresh()
             const body = await readBody(req, name === 'fs.upload' ? UPLOAD_BODY_LIMIT : undefined)
             const streamHandler = scope.streams.get(name)
@@ -451,8 +459,8 @@ export function createRouter(ctx) {
           if (!authorize(req, res, ctx.connection)) return
           if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ok: false, error: { code: 'method', message: '此接口只接受 GET 请求' } })
           const url = new URL(req.url ?? '/', 'http://dsh.local')
-          const rest = decodeUriPath(url.pathname.slice('/ide-code/asset/'.length))
           try {
+            const rest = decodeUriPath(url.pathname.slice('/ide-code/asset/'.length))
             await ensureFresh()
             for (const { prefix, resolver } of scope.assets) {
               if (!rest.startsWith(`${prefix}/`)) continue

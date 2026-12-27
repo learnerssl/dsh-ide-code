@@ -437,6 +437,10 @@ try {
     const heredoc = segmentsOf("<?php\n$s = <<<HTML\n  <b>x</b>\n  HTML;\n?>\n<style>a{color:red}</style>\n<script>let x = 1</script>\n", 'php')
     const kinds = heredoc.map((item) => item.kind).join(',')
     check('弹性 heredoc 缩进结束符正确切出 php/html/css/js', heredoc.length > 1 && heredoc.filter((item) => item.kind === 'php').length === 1 && heredoc.some((item) => item.kind === 'css') && heredoc.some((item) => item.kind === 'js'), kinds)
+    /* PHP 7.3+ 允许 `LABEL);` 收尾：结束符后不是 [;,]+换行 时也必须结束 heredoc。 */
+    const heredocCall = segmentsOf("<?php\n$s = <<<HTML\n<b>x</b>\nHTML);\n?>\n<script>let x = 1</script>\n", 'php')
+    const callKinds = heredocCall.map((item) => item.kind).join(',')
+    check('heredoc 以 LABEL); 收尾仍正确切段', heredocCall.some((item) => item.kind === 'html') && heredocCall.some((item) => item.kind === 'js'), callKinds)
     const env = { projects: { ensure: (value) => ({ root: value }) } }
     const orphan = embeddedDiagnostics({ root: temp, path: 'orphan.html', language: 'html', content: '</div>' }, env)
     check('孤立闭合标签诊断文案方向正确', orphan.diagnostics.some((item) => item.message.includes('没有对应开标签')) && !orphan.diagnostics.some((item) => item.message.includes('<div> 没有闭合')), JSON.stringify(orphan.diagnostics))

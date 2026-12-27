@@ -121,8 +121,9 @@ attempt('applyEol 双向归一', () => {
 {
   const sig = seg(editor, 'const signature = `${tab.path}|', 0, 240)
   check('diffSignature 不含 paletteKey', !/paletteKey/.test(sig), sig)
-  const deps = seg(editor, '}, [status, activeIsDiff, activePath, activeDiffKey, theme])', 0, 90)
-  check('DiffEditor effect 依赖不含 paletteKey', deps !== '' && !/paletteKey/.test(deps), deps)
+  /* theme 已从依赖移除：切换明暗主题不再销毁重建 diff 编辑器（撤销栈/光标/滚动会丢）。 */
+  const deps = seg(editor, '}, [status, activeIsDiff, activePath, activeDiffKey])', 0, 90)
+  check('DiffEditor effect 依赖不含 paletteKey/theme', deps !== '' && !/paletteKey|theme/.test(deps), deps)
 }
 /* 11) fs.list 目录软链 */
 {

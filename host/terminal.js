@@ -940,10 +940,11 @@ export function register(router, env) {
      webserver/authorize 会按 http(s) Origin 来源围栏拒绝 dsh-app:// 页面；所以必须走路由
      查找之前的 webserver/request 中间件，自行校验短期票据并接管响应（票据由已鉴权的 RPC 取）。 */
   if (webServer !== undefined && webServer !== null && typeof env.ctx?.on === 'function') {
-    /* 只回显桌面壳自身的 Origin；不再 `*`，避免票据一旦进 URL 就允许任意站点跨站读取。 */
+    /* 只回显桌面壳自身的 Origin（精确匹配）：`startsWith('dsh-app://')` 会把
+       dsh-app://evil 这种同样前缀的来源也放行，票据一旦进 URL 就跨站可读。 */
     const allowOrigin = (req) => {
       const origin = req.headers.origin
-      return typeof origin === 'string' && origin.startsWith('dsh-app://') ? origin : undefined
+      return origin === 'dsh-app://app' ? origin : undefined
     }
     const sseHandler = async (req, res) => {
       try {

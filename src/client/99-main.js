@@ -569,62 +569,6 @@ const IDE_PLUGIN = {
       console.error('[ide-code] 快捷键服务不可用', error)
     }
 
-    // 编辑器焦点/命令通道自检（每个页面会话一次，只读安全：只做聚焦 + 全选）
-    try {
-      if (window.sessionStorage.getItem('ide-editor-focus-selftest-v2') !== '1') {
-        window.sessionStorage.setItem('ide-editor-focus-selftest-v2', '1')
-        let attempts = 0
-        const runSelfTest = () => {
-          attempts += 1
-          try {
-            const debug = G.__ideEditorDebug
-            if (debug === undefined || debug === null) {
-              if (attempts < 40) {
-                window.setTimeout(runSelfTest, 500)
-                return
-              }
-              void G.api('dev.log', { message: 'editor-focus-selftest no-editor-open' }).catch(() => {})
-              return
-            }
-            debug.focus()
-            window.setTimeout(() => {
-              try {
-                const active = document.activeElement
-                const focused = typeof G.isEditorFocused === 'function' ? G.isEditorFocused() : '?'
-                const hasText = typeof debug.hasTextFocus === 'function' ? debug.hasTextFocus() : '?'
-                G.bus.emit('editor:command', 'editor.action.selectAll')
-                void G.api('dev.log', {
-                  message: `editor-focus-selftest isEditorFocused=${focused} hasTextFocus=${hasText} controller=${G.__ideEditorController !== null && G.__ideEditorController !== undefined} active=${active === null || active === undefined ? 'null' : `${String(active.tagName ?? '?')}.${String(active.className ?? '').slice(0, 60)}`}`,
-                }).catch(() => {})
-              } catch (error) {
-                void G.api('dev.log', { message: `editor-focus-selftest-error ${String(error)}` }).catch(() => {})
-              }
-            }, 200)
-          } catch (error) {
-            void G.api('dev.log', { message: `editor-focus-selftest-error ${String(error)}` }).catch(() => {})
-          }
-        }
-        window.setTimeout(runSelfTest, 2000)
-      }
-    } catch {
-      /* 自检失败不影响启动 */
-    }
-
-    // 终端 PTY 自检（每个页面会话一次）：确认 Live Host 的 spawnTerminal 能出数据。
-    try {
-      if (window.sessionStorage.getItem('ide-code-probe') !== '1') {
-        window.sessionStorage.setItem('ide-code-probe', '1')
-        window.setTimeout(() => {
-          void G.api('terminal.probe', {})
-            .then((value) => G.api('dev.log', { message: `terminal-probe ${JSON.stringify(value).slice(0, 3000)}` }))
-            .catch((error) => G.api('dev.log', { message: `terminal-probe-failed ${G.errorText(error)}` }))
-            .catch(() => {})
-        }, 800)
-      }
-    } catch {
-      /* 自检失败不影响启动 */
-    }
-
     // Host 半版本探针：新 Host 有 dev.version；旧 Host 返回 not-found。
     // 注册一个空的 overlay 条目（id 带版本状态），便于通过 Client Inspect 验证当前 Host 代际。
     void G.api('dev.version', {})

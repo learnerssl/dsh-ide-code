@@ -4697,17 +4697,6 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       } catch {
         /* ignore */
       }
-      /* 诊断：2 秒后如果差异仍然是 null，说明 Monaco worker 没起来（dsh-app:// 下的 worker 限制） */
-      window.setTimeout(() => {
-        try {
-          const changes = typeof instance.getLineChanges === 'function' ? instance.getLineChanges() : null
-          void G.api('dev.log', {
-            message: `diff-open path=${tab.path} leftLen=${String(leftText ?? '').length} rightLen=${String(tab.content ?? '').length} hostW=${host !== null ? host.clientWidth : -1} changes=${Array.isArray(changes) ? changes.length : String(changes)}`,
-          }).catch(() => {})
-        } catch {
-          /* ignore */
-        }
-      }, 2000)
       return () => {
         try {
           sub.dispose()
@@ -4726,7 +4715,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
           G.__ideEditorController = previousController
         }
       }
-    }, [status, activeIsDiff, activePath, activeDiffKey, theme])
+      /* theme 不进依赖：主题由下面的 setTheme effect 即时套到所有编辑器，
+         放进依赖会让切换明暗主题时销毁重建 diff 编辑器，撤销栈/光标/滚动全部丢失。 */
+    }, [status, activeIsDiff, activePath, activeDiffKey])
 
     /* ── 主题跟随 App / 滑动变祖配色（即时切换，不需要重建 editor） ──── */
     useEffect(() => {

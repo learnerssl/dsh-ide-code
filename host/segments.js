@@ -156,9 +156,11 @@ function scanPhpEnd(content, start, limit) {
         const label = head[1] ?? head[2] ?? head[3] ?? ''
         if (label !== '') {
           const body = cursor + head[0].length
-          const tail = new RegExp(`\\n[ \\t]*${label}(?=[;,]|\\r?\\n)`)
+          /* PHP 7.3+ 允许 `LABEL);` / `LABEL, 1)` 这类结束式：标识符后可以是任意非单词字符，
+             只认 `;` `,` 或换行会漏配，heredoc 里的引号与 ?> 就被错当成代码。 */
+          const tail = new RegExp(`\\n[ \\t]*${label}(?=[^\\w]|$)`)
           const match = tail.exec(content.slice(body, limit))
-          cursor = match === null ? limit : body + match.index + match[0].length + 1
+          cursor = match === null ? limit : body + match.index + match[0].length
           continue
         }
       }

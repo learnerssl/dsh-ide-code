@@ -653,6 +653,16 @@ export async function actions(body, env) {
 
 const BRACKETS = new Map([['{', '}'], ['[', ']'], ['(', ')']])
 
+/** `//` 是行注释的语言。CSS 的 `url(//x)`、HTML 正文、模板文本里的 `//` 不是注释，
+   一律当注释会把整行的括号都吞掉。 */
+const SLASH_LINE_COMMENT_LANGUAGES = new Set([
+  'javascript', 'typescript', 'javascriptreact', 'typescriptreact', 'jsx', 'tsx',
+  'php', 'phtml', 'ctp', 'java', 'csharp', 'cpp', 'javascript', 'go', 'rust', 'swift',
+  'kotlin', 'dart', 'scala', 'objective-c', 'groovy', 'scss', 'less',
+])
+
+const REGEX_KEYWORDS = new Set(['return', 'case', 'typeof', 'delete', 'instanceof', 'in', 'of', 'void', 'yield', 'await', 'do', 'else'])
+
 /** 以 `#` 作行注释的语言（Monaco languageId，词表见 shared/languages.js）。
     PHP 虽支持 # 注释，但模板里 `#id` 选择器更常见，折叠时不吞它的开括号。 */
 const HASH_COMMENT_LANGUAGES = new Set([
@@ -672,15 +682,34 @@ function bracketRanges(content, language) {
   let index = 0
   let state = 'code'
   const length = content.length
+  /* `/` 既可能是除号也可能是正则字面量开头：按前一个有效字符做语法级判定。
+     不处理的话 `/["']/` 里的引号会被当成字符串起点，后面整篇括号都被吞掉。 */
+  const regexAllowedAfter = /[=(:,;!&|?{}[\]<>+\-*%^~]/
+  const regexAllowed = () => {
+    let cursor = index - 1
+    while (cursor >= 0 && (content[cursor] === ' ' || content[cursor] === '\t' || content[cursor] === '\n' || content[cursor] === '\r')) cursor -= 1
+    if (cursor < 0) return true
+    if (regexAllowedAfter.test(content[cursor])) return true
+    /* `return /re/`、`case /re/:` 这类关键字后面也是正则，不是除号。 */
+    if (/[A-Za-z_]/.test(content[cursor])) {
+      let wordStart = cursor
+      while (wordStart >= 0 && /[A-Za-z_]/.test(content[wordStart])) wordStart -= 1
+      const word = content.slice(wordStart + 1, cursor + 1)
+      return REGEX_KEYWORDS.has(word)
+    }
+    return false
+  }
   while (index < length) {
     const ch = content[index]
     const next = content[index + 1]
     if (state === 'code') {
-      if (ch === '/' && next === '/') { state = 'line-comment'; index += 2; continue }
+      if (ch === '/' && next === '/' && SLASH_LINE_COMMENT_LANGUAGES.has(language)) { state = 'line-comment'; index += 2; continue }
       if (HASH_COMMENT_LANGUAGES.has(language) && ch === '#') { state = 'line-comment'; index += 1; continue }
       if (ch === '/' && next === '*') { state = 'block-comment'; index += 2; continue }
+      if (ch === '/' && regexAllowed()) { state = 'regex'; index += 1; continue }
       if (ch === "'") { state = 'single'; index += 1; continue }
       if (ch === '"') { state = 'double'; index += 1; continue }
+      if (ch === '`') { state = 'template'; index += 1; continue }
       if (BRACKETS.has(ch)) {
         stack.push({ ch, offset: index })
       } else if (ch === '}' || ch === ']' || ch === ')') {
@@ -712,6 +741,28 @@ function bracketRanges(content, language) {
     if (state === 'single' || state === 'double') {
       if (ch === '\\') { index += 2; continue }
       if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"')) state = 'code'
+      index += 1
+      continue
+    }
+    if (state === 'template') {
+      /* 模板串按整体字符串跳过（`${…}` 里的括号不配对，但计入折叠只会得到错误区间，
+         少折一段比折错一段好）。 */
+      if (ch === '\\') { index += 2; continue }
+      if (ch === '`') state = 'code'
+      index += 1
+      continue
+    }
+    if (state === 'regex') {
+      /* `/` 内允许 `[` 类里的 `]`，也允许 `\/`；遇到未转义 `/` 收尾。 */
+      if (ch === '\\') { index += 2; continue }
+      if (ch === '[') state = 'regex-class'
+      if (ch === '/') state = 'code'
+      index += 1
+      continue
+    }
+    if (state === 'regex-class') {
+      if (ch === '\\') { index += 2; continue }
+      if (ch === ']') state = 'regex'
       index += 1
       continue
     }

@@ -118,8 +118,8 @@ const KNOWN_TAGS = new Set([
 /** Emmet 缩写里出现这些字符，就说明用户明确在写缩写，不必查表。 */
 const ABBREVIATION_HINTS = /[>+^*)][\s\S]*|[*.#$\[\]{}|@]|:|\d/
 
-/** markup 缩写是否值得展开。 */
-function plausibleMarkup(abbreviation) {
+/** markup 缩写是否值得展开。syntax 用来区分 html 文本与 jsx 组件名。 */
+function plausibleMarkup(abbreviation, syntax) {
   /* 以 `>` 结尾说明光标停在「已经是标签」的文本末尾：`<!DOCTYPE html>` 的 `html>`、
      `<div>` 的 `div>` 都会被 extract 当成「父元素 + 子元素」的缩写，展开成
      `<!DOCTYPE <html></html>` 这种垃圾。没人会以 `div>` 的形式主动写缩写。 */
@@ -128,6 +128,10 @@ function plausibleMarkup(abbreviation) {
      这类带数字的构造，但裸 `1`、`1.5` 也命中，实测 `const a = 1` 在末尾按 Tab 会展开成
      `<1></1>`、html 里的 `1.5` 变成 `<1 class="5">`。合法的 markup 缩写都以字母或 `!` 开头。 */
   if (/^\d/.test(abbreviation)) return false
+  /* `Hello.` / `Text.` 是正文句尾，不是缩写：Emmet 会给它补 class=""。
+     PascalCase 在 jsx/tsx 里是组件（必须展开），在 html 正文里只是大写单词。 */
+  if (abbreviation.endsWith('.')) return false
+  if (syntax === 'html' && /^[A-Z]/.test(abbreviation)) return false
   if (ABBREVIATION_HINTS.test(abbreviation)) return true
   /* PascalCase 当组件名（Vue / Svelte / React 习惯） */
   if (/^[A-Z][A-Za-z0-9]*$/.test(abbreviation)) return true
@@ -264,7 +268,7 @@ export function expand(body) {
   /* Emmet 会把任意单词当标签/属性展开，这里过滤掉「用户其实只想打这个单词」的情况 */
   const plausible = type === 'stylesheet'
     ? plausibleStylesheet(found.abbreviation, expanded)
-    : plausibleMarkup(found.abbreviation)
+    : plausibleMarkup(found.abbreviation, syntax)
   if (!plausible) {
     return { content: null, abbreviation: found.abbreviation, start: found.start, end: found.end, segment, skipped: true, reason: 'not-plausible' }
   }

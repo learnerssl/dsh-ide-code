@@ -2614,6 +2614,9 @@ try {
   /* pending 逐行协议：只剥行尾 \r，保留路径首尾空格；含换行文件名协议不支持 */
   const parsedPending = openWith.parsePendingPaths('/tmp/trail-space.txt \r\n/tmp/keep-space .txt\n\n/tmp/crlf.txt\r\n')
   check('pending 解析保留首尾空格且只剥离行尾 CR', JSON.stringify(parsedPending) === JSON.stringify(['/tmp/trail-space.txt ', '/tmp/keep-space .txt', '/tmp/crlf.txt']), JSON.stringify(parsedPending))
+  /* 冷启动时上一次请求若还在 pending 里，脚本追加会让同一路径出现两次；读取侧去重。 */
+  const duplicatedPending = openWith.parsePendingPaths('/tmp/a.txt\n/tmp/a.txt\n/tmp/b.txt\n')
+  check('pending 解析对重复路径去重', JSON.stringify(duplicatedPending) === JSON.stringify(['/tmp/a.txt', '/tmp/b.txt']), JSON.stringify(duplicatedPending))
   if (process.platform !== 'win32') {
     const pendingDir = join(sandbox, 'open-pending')
     mkdirSync(pendingDir, { recursive: true })

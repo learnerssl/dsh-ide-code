@@ -35,6 +35,12 @@ function check(name, cond, detail) {
   check('Emmet 展开无默认值属性 bdrs', radius.content === 'border-radius: ;', JSON.stringify(radius))
   const unknown = run('.a {\n  hello\n}')
   check('Emmet 仍拒绝未知属性 hello', unknown.content === null && unknown.reason === 'not-plausible', JSON.stringify(unknown))
+  /* HTML 正文里的 `Hello.` 是句尾、`Text` 是大写单词：展开成标签会把正文改坏。 */
+  const htmlText = (text, offset) => expand({ content: `${text}\n`, offset, language: 'html' })
+  const sentence = htmlText('<p>Hello.</p>', '<p>Hello.'.length)
+  check('Emmet 拒绝 HTML 正文的 Hello.', sentence.content === null && sentence.reason === 'not-plausible', JSON.stringify(sentence))
+  const word = htmlText('<div>Text</div>', '<div>Text'.length)
+  check('Emmet 拒绝 HTML 正文的 PascalCase 单词', word.content === null && word.reason === 'not-plausible', JSON.stringify(word))
 }
 
 /* ── 行为 3：Markdown 三重强调渲染为嵌套 strong+em ───────────────────── */

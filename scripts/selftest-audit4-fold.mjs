@@ -64,6 +64,20 @@ check('MIPS # 行注释里的 { 被忽略',
   mipsResult.ranges.length === 0,
   `ranges=${JSON.stringify(mipsResult.ranges)}`)
 
+/* 正则字面量里的引号不能当字符串起点：`/["']/` 之后整篇括号都会被吞掉。 */
+const jsRegex = 'const a = /["\']/;\nconst b = {\n  c: 1,\n}\n'
+const jsRegexResult = await context.folding({ root: '/proj', path: 'a.js', content: jsRegex, language: 'javascript' }, env)
+check('JS 正则里的引号不吞后续括号',
+  jsRegexResult.ranges.some((r) => r.start === 2 && r.end === 4),
+  `ranges=${JSON.stringify(jsRegexResult.ranges)}`)
+
+/* 模板串里的 `{` 不配对：只应折真正的 if 块，模板串那段不能产出假区间。 */
+const jsTemplate = 'const t = `a { b\nc`;\nif (x) {\n  y()\n}\n'
+const jsTemplateResult = await context.folding({ root: '/proj', path: 'a.js', content: jsTemplate, language: 'javascript' }, env)
+check('JS 模板串里的 { 不产生假折叠',
+  jsTemplateResult.ranges.length === 1 && jsTemplateResult.ranges[0].start === 3 && jsTemplateResult.ranges[0].end === 5,
+  `ranges=${JSON.stringify(jsTemplateResult.ranges)}`)
+
 const passed = results.filter((r) => r.ok).length
 process.stdout.write(`[selftest-audit4-fold] ${passed}/${results.length} 通过\n`)
 if (passed !== results.length) process.exitCode = 1

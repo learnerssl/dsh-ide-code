@@ -8,6 +8,11 @@
 
 ### 修复
 
+- **Host（第三轮审计）**：未知异常的 `message` 不再原样下发（`fs.stat` 等 ENOENT/EACCES 会带绝对路径，404 变 500），统一 `内部错误` 并写 Host 日志；静态资源写到一半出错改 `res.destroy()`，客户端能看到失败而不是把截断内容当完整文件；`decodeUriPath` 移进 API/`/asset` 的 `try`，`%zz` 这类越界请求恢复插件自己的 400 JSON 契约。`/asset` 的 vendor 文件按 realpath 复核，软链不能指到包外。
+- **Host**：终端输出 SSE 的 `Access-Control-Allow-Origin` 从前缀放行改为精确放行 `dsh-app://app`（`dsh-app://evil` 这类同前缀来源不再能读票据 URL）。
+- **Host**：「打开方式」的 AppleScript 每次不再清空 pending 文件（冷启动/第二次请求不再抹掉上一次），读取侧按路径去重；HTML 正文里 `Hello.`、`Text` 这类句尾/大写单词不再被 Emmet 展开成标签（jsx/tsx 的组件名照旧展开）；PHP 7.3+ 的 `LABEL);`、`LABEL, 1)` heredoc 收尾能正确结束，不再把正文当代码。
+- **Host**：括号折叠识别 JS 正则字面量与模板串，`/["']/` 之后的括号不再被吞；`//` 只在对应该语法的语言里算行注释。
+- **客户端**：删除页面级一次性自检（2s 后抢编辑器焦点并全选，配合自动保存可能写盘）；diff 编辑器依赖去掉 `theme` 与 2s `dev.log` 计时器，切换明暗主题不再销毁重建 diff（撤销栈、光标、滚动保留）。
 - **Host**：`fs.write` 缺 `path` 时先做参数校验再进写锁，返回 400 `missing-argument`（此前对 `undefined` 做字符串操作抛 TypeError → 500 裸文案）。`fs.list` 传入文件路径改回 400 `not-dir`，不再裸 ENOTDIR 500。
 - **Host**：`fs.copy`/`fs.upload` 批量操作中单个文件失败只记 `failed` 并继续：已落盘的副本随 `written`/`copied` 返回（上传先整体预检大小再逐文件写），客户端按部分成功提示；此前中途抛错让整批返回 4xx，用户看不到已完成的副本。
 - **Host**：内嵌（模板 `<script>`/`<style>`）补全的 `documentation` 拍平成字符串再下发，客户端此前只认字符串，`{value}` 对象导致文档永不显示；`assist` 的 `wordAt` 校验行列为整数，缺参数时不再退成文件首词并生成错误的「导入 X」快速修复。

@@ -96,7 +96,6 @@ function openerScript() {
     '  try',
     '    do shell script "mkdir -p " & quoted form of dirPath',
     '    set fh to open for access (POSIX file outPath) with write permission',
-    '    set eof fh to 0',
     '    repeat with f in theFiles',
     '      write ((POSIX path of f) & linefeed) to fh as «class utf8»',
     '    end repeat',
@@ -414,7 +413,7 @@ export function parsePendingPaths(text) {
   return String(text)
     .split('\n')
     .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
-    .filter((line) => line !== '' && isAbsolute(line))
+    .filter((line, index, all) => line !== '' && isAbsolute(line) && all.indexOf(line) === index)
 }
 
 /** 读取 pending 打开请求；不删除，等客户端处理成功后 open.ack 再删（避免启动竞态丢请求）。 */
