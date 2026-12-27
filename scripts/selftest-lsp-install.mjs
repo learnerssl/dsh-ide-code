@@ -12,6 +12,7 @@
  * 用法：node scripts/selftest-lsp-install.mjs
  */
 import { EventEmitter } from 'node:events'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -63,11 +64,15 @@ check('并发两次都拿到同一个入口', results[0] === entry && results[1]
 /* ── 2) npm 退出码非 0 ─────────────────────────────────────────────────── */
 installed = false
 const failSpawns = []
+const failCalls = []
+const stateHome = join(tmpdir(), 'ide-code-lsp-state-test')
+process.env.IDE_CODE_LSP_HOME = stateHome
 lsp.setInstallHooks({
   exists: async () => installed,
-  spawn: () => {
+  spawn: (command, args, options) => {
     const child = fakeChild()
     failSpawns.push(child)
+    failCalls.push({ command, args, options })
     return child
   },
 })
@@ -85,6 +90,9 @@ check('失败抛出 ApiError 且 code 为 lsp-install-failed', thrown?.name === 
 check('对外消息是单行短句（多行 npm 原文只进日志）', typeof thrown?.message === 'string' && thrown.message.includes('\n') === false, JSON.stringify(thrown?.message))
 check('消息给出手动安装命令与日志路径', thrown?.message.includes('npm install --no-save --no-package-lock --prefix ') && thrown?.message.includes(' intelephense') === true && thrown?.message.includes('ide-host.log') === true, JSON.stringify(thrown?.message))
 check('HTTP 状态为 503', thrown?.status === 503, String(thrown?.status))
+check('补装前缀指向状态目录而不是插件包', Array.isArray(failCalls[0]?.args) && failCalls[0].args.includes('--prefix') && failCalls[0].args.includes(stateHome) && failCalls[0]?.options?.cwd === stateHome, JSON.stringify(failCalls[0]))
+check('手动安装提示同步指向状态目录', thrown?.message.includes(`--prefix ${stateHome}`) === true, JSON.stringify(thrown?.message))
+delete process.env.IDE_CODE_LSP_HOME
 
 /* ── 3) 装完仍找不到入口 ───────────────────────────────────────────────── */
 const emptySpawns = []

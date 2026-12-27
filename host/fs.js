@@ -19,7 +19,43 @@ import { gitEnv } from './git-env.js'
 import { canonicalProjectPath } from './path-identity.js'
 import { consumeExternalTicket } from './terminal.js'
 import { withPathLock, withPathLocks, withWriteLock } from './write-lock.js'
-import { runCommand } from './process-utils.js'
+import { resolveExecutable, runCommand } from './process-utils.js'
+/**
+ * rg 预筛：只回答「哪些文件可能命中」，命中文件仍由 JS 逐行复核。
+ * 窗口、列号、matched、非 UTF-8 跳过与截断语义因此不变；未命中文件不再读盘，
+ * 可疑正则也不再跑在整库文本上。rg 不支持的正则（lookaround 等）退出码 2，回退整段 JS 扫描。
+ * 只在 Git 项目用：文件清单来自 git ls-files，两者忽略规则一致。
+ */
+async function rgMatchedFiles(root, query, { caseSensitive, regex }, timeout) {
+  const rg = resolveExecutable('rg', root)
+  if (rg === '') return null
+  /* 末尾显式给 `.`：execFile 的 stdin 是管道，不给路径时 rg 会去搜空的 stdin 而不是项目。
+     --follow 与 JS 复核一致（项目内软链按其真实目标读取，越界的由 resolveRealInside 丢掉）；
+     --crlf 让 `$` 在 CRLF 换行前匹配，与 JS 行视图一致，否则 CRLF 文件的 `;$` 预筛会漏。
+     已知边界：被 .gitignore 强制跟踪的极少数文件 rg 会跳过而漏检；那是病态配置，
+     不为它加 --no-ignore 让整库的 node_modules 也上盘。 */
+  const args = ['--files-with-matches', '--null', '--no-config', '--no-messages', '--hidden', '--follow', '--crlf', '--max-filesize', '2M']
+  args.push(caseSensitive === true ? '--case-sensitive' : '--ignore-case')
+  if (regex === true) args.push('--max-count', '50', '--regexp', query)
+  /* 整词、大小写展开全交给 JS 复核；这里只保证「可能命中」的超集。 */
+  else args.push('--fixed-strings', '--regexp', query)
+  args.push('.')
+  try {
+    const { stdout } = await runCommand(rg, args, { cwd: root, maxBuffer: 16 * 1024 * 1024, timeout })
+    const matched = new Set()
+    for (const raw of stdout.split('\0')) {
+      if (raw === '') continue
+      const stripped = raw.startsWith('./') ? raw.slice(2) : raw
+      const rel = relative(root, resolve(root, stripped))
+      matched.add(rel.split(sep).join('/'))
+    }
+    return matched
+  } catch (error) {
+    /* exit 1 = 没有命中（空集）；exit 2 = 正则或 IO 不受支持，回退 JS 扫描。 */
+    if (error?.code === 1) return new Set()
+    return null
+  }
+}
 
 const TEXT_LIMIT = 4 * 1024 * 1024
 const LIST_LIMIT = 4000
@@ -1432,6 +1468,10 @@ export function register(router, env) {
     /* Git 项目用 git ls-files 拿文件清单（快、尊重 .gitignore、包含未跟踪文件）；
        非 Git 项目才走目录遍历。 */
     const isGitRepo = await isGitProject(root, project)
+    /* Git 项目先用 rg 预筛候选：命中文件才进入 JS 复核，未命中不再逐文件读盘。 */
+    const rgMatched = isGitRepo
+      ? await rgMatchedFiles(root, query, { caseSensitive, regex: useRegex }, Math.max(1000, timeBudget - (Date.now() - startedAt)))
+      : null
     let candidates = null
     if (isGitRepo) {
       try {
@@ -1454,7 +1494,9 @@ export function register(router, env) {
       for (let offset = 0; offset < candidates.length; offset += SEARCH_BATCH) {
         const batch = candidates.slice(offset, offset + SEARCH_BATCH)
         const results = await mapBounded(batch, 8, (rel) => (
-          SEARCH_SKIP_EXT.has(searchExtensionOf(rel)) ? { matches: [], skippedLarge: 0, skippedBinary: 0 } : searchFile(rel)
+          SEARCH_SKIP_EXT.has(searchExtensionOf(rel)) || (rgMatched !== null && !rgMatched.has(rel))
+            ? { matches: [], skippedLarge: 0, skippedBinary: 0, real: '', revision: '', capped: false }
+            : searchFile(rel)
         ))
         acceptResults(batch, results)
         if (truncated || searchLimitReached()) {

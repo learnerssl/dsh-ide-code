@@ -57,7 +57,39 @@ if (start === -1 || end === -1 || end < start) {
   process.exit(1)
 }
 const next = `${readme.slice(0, start)}${renderMatrix()}${readme.slice(end + END.length)}`
+/**
+ * 版本号分散在三份清单：发版时漏一处，市场索引就会跟上架的包对不上
+ * （发布前实测过 index.json 还是旧版本）。让 test 链首位的 --check 一起守住。
+ */
+function versionProblems() {
+  const read = (name) => JSON.parse(readFileSync(join(root, name), 'utf8'))
+  const pkg = read('package.json')
+  const lock = read('package-lock.json')
+  const index = read('index.json')
+  const expected = String(pkg.version ?? '')
+  const problems = []
+  const lockVersion = String(lock.version ?? '')
+  const lockRoot = String(lock.packages?.['']?.version ?? '')
+  if (lockVersion !== expected || lockRoot !== expected) {
+    problems.push(`package-lock.json 版本 ${lockVersion}/${lockRoot} 与 package.json ${expected} 不一致`)
+  }
+  if (String(index.version ?? '') !== expected) {
+    problems.push(`index.json 顶层版本 ${String(index.version ?? '')} 与 package.json ${expected} 不一致`)
+  }
+  const plugin = Array.isArray(index.plugins) ? index.plugins[0] : undefined
+  const entry = Array.isArray(plugin?.versions) ? plugin.versions.at(-1) : undefined
+  if (String(entry?.version ?? '') !== expected) {
+    problems.push(`index.json versions 末项 ${String(entry?.version ?? '')} 与 package.json ${expected} 不一致`)
+  }
+  if (typeof entry?.publishTimestamp !== 'number') problems.push('index.json versions 末项缺少 publishTimestamp')
+  return problems
+}
 if (process.argv.includes('--check')) {
+  const problems = versionProblems()
+  if (problems.length > 0) {
+    for (const problem of problems) console.error(problem)
+    process.exit(1)
+  }
   if (next !== readme) {
     console.error('README.md 的语言能力矩阵已过期，请运行 node scripts/sync-language-docs.mjs')
     process.exit(1)

@@ -82,6 +82,12 @@ const fakeSource = [
   "    publish(doc.uri, doc.version, text)",
   "    return",
   "  }",
+  "  if (message.method === 'textDocument/didClose') {",
+  "    const uri = message.params.textDocument.uri",
+  "    docs.delete(uri)",
+  "    log({ event: 'didClose', uri })",
+  "    return",
+  "  }",
   "  if (message.method === 'textDocument/hover') {",
   "    send({ jsonrpc: '2.0', id: message.id, result: { contents: { kind: 'plaintext', value: 'hover:' + (docs.get(message.params.textDocument.uri) ?? '') } } })",
   "    return",
@@ -217,6 +223,28 @@ async function main() {
       lsp.dropSessions(root)
     }
     await delay(100)
+  })
+
+  await test('lsp.didClose 通知服务端释放文档，二次关闭返回 0，越界路径拒绝', async () => {
+    /* 用独占模式名，避免和后面 versioned 用例共用 tag 与日志计数。 */
+    await configure('close-doc')
+    const root = await mkroot('close-doc')
+    try {
+      await call('lsp.hover', { root, path: 'b.py', language: 'python', content: 'warm', line: 1, column: 1 })
+      const first = await call('lsp.didClose', { root, path: 'b.py' })
+      assert.equal(first.closed, 1)
+      await waitFor(async () => (await readLog()).some((entry) => entry.tag === 'close-doc' && entry.event === 'didClose'), 3000, 'didClose notify')
+      const second = await call('lsp.didClose', { root, path: 'b.py' })
+      assert.equal(second.closed, 0)
+      await assert.rejects(
+        /* 同步抛出的错误必须经 async 包装成拒绝，否则 assert.rejects 把它当成自身失败。 */
+        async () => call('lsp.didClose', { root, path: '../outside.py' }),
+        (error) => error?.code === 'path-outside' && error?.status === 403,
+        '越界路径必须拒绝',
+      )
+    } finally {
+      lsp.dropSessions(root)
+    }
   })
 
   await test('索引期空推送不判干净/不缓存，indexingEnded 重同步后返回正确诊断', async () => {

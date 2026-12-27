@@ -2231,10 +2231,22 @@ G.IdeApp = function IdeApp(props) {
     recentlyClosedRef.current?.record(root, { path, line, column })
   }, [])
 
+  /* 关真实文件标签时让语言服务释放文档；diff/graph/history 标签不登记 LSP 文档，跳过。 */
+  const releaseLspDocument = useCallback((tab) => {
+    if (tab === null || tab === undefined) return
+    if (tab.external === true || tab.kind === 'diff' || tab.kind === 'graph' || tab.kind === 'history') return
+    const root = G.projectRoot
+    if (typeof root !== 'string' || root === '') return
+    const path = ideNormalizeProjectPath(tab.path)
+    if (path === '' || path.startsWith('~')) return
+    G.api('lsp.didClose', { root, path }).catch(() => {})
+  }, [])
+
   const closeTab = useCallback((path) => {
     const closing = (tabsRef.current ?? []).find((tab) => tab !== null && tab !== undefined && tab.path === path)
     if (closing !== undefined) {
       rememberClosedTab(closing)
+      releaseLspDocument(closing)
     }
     dropEditorBuffer(path)
     flushBuffersRef.current?.()
@@ -2247,7 +2259,7 @@ G.IdeApp = function IdeApp(props) {
       }
       return next
     })
-  }, [activePath, rememberClosedTab, dropEditorBuffer])
+  }, [activePath, rememberClosedTab, releaseLspDocument, dropEditorBuffer])
 
   const closeTabWithConfirm = useCallback((path) => {
     const tab = tabs.find((item) => item.path === path)
@@ -2267,11 +2279,12 @@ G.IdeApp = function IdeApp(props) {
       /* 丢弃缓冲前先把最新内容备份成草稿：与「不保存关闭」保持同一恢复路径。 */
       if (tab.dirty === true) void backupDraftNowRef.current?.(tab.path)
       rememberClosedTab(tab)
+      releaseLspDocument(tab)
       dropEditorBuffer(tab.path)
     }
     setTabs((current) => current.filter((tab) => tab.path === path))
     setActivePath(path)
-  }, [tabs, rememberClosedTab, dropEditorBuffer])
+  }, [tabs, rememberClosedTab, releaseLspDocument, dropEditorBuffer])
 
   /** 关闭全部标签；有未保存改动时先确认。 */
   const closeAllTabs = useCallback(() => {

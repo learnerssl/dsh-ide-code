@@ -14,7 +14,7 @@
  * lsp.diagnostics 先登记等待者再发 didOpen/didChange，收到推送或超时后返回。
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -27,6 +27,15 @@ import { dirsWith, killProcessTree, resolveExecutable, spawnExternal } from './p
 import { IDE_LANGUAGE_CAPABILITIES, IDE_LSP_SERVERS, IDE_LSP_LANGUAGES_LIST } from '../shared/languages.js'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+/**
+ * 懒装服务与索引缓存落在用户目录，插件目录只放代码。
+ * 放包内会在每次 `dsh plugin add` 升级时整目录替换：20–60s 的补装与
+ * 整库索引全部丢一次，用户越频繁升级，代价重复得越多。
+ */
+export function lspStateRoot() {
+  const custom = process.env.IDE_CODE_LSP_HOME
+  return typeof custom === 'string' && custom !== '' ? custom : join(homedir(), '.dsh', 'ide-code')
+}
 const requireFromHere = createRequire(import.meta.url)
 
 /** `${server}\u0000${root}` → session */
@@ -61,11 +70,11 @@ export async function ensureServerForTest(server, entry) {
 function installApiError(server, error) {
   const label = IDE_LSP_SERVERS[server]?.label ?? server
   const reason = String(error instanceof Error ? error.message : error).split('\n')[0].slice(0, 160)
-  /* 手动命令必须指到插件自己的 packageRoot：npm 按当前目录解析 node_modules，
+  /* 手动命令必须指到状态目录：npm 按 --prefix 解析 node_modules，
      在用户项目里裸跑 `npm install <server>` 装进的是项目，补装仍会失败。 */
   return new ApiError(
     'lsp-install-failed',
-    `自动安装 ${label} 失败：${reason}。检查网络后重试，或手动执行 npm install --no-save --no-package-lock --prefix ${packageRoot} ${server}（详情见 ${HOST_LOG_PATH}）`,
+    `自动安装 ${label} 失败：${reason}。检查网络后重试，或手动执行 npm install --no-save --no-package-lock --prefix ${lspStateRoot()} ${server}（详情见 ${HOST_LOG_PATH}）`,
     503,
   )
 }
@@ -102,8 +111,14 @@ function serverEntry(server) {
     } catch {
       /* 回退包内路径；随后由 fileExists / ensureServer 判断 */
     }
+    /* 旧版懒装把服务留在包目录里：升级前仍在用就先别重装。 */
+    const legacy = resolve(packageRoot, ...spec.bundled)
+    if (existsSync(legacy) === false) {
+      return resolve(lspStateRoot(), ...spec.bundled)
+    }
+    return legacy
   }
-  return resolve(packageRoot, ...spec.bundled)
+  return resolve(lspStateRoot(), ...spec.bundled)
 }
 
 /**
@@ -203,8 +218,10 @@ async function ensureServer(server, entry = serverEntry(server)) {
         await new Promise((resolvePromise, rejectPromise) => {
           /* --no-save/--no-package-lock：运行期补装不能改写插件自己的清单与锁文件。
              pnpm 管理的 profile 里插件目录常是 store 硬链，写上 package.json 会污染共享 store。 */
-          const child = installHooks.spawn(npm, ['install', server, '--no-save', '--no-package-lock', '--no-audit', '--no-fund'], {
-            cwd: packageRoot,
+          /* --prefix 指到状态目录：补装不改插件包、也不随插件升级被删。 */
+          mkdirSync(lspStateRoot(), { recursive: true })
+          const child = installHooks.spawn(npm, ['install', server, '--no-save', '--no-package-lock', '--no-audit', '--no-fund', '--prefix', lspStateRoot()], {
+            cwd: lspStateRoot(),
             env: process.env,
             stdio: ['ignore', 'ignore', 'pipe'],
           })
@@ -511,9 +528,9 @@ function rememberExternalDefinition(root, absolute) {
   entries.set(absolute, now + EXTERNAL_DEFINITION_TTL)
 }
 
-/** Intelephense 的索引缓存放插件目录下的 .ide-lsp，不污染用户项目。 */
+/** Intelephense 的索引缓存放用户状态目录，不污染用户项目，也不随插件升级被删。 */
 function intelephenseStorage() {
-  const base = join(packageRoot, '.ide-lsp', 'intelephense')
+  const base = join(lspStateRoot(), 'intelephense')
   try {
     mkdirSync(base, { recursive: true })
   } catch {
@@ -836,6 +853,33 @@ export function dropSessions(root) {
   workspaceSymbolsCache.delete(root)
   externalDefinitionFiles.delete(root)
   return dropSessionsWhere((sessionRoot) => sessionRoot === root)
+}
+
+/**
+ * 标签关闭后释放服务端文档。
+ * 不通知 didClose 时文档与诊断常驻：长会话反复开关文件内存持续上涨，
+ * 重开同一文件还可能拿到关闭前那一版诊断。
+ */
+function closeDocument(body, env) {
+  if (typeof body?.root !== 'string' || body.root === '') throw missingArgument('root')
+  /* 与 open 同口径解析根（符号链接路径要和会话的 root 对上）；测试环境没有 project 表时按原值。 */
+  const root = env?.projects?.ensure !== undefined ? env.projects.ensure(body.root).root : body.root
+  const rawPath = typeof body?.path === 'string' ? body.path : ''
+  if (rawPath === '') throw missingArgument('path')
+  const absolute = resolve(root, rawPath)
+  if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  const uri = pathToFileURL(absolute).href
+  let closed = 0
+  for (const session of sessions.values()) {
+    if (session.root !== root) continue
+    if (session.documents.delete(uri) !== true) continue
+    closed += 1
+    session.rpc.documentVersions.delete(uri)
+    session.rpc.diagnostics.delete(uri)
+    session.rpc.provisionalDiagnostics.delete(uri)
+    session.rpc.notify('textDocument/didClose', { textDocument: { uri } })
+  }
+  return { closed }
 }
 
 /** Host 卸载/重启时收尾所有语言服务：插件被卸载后不能再留一堆 158MB 的常驻进程。 */
@@ -2240,7 +2284,8 @@ async function status(body, env) {
       try {
         manifest = requireFromHere.resolve(`${pkgName}/package.json`)
       } catch {
-        manifest = resolve(packageRoot, 'node_modules', pkgName, 'package.json')
+        const stateManifest = resolve(lspStateRoot(), 'node_modules', pkgName, 'package.json')
+        manifest = existsSync(stateManifest) ? stateManifest : resolve(packageRoot, 'node_modules', pkgName, 'package.json')
       }
       const pkg = JSON.parse(await readFile(manifest, 'utf8'))
       return String(pkg.version ?? '')
@@ -2279,6 +2324,7 @@ export function registerLsp(router, env) {
   router.method('lsp.workspaceSymbols', (body) => workspaceSymbols(body, env))
   router.method('lsp.readExternal', (body) => readExternal(body, env))
   router.method('lsp.diagnostics', (body) => diagnostics(body, env))
+  router.method('lsp.didClose', (body) => closeDocument(body, env))
 }
 
 /** 测试缝：status 不对外暴露，自测要在不改路由的情况下看 hint 拼装。 */
