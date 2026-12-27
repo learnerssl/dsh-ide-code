@@ -2,6 +2,11 @@
 
 ## 1.19.10（2026-12-27）
 
+### 性能与体验
+- **静态资产缓存**：Monaco 主包 `editor.main.js` 有 3.6MB，资产响应此前无任何校验器，每次刷新 IDE 都无条件全量重传。现在按 mtime+size 返回 `ETag` / `Last-Modified`，刷新走 `304` 只回几十字节；内容一变 mtime 必变，不会拿到旧文件。
+- **工作区会话恢复**：恢复期间用户手动点开别的文件时，后续静默打开与末尾的 `setActivePath` 都会让位，不再把焦点抢回恢复清单里的文件。
+- **CI**：测试矩阵增加 Node 24（本机 DSH 跑 Node 24，此前只测 22）。
+
 ### 修复
 - 修复打开 IDE 白屏：`definitionPicker` 的 Esc 状态桥在声明之前就被渲染期读取（TDZ，报 `Cannot access 'definitionPicker' before initialization` / 压缩后 `'tn'`）。新增渲染冒烟 `scripts/selftest-client-render.mjs`，用假 React 真实调用根组件，防止同类顺序问题再进发布。
 - **语言服务落点**：懒装的语言服务器与 intelephense 索引缓存从插件包目录移到 `~/.dsh/ide-code/`（可用 `IDE_CODE_LSP_HOME` 覆盖）。`dsh plugin add` 升级后不再重新联网补装、也不再重建整库索引；手动补装命令提示同步改为 `npm install --prefix <状态目录> <服务名>`。

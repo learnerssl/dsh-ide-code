@@ -469,10 +469,25 @@ export function createRouter(ctx) {
               if (found === undefined) throw new ApiError('not-found', '静态资源不存在', 404)
               const info = await stat(found.path)
               if (!info.isFile()) throw new ApiError('not-found', '静态资源不存在', 404)
+              /* Monaco 主包 3.6MB：没有校验器时，每次刷新 IDE 都无条件 200 全量重传。
+                 用 mtime+size 做 ETag（内容变了 mtime 必变），刷新走 304，只回几十字节。 */
+              const etag = `"${Math.trunc(info.mtimeMs)}-${info.size}"`
+              const validators = {
+                etag,
+                'last-modified': info.mtime.toUTCString(),
+                'cache-control': found.cache ?? 'no-cache',
+              }
+              const ifNoneMatch = req.headers['if-none-match']
+              const matchesEtag = typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((candidate) => candidate.trim().replace(/^W\//, '') === etag)
+              if (matchesEtag) {
+                res.writeHead(304, validators)
+                res.end()
+                return
+              }
               res.writeHead(200, {
+                ...validators,
                 'content-type': found.type,
                 'content-length': String(info.size),
-                'cache-control': found.cache ?? 'no-cache',
                 'x-content-type-options': 'nosniff',
               })
               if (req.method === 'HEAD') {

@@ -11,12 +11,14 @@ jobs:
       matrix:
         # Windows 是插件声称支持但本机验证不了的平台，必须进矩阵
         os: [macos-latest, windows-latest]
+        # 本机 DSH 跑 Node 24，只测 22 等于漏掉实际运行时的行为差异
+        node: [22, 24]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm test

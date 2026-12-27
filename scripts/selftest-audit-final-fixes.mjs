@@ -219,5 +219,15 @@ function extractBody(src, startMarker) {
     JSON.stringify({ hasCatch: /catch \(error\) \{/.test(block), hasGuard: /if \(restored\) \{/.test(block) }));
 }
 
+// 恢复工作区会话期间用户手动切文件：后续静默打开与末尾 setActivePath 都不能抢回焦点
+{
+  const appSrc = read('src/client/90-app.js');
+  const start = appSrc.indexOf('const restoreWorkspaceSession = useCallback(');
+  const block = appSrc.slice(start, appSrc.indexOf('}, [openFile])', start));
+  const guards = (block.match(/activePathRef\.current !== expected/g) ?? []).length;
+  check('恢复会话不抢用户焦点', guards >= 2 && block.includes('expected = activePathRef.current'),
+    JSON.stringify({ guards }));
+}
+
 console.log(`\nRESULT ${passed} passed, ${failed} failed`);
 process.exitCode = failed === 0 ? 0 : 1;

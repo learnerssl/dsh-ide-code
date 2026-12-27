@@ -171,6 +171,10 @@ try {
   check('monaco loader served', loader.status === 200 && loader.headers.get('content-type').includes('javascript') && loaderText.length > 1000, String(loader.status))
   const xterm = await fetch(`${base}/ide-code/asset/xterm/xterm.js`)
   check('xterm served', xterm.status === 200)
+  /* Monaco 主包 3.6MB：刷新时必须走 304 重验证，不能每次全量重传 */
+  const etag = loader.headers.get('etag')
+  const revalidated = await fetch(`${base}/ide-code/asset/monaco/loader.js`, { headers: { 'if-none-match': etag ?? '' } })
+  check('asset 304 on etag revalidate', typeof etag === 'string' && etag.startsWith('"') && revalidated.status === 304, JSON.stringify({ etag, status: revalidated.status }))
   const traversal = await fetch(`${base}/ide-code/asset/monaco/..%2f..%2f..%2fpackage.json`)
   check('asset traversal rejected', traversal.status === 404 || traversal.status === 403, String(traversal.status))
 

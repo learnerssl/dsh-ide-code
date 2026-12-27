@@ -1004,16 +1004,24 @@ G.IdeApp = function IdeApp(props) {
       }
     }
     let lastOpened = null
+    /* 恢复期间用户手动切了文件（点树/点标签/转定义都会直接改 activePathRef），
+       后续静默 openFile 与末尾 setActivePath 都不能再抢焦。expected 每次恢复写入后同步。 */
+    let expected = activePathRef.current
     for (const path of available) {
       if (!stillCurrent()) return
+      if (activePathRef.current !== expected) return
       try {
         const ok = await openFile(path, { silent: true })
-        if (ok !== false) lastOpened = path
+        if (ok !== false) {
+          lastOpened = path
+          expected = activePathRef.current
+        }
       } catch {
         /* 单个文件读取失败不阻断其余标签 */
       }
     }
     if (lastOpened === null || !stillCurrent()) return
+    if (activePathRef.current !== expected) return
     const target = available.includes(saved.activePath) ? saved.activePath : lastOpened
     setActivePath(target)
     const cursor = saved.cursor !== null && saved.cursor.path === target ? saved.cursor : null
