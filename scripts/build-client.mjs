@@ -47,7 +47,11 @@ if (!process.argv.includes('--no-minify')) {
   const minified = await transform(output, { minify: true, target: 'es2022', charset: 'utf8', legalComments: 'none' })
   output = minified.code
 }
-const target = join(root, 'client.js')
+/* --out 供测试把产物写到临时路径，避免覆盖仓库里的 client.js。 */
+const outIndex = process.argv.indexOf('--out')
+const target = outIndex > 0 && typeof process.argv[outIndex + 1] === 'string'
+  ? resolve(process.argv[outIndex + 1])
+  : join(root, 'client.js')
 if (process.argv.includes('--check')) {
   let current = ''
   try {

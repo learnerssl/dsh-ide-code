@@ -227,9 +227,6 @@ G.IdeApp = function IdeApp(props) {
   const lspGuideRef = useRef(null)
   const [aiTurnsOpen, setAiTurnsOpen] = useState(false)
   const [lspGuide, setLspGuide] = useState(null)
-  /* 更上层弹窗的 Esc 监听常驻在 App 挂载时注册，用 ref 读最新打开状态，避免重新注册落到 G.Modal 之后 */
-  const shellOverlayStateRef = useRef({ shortcutsOpen: false, aiTurnsOpen: false, lspGuide: null, definitionPicker: null })
-  shellOverlayStateRef.current = { shortcutsOpen, aiTurnsOpen, lspGuide, definitionPicker }
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => (typeof G.onboarding?.dismissed === 'function' ? G.onboarding.dismissed() : false))
   /* 保存流水线两个开关（整理 / 自检）：状态栏可点，偏好存 localStorage */
   const [pipelinePrefs, setPipelinePrefs] = useState(() => (typeof G.savePipeline?.read === 'function' ? G.savePipeline.read() : { format: true, lint: true }))
@@ -241,6 +238,10 @@ G.IdeApp = function IdeApp(props) {
   const [editorPrefs, setEditorPrefs] = useState(() => (typeof G.editorPrefs?.read === 'function' ? G.editorPrefs.read() : { fontSize: 13, wordWrap: false, tabSize: null }))
   const [definitionPicker, setDefinitionPicker] = useState(null)
   const definitionPickerRef = useRef(null)
+  /* 更上层弹窗的 Esc 监听常驻在 App 挂载时注册，用 ref 读最新打开状态，避免重新注册落到 G.Modal 之后。
+     必须放在 definitionPicker 声明之后：渲染期直接读它，提前一行就是 TDZ。 */
+  const shellOverlayStateRef = useRef({ shortcutsOpen: false, aiTurnsOpen: false, lspGuide: null, definitionPicker: null })
+  shellOverlayStateRef.current = { shortcutsOpen, aiTurnsOpen, lspGuide, definitionPicker }
   const tabsStripRef = useRef(null)
   /* ⌘P / ⌘⇧P / ⌥⇧T 共用的选择器状态：{ kind, items, loading } */
   const [picker, setPicker] = useState(null)

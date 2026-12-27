@@ -1,9 +1,9 @@
 # 更新日志
 
-## 未发布
+## 1.19.10（2026-12-27）
 
 ### 修复
-
+- 修复打开 IDE 白屏：`definitionPicker` 的 Esc 状态桥在声明之前就被渲染期读取（TDZ，报 `Cannot access 'definitionPicker' before initialization` / 压缩后 `'tn'`）。新增渲染冒烟 `scripts/selftest-client-render.mjs`，用假 React 真实调用根组件，防止同类顺序问题再进发布。
 - **语言服务落点**：懒装的语言服务器与 intelephense 索引缓存从插件包目录移到 `~/.dsh/ide-code/`（可用 `IDE_CODE_LSP_HOME` 覆盖）。`dsh plugin add` 升级后不再重新联网补装、也不再重建整库索引；手动补装命令提示同步改为 `npm install --prefix <状态目录> <服务名>`。
 - **搜索**：Git 项目优先用 `ripgrep` 预筛候选文件，命中文件仍由 JS 逐行复核（窗口、列号、`matched`、非 UTF-8 跳过与截断语义不变）；rg 不可用或正则不受支持时回退原实现。未命中文件不再逐文件读盘。
 - **语言服务会话**：关闭文件标签后发送 `textDocument/didClose` 并清理该 URI 的文档与诊断缓存；此前文档常驻，长会话反复开关文件会涨内存、重开还可能读到旧诊断。

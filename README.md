@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.19.9
+dsh plugin --profile desktop add dsh-ide-code@1.19.10
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.9
+dsh plugin --profile web add dsh-ide-code@1.19.10
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -99,9 +99,9 @@ dsh plugin --profile web add dsh-ide-code@1.19.9
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.19.9
+dsh plugin --profile desktop add dsh-ide-code@1.19.10
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.9
+dsh plugin --profile web add dsh-ide-code@1.19.10
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -116,11 +116,11 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.9.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.10.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
-从 1.19.9 起，语言服务器（PHP 的 `intelephense`、Python 的 `pyright`）不再随插件预装：它们现在放在 `devDependencies`，安装时只占约 120MB。第一次打开 PHP/Python 文件时，Host 会自动 `npm install` 补装（需联网，约 20–60s）；离线时这次补装会失败：请求返回 `lsp-install-failed`（含失败原因、手动 `npm install --prefix <状态目录> <服务名>` 命令与诊断日志路径），状态栏提示同时列出上次失败原因，联网后重开文件即可。补装与索引缓存在 `~/.dsh/ide-code/`（可用 `IDE_CODE_LSP_HOME` 改路径），升级插件不会清掉它们。改用户配置里 `lsp.php` / `lsp.python` 的 `command` 可直接用系统命令，跳过补装。
+从 1.19.10 起，语言服务器（PHP 的 `intelephense`、Python 的 `pyright`）不再随插件预装：它们现在放在 `devDependencies`，安装时只占约 120MB。第一次打开 PHP/Python 文件时，Host 会自动 `npm install` 补装（需联网，约 20–60s）；离线时这次补装会失败：请求返回 `lsp-install-failed`（含失败原因、手动 `npm install --prefix <状态目录> <服务名>` 命令与诊断日志路径），状态栏提示同时列出上次失败原因，联网后重开文件即可。补装与索引缓存在 `~/.dsh/ide-code/`（可用 `IDE_CODE_LSP_HOME` 改路径），升级插件不会清掉它们。改用户配置里 `lsp.php` / `lsp.python` 的 `command` 可直接用系统命令，跳过补装。
 
 ## 功能
 
@@ -254,6 +254,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **1.19.10**（2026-12-27）：修复打开 IDE 白屏（`definitionPicker` Esc 状态桥早于声明被渲染读取的 TDZ）；语言服务与索引缓存移到 `~/.dsh/ide-code/`；Git 项目搜索用 ripgrep 预筛；关闭标签发送 `textDocument/didClose`；发布校验三份清单版本一致。
 - **1.19.9**（2026-12-27）：第六轮审计修复：用户复制/粘贴目录展开记入 `userPaths`；批量替换带内容指纹，外部改过的文件整文件跳过；Git「撤销所有改动」探测失败即中止、确认文案说明已暂存改动、行历史保留重命名；diff 拒绝超限/二进制与只读格式化；提交新增文件可从行历史打开；已跟踪文件丢弃需确认；问题面板收 info/hint 并标 200 条截断。
 - **1.19.8**：PHP/Python 语言服务器移出运行时依赖，首次打开时懒装（包体减约 120MB）；宿主凭据拒绝名单覆盖终端票据与 LSP；AI 回合用户手写文件全部登记；命令行与密码框的 ⏎ 不再触发送出；客户端多项交互与竞态修复。
 - **1.19.7**：修复读盘失败时错误横幅跨项目常驻、会话恢复失败时覆写标签快照；搜索结果文件头补 `aria-expanded` 折叠播报；CI 包清单校验补 `host/` 等必需产物。
