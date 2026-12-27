@@ -49,11 +49,11 @@ assert.ok(release.includes("'pack'") && release.includes('--json'), 'release 需
 assert.ok(release.includes('git push origin HEAD') && release.includes('npm publish'), 'push/publish 只打印命令，不自动执行')
 assert.ok(!/execFileSync\(\s*'npm',\s*\['publish'/.test(release), 'release 不得自动 publish')
 assert.ok(!/execFileSync\(\s*'git',\s*\['push'/.test(release), 'release 不得自动 push')
+assert.ok(release.includes('refreshReadmeVersion'), 'release 必须推进 README 的安装命令版本号')
+assert.ok(read('README.md').includes(`dsh-ide-code@${pkg.version}`), 'README 安装命令必须与当前版本一致')
 /* 文档计数由实测写回，不允许再手抄 */
 for (const file of ['README.md', 'docs/PERFORMANCE.md', 'docs/RELEASE.md']) {
   assert.ok(release.includes(file), `release 应刷新 ${file} 里的计数`)
 }
-/* CHANGELOG 的未发布小节要存在，否则脚本无法改成版本号 */
-assert.match(read('CHANGELOG.md'), /^## 未发布\s*$/m, 'CHANGELOG.md 顶部缺少 `## 未发布` 小节')
 
 console.log('selftest-release-tooling: 全部通过')

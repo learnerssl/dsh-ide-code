@@ -1,9 +1,11 @@
 # 更新日志
 
-## 未发布
+## 1.19.11（2026-12-27）
 
 ### 工程
+
 - **ESLint 最小规则进测试链**：`npm run lint` 先拼接未压缩的客户端产物再检查（`no-undef` / `no-dupe-keys` / `no-unreachable` / `no-const-assign` / `no-self-assign` 等），`npm test` 第二位执行。抓到一个真实的重复对象键（AI 会话面板 `ChatDock` 的 `theme` 传了两次）。不开 `no-use-before-define`：该规则不区分「闭包里稍后执行」与「渲染期立即读取」，客户端与测试桩上会产生大量误报。
+
 - **`G.api` 兜底超时**：Host 端外部命令都有超时，但进程卡死、socket 挂起、网络盘不响应时请求永不返回，UI 会永久转圈。现在 120 秒无响应抛 `api.timeout` 可读提示；调用方显式传入的 `signal` 仍可提前取消，超时与主动取消分开判定。
 - **`scripts/release.mjs`**：版本三处（`package.json` / `package-lock.json` / `index.json`）+ `CHANGELOG` 未发布小节 + README/`PERFORMANCE.md`/`RELEASE.md` 的测试计数，一次命令完成并跑完整测试、重建产物、`npm pack`、本地提交；push / publish / tag 只打印命令，不自动执行不可逆步骤。
 

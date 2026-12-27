@@ -10,7 +10,7 @@
 
 仓库有 `.github/workflows/test.yml`：CI 仅跑测试、不发版（push / pull_request 在 macOS + Windows 上跑 `npm test` 与 `npm pack --dry-run` 包清单校验）；没有 trusted publishing / OIDC，GitHub 上建 Release 不会触发发布，npm 包由维护者在本机直接发布。
 
-1. **写未发布小节**：在 `CHANGELOG.md` 顶部加 `## 未发布`，把本次改动写进去（中文正文）；README 安装命令里的版本号也顺手改成目标版本。
+1. **写未发布小节**：在 `CHANGELOG.md` 顶部加 `## 未发布`，把本次改动写进去（中文正文）。README 安装命令、懒装起始版本与 tarball 文件名里的版本号由 release 脚本一起推进，不用手改。
 2. **一条命令做本地部分**：
    ```sh
    node scripts/release.mjs patch      # 纯修复 patch；新功能 minor；也可直接写 X.Y.Z
@@ -26,7 +26,7 @@
 6. **验证发布**（元数据约 2–3 分钟才传播，`npm view` 短暂显示旧版属正常）：
    ```sh
    curl -s https://registry.npmjs.org/dsh-ide-code \
-    | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions["1.19.10"]))})"
+    | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j['dist-tags'].latest, Boolean(j.versions[require('./package.json').version]))})"
    node scripts/check-release.mjs     # 本地 tgz 与 npm 上同版本的 integrity 必须一致，不一致说明源码被事后改过
    ```
    不做任何回填；发布后源码与 npm 包字节一致即完成。
@@ -39,6 +39,6 @@
 ## 发布前检查
 
 - `npm run build:client` 与 `node --check client.js` 通过；
-- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（首位 `scripts/lint.mjs` 与版本一致性校验；主计数由 release 脚本实测写回，当前主计数 `selftest-client` 412 / `selftest-host` 540 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
+- `npm test` 运行 `package.json scripts.test` 中全部自测脚本且全绿（首位 `scripts/lint.mjs` 与版本一致性校验；主计数由 release 脚本实测写回，当前主计数 `selftest-client` 416 / `selftest-host` 546 / `selftest-languages` 24 / `test-editor` 129，其余回归套件全部通过）；
 - `npm pack --dry-run` 的清单里有 `icon.svg`、`docs/icon-180.png`、`index.json`、`client.js`、`host/fs.js`、`cordis.patch.yml`（CI 已强制这几项）；
 - README 顶部的 npm 徽章与测试徽章数字和实际一致。

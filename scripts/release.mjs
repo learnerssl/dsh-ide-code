@@ -112,6 +112,15 @@ function groupCount() {
 }
 
 /** 用实测计数改写三处会漂移的文档，不让发布依赖手抄。 */
+/** README 的安装命令与懒装起始版本写死当前版本号，发版时必须一起推进 */
+function refreshReadmeVersion(from, to) {
+  const text = read('README.md')
+    .replaceAll(`dsh-ide-code@${from}`, `dsh-ide-code@${to}`)
+    .replaceAll(`dsh-ide-code-${from}.tgz`, `dsh-ide-code-${to}.tgz`)
+    .replaceAll(`从 ${from} 起`, `从 ${to} 起`)
+  write('README.md', text)
+}
+
 function refreshCounts(counts, groups) {
   const numbers = `${counts.client} / ${counts.host} / ${counts.languages} / ${counts.editor}`
   const badge = numbers.replaceAll(' / ', '%20%2F%20')
@@ -141,7 +150,8 @@ const next = nextVersion(current)
 const today = new Date().toISOString().slice(0, 10)
 
 const changelog = read('CHANGELOG.md')
-const unreleased = /^## 未发布\s*$/m
+/* 只吃掉行尾空白；\s* 会连标题后的空行一起吞掉，换成版本号后与下一行贴死 */
+const unreleased = /^## 未发布[ \t]*$/m
 if (!unreleased.test(changelog)) {
   fail('CHANGELOG.md 顶部缺少 `## 未发布` 小节：发布说明先写在那里，再由脚本改成版本号')
 }
@@ -175,6 +185,7 @@ write('index.json', `${JSON.stringify(index, null, 2)}\n`)
 
 write('CHANGELOG.md', changelog.replace(unreleased, `## ${next}（${today}）`))
 refreshCounts(counts, groups)
+refreshReadmeVersion(current, next)
 
 /* 版本三处一致由既有校验脚本守住，改完立刻复核 */
 run(process.execPath, ['scripts/sync-language-docs.mjs', '--check'], '版本一致性校验')
