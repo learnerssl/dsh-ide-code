@@ -707,7 +707,8 @@ G.IdeApp = function IdeApp(props) {
         setGitRefreshToken((token) => token + 1)
       }
     } catch {
-      if (G.projectRoot === root && sessionGenerationRef.current === generation && gitInFlightRef.current === owner) setGitStatus(null)
+      /* 瞬时失败不 setGitStatus(null)：否则分支名、改动数、文件徽标一起消失，
+         等下一轮轮询才恢复，看起来像仓库没 Git。保留上次成功状态。 */
     } finally {
       if (gitInFlightRef.current === owner) gitInFlightRef.current = null
     }
@@ -2500,9 +2501,25 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [branchMenu, branchRename, closeBranchMenu])
 
+  /* 分支操作串行化：弹层在响应回来前保持打开，连点两个分支会并发 checkout，
+     最终分支取决于谁后完成。用 ref 挡重入，busy 只用于禁用按钮。 */
+  const branchBusyRef = useRef(false)
+  const [branchBusy, setBranchBusy] = useState(false)
+  const beginBranchOp = () => {
+    if (branchBusyRef.current === true) return false
+    branchBusyRef.current = true
+    setBranchBusy(true)
+    return true
+  }
+  const endBranchOp = () => {
+    branchBusyRef.current = false
+    setBranchBusy(false)
+  }
+
   const checkoutBranch = useCallback(async (name, remote) => {
     const target = currentBranchTarget()
     if (target === null || typeof name !== 'string' || name === '') return
+    if (beginBranchOp() === false) return
     try {
       await G.api('git.checkout', { root: target.root, repo: target.repo, branch: name, remote: remote === true })
       if (currentBranchTarget() === null) return
@@ -2513,14 +2530,17 @@ G.IdeApp = function IdeApp(props) {
     } catch (error) {
       if (currentBranchTarget() === null) return
       setBranchMenu((current) => (current === null ? current : { ...current, error: G.errorText(error) }))
+    } finally {
+      endBranchOp()
     }
-  }, [currentBranchTarget, closeBranchMenu, refreshGit])
+  }, [currentBranchTarget, closeBranchMenu, refreshGit, beginBranchOp, endBranchOp])
 
   const createBranch = useCallback(async () => {
     const target = currentBranchTarget()
     if (target === null) return
     const name = branchInput.trim()
     if (name === '') return
+    if (beginBranchOp() === false) return
     try {
       await G.api('git.createBranch', { root: target.root, repo: target.repo, name })
       if (currentBranchTarget() === null) return
@@ -2531,8 +2551,10 @@ G.IdeApp = function IdeApp(props) {
     } catch (error) {
       if (currentBranchTarget() === null) return
       setBranchMenu((current) => (current === null ? current : { ...current, error: G.errorText(error) }))
+    } finally {
+      endBranchOp()
     }
-  }, [currentBranchTarget, branchInput, closeBranchMenu, refreshGit])
+  }, [currentBranchTarget, branchInput, closeBranchMenu, refreshGit, beginBranchOp, endBranchOp])
 
   const confirmRenameBranch = useCallback(async () => {
     const target = currentBranchTarget()
@@ -2543,6 +2565,7 @@ G.IdeApp = function IdeApp(props) {
       setBranchRename(null)
       return
     }
+    if (beginBranchOp() === false) return
     try {
       await G.api('git.renameBranch', { root: target.root, repo: target.repo, oldName, newName })
       if (currentBranchTarget() === null) return
@@ -2553,32 +2576,46 @@ G.IdeApp = function IdeApp(props) {
     } catch (error) {
       if (currentBranchTarget() === null) return
       setBranchMenu((current) => (current === null ? current : { ...current, error: G.errorText(error) }))
+    } finally {
+      endBranchOp()
     }
-  }, [currentBranchTarget, branchRename, closeBranchMenu, refreshGit])
+  }, [currentBranchTarget, branchRename, closeBranchMenu, refreshGit, beginBranchOp, endBranchOp])
 
   const deleteBranch = useCallback(async (name, force) => {
     const target = currentBranchTarget()
     if (target === null || typeof name !== 'string' || name === '') return
+    if (beginBranchOp() === false) return
     try {
-      await G.api('git.deleteBranch', { root: target.root, repo: target.repo, name, force: force === true })
-      if (currentBranchTarget() === null) return
-      closeBranchMenu()
-      setGitRefreshToken((token) => token + 1)
-      setRefreshToken((token) => token + 1)
-      void refreshGit()
-    } catch (error) {
-      if (currentBranchTarget() === null) return
-      const message = G.errorText(error)
-      /* 未合并分支：git branch -d 拒绝，确认后显式走 -D；其余错误直接显示 */
-      if (force !== true && /not fully merged/i.test(message)) {
-        if (window.confirm(t('git.branchDeleteUnmergedConfirm').replace('{name}', name)) === true) {
-          await deleteBranch(name, true)
+      /* 未合并分支：git branch -d 拒绝，确认后显式走 -D。用循环而不是递归，
+         否则重入守卫会把第二次请求挡掉。 */
+      let forceFlag = force === true
+      for (;;) {
+        try {
+          await G.api('git.deleteBranch', { root: target.root, repo: target.repo, name, force: forceFlag })
+          if (currentBranchTarget() === null) return
+          closeBranchMenu()
+          setGitRefreshToken((token) => token + 1)
+          setRefreshToken((token) => token + 1)
+          void refreshGit()
+          return
+        } catch (error) {
+          if (currentBranchTarget() === null) return
+          const message = G.errorText(error)
+          if (forceFlag !== true && /not fully merged/i.test(message)) {
+            if (window.confirm(t('git.branchDeleteUnmergedConfirm').replace('{name}', name)) === true) {
+              forceFlag = true
+              continue
+            }
+            return
+          }
+          setBranchMenu((current) => (current === null ? current : { ...current, error: message }))
+          return
         }
-        return
       }
-      setBranchMenu((current) => (current === null ? current : { ...current, error: message }))
+    } finally {
+      endBranchOp()
     }
-  }, [currentBranchTarget, closeBranchMenu, refreshGit, t])
+  }, [currentBranchTarget, closeBranchMenu, refreshGit, t, beginBranchOp, endBranchOp])
 
   /* ── 删除（无确认弹窗，移入系统回收站，从系统回收站恢复） ────────────── */
   const deleteEntry = useCallback(async (path) => {
@@ -5713,7 +5750,7 @@ G.IdeApp = function IdeApp(props) {
                                 },
                                 style: { flex: '1 1 auto', minWidth: 0, height: 26, fontSize: 12 },
                               }),
-                              h(G.IconButton, { title: t('git.branchRename'), onClick: () => void confirmRenameBranch(), style: { width: 22, height: 22 } }, h(G.Icon, { name: 'check', size: 12 })),
+                              h(G.IconButton, { title: t('git.branchRename'), disabled: branchBusy, onClick: () => void confirmRenameBranch(), style: { width: 22, height: 22 } }, h(G.Icon, { name: 'check', size: 12 })),
                               h(G.IconButton, { title: t('common.cancel'), onClick: () => setBranchRename(null), style: { width: 22, height: 22 } }, h(G.Icon, { name: 'close', size: 12 })),
                             )
                           : h(
@@ -5725,6 +5762,7 @@ G.IdeApp = function IdeApp(props) {
                                   type: 'button',
                                   className: 'ide-branch-row',
                                   'data-current': branch.current === true ? '' : undefined,
+                                  disabled: branchBusy,
                                   onClick: () => void checkoutBranch(branch.name),
                                 },
                                 h(G.Icon, { name: branch.current === true ? 'check' : 'branch', size: 13 }),
@@ -5737,6 +5775,7 @@ G.IdeApp = function IdeApp(props) {
                                 h(G.IconButton, {
                                   title: t('git.branchRename'),
                                   'aria-label': `${t('git.branchRename')}: ${branch.name}`,
+                                  disabled: branchBusy,
                                   onClick: () => setBranchRename({ from: branch.name, value: branch.name }),
                                   style: { width: 22, height: 22 },
                                 }, h(G.Icon, { name: 'pencil', size: 11 })),
@@ -5745,6 +5784,7 @@ G.IdeApp = function IdeApp(props) {
                                   : h(G.IconButton, {
                                       title: t('git.branchDelete'),
                                       'aria-label': `${t('git.branchDelete')}: ${branch.name}`,
+                                      disabled: branchBusy,
                                       onClick: () => void deleteBranch(branch.name, false),
                                       style: { width: 22, height: 22 },
                                     }, h(G.Icon, { name: 'trash', size: 11 })),
@@ -5764,6 +5804,7 @@ G.IdeApp = function IdeApp(props) {
                           className: 'ide-branch-row',
                           'data-remote': '',
                           title: G.t('branch.createTrackingTitle', { name: branch.name, short: branch.short }),
+                          disabled: branchBusy,
                           onClick: () => void checkoutBranch(branch.name, true),
                         },
                         h(G.Icon, { name: 'cloud', size: 13 }),
@@ -5790,7 +5831,7 @@ G.IdeApp = function IdeApp(props) {
                 },
                 style: { flex: '1 1 auto', height: 28, fontSize: 12 },
               }),
-              h(G.Button, { disabled: branchInput.trim() === '', primary: true, onClick: () => void createBranch() }, t('git.branchCreate')),
+              h(G.Button, { disabled: branchBusy || branchInput.trim() === '', primary: true, onClick: () => void createBranch() }, t('git.branchCreate')),
             ),
           ),
         ),

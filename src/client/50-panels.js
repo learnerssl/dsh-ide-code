@@ -348,7 +348,10 @@ G.Explorer = function Explorer(props) {
     setClipboard({ entries })
     setMenuError('')
     /* 同时写入系统剪贴板（file URL / alias 列表）：另一个IDE编程实例或 Finder 可以直接粘贴 */
-    void G.api('fs.copyToSystemClipboard', { root, from: entries }).catch(() => {})
+    void G.api('fs.copyToSystemClipboard', { root, from: entries }).catch((copyError) => {
+      /* 内置剪贴板照旧可用，但系统剪贴板没写进去时要说一声：否则去 Finder 粘贴什么也没有。 */
+      setMenuError(G.errorText(copyError))
+    })
   }
 
   /* 内置剪贴板（IDE 内复制/剪切）优先；没有时读系统剪贴板里的文件/文件夹路径（Finder/资源管理器复制）。 */

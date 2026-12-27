@@ -300,7 +300,7 @@ async function main() {
     const source = await readFile(join(repoRoot, 'host/lsp.js'), 'utf8')
     assert.match(source, /new URL\('\.\/lint\.js', import\.meta\.url\)/)
     assert.match(source, /\?ide-lint=\$\{stamp\}/)
-    assert.match(source, /async function status\(body\)/)
+    assert.match(source, /async function status\(body, env\)/)
   })
 }
 

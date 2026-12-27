@@ -19,7 +19,7 @@ import { readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, relative, resolve, sep } from 'node:path'
-import { inside, safeReal } from './paths.js'
+import { inside, isSensitivePath, safeReal } from './paths.js'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ApiError, badRequest, hostLog, HOST_LOG_PATH, missingArgument } from './context.js'
@@ -492,6 +492,8 @@ const EXTERNAL_FILE_LIMIT = 2 * 1024 * 1024
 const externalDefinitionFiles = new Map()
 
 function rememberExternalDefinition(root, absolute) {
+  /* 语言服务能返回任意绝对路径（paths 配置、compile flags）；凭据/密钥目录不进白名单。 */
+  if (isSensitivePath(absolute)) return
   let entries = externalDefinitionFiles.get(root)
   if (entries === undefined) {
     entries = new Map()
@@ -2159,8 +2161,9 @@ async function warm(body, env) {
   return { ready: true, server: warmed[0] ?? '', languages, servers: warmed }
 }
 
-async function status(body) {
-  const root = typeof body?.root === 'string' ? body.root : ''
+async function status(body, env) {
+  /* 其余 handler 都过项目白名单，这个也不能例外：root 会进可执行文件搜索路径。 */
+  const root = typeof body?.root === 'string' && body.root !== '' ? (env === undefined ? body.root : env.projects.ensure(body.root).root) : ''
   const config = await loadUserServers()
   const configPath = lspConfigPath()
   const servers = []
@@ -2263,7 +2266,7 @@ async function status(body) {
 }
 
 export function registerLsp(router, env) {
-  router.method('lsp.status', (body) => status(body))
+  router.method('lsp.status', (body) => status(body, env))
   router.method('lsp.warm', (body) => warm(body, env))
   router.method('lsp.definition', (body) => definition(body, env))
   router.method('lsp.hover', (body) => hover(body, env))
@@ -2279,8 +2282,8 @@ export function registerLsp(router, env) {
 }
 
 /** 测试缝：status 不对外暴露，自测要在不改路由的情况下看 hint 拼装。 */
-export async function statusForTest(body) {
-  return await status(body)
+export async function statusForTest(body, env) {
+  return await status(body, env)
 }
 
 /* 供未来其他 host 模块复用 */

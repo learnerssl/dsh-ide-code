@@ -256,7 +256,7 @@ let ideShortcutFiredLogsLeft = 40
 /** 本插件的 IDE 命令表：action ↔ 默认绑定。 */
 const IDE_SHORTCUT_COMMANDS = [
   { action: 'save', id: 'ide.ide.save', labelKey: 'shortcuts.save', code: 'KeyS', modifiers: ['primary'], regions: ['page', 'editable', 'terminal'] },
-  { action: 'clearTerminal', id: 'ide.ide.clearTerminal', labelKey: 'shortcuts.clearTerminal', code: 'KeyK', modifiers: ['primary'], regions: ['page', 'editable', 'terminal'] },
+  { action: 'clearTerminal', id: 'ide.ide.clearTerminal', labelKey: 'shortcuts.clearTerminal', code: 'KeyK', modifiers: ['primary'], regions: ['page', 'terminal'] },
   { action: 'commentLine', id: 'ide.ide.commentLine', labelKey: 'shortcuts.commentLine', code: 'Slash', modifiers: ['primary'], regions: ['editable'] },
   { action: 'toggleTerminal', id: 'ide.ide.toggleTerminal', labelKey: 'shortcuts.toggleTerminal', code: 'KeyJ', modifiers: ['primary'], regions: ['page', 'editable', 'terminal'] },
   { action: 'toggleSidebar', id: 'ide.ide.toggleSidebar', labelKey: 'shortcuts.toggleSidebar', code: 'KeyB', modifiers: ['primary', 'shift'], regions: ['page', 'editable'] },
@@ -285,6 +285,9 @@ function ideFocusRegion() {
     if (active === null || active === undefined || typeof active.closest !== 'function') return 'page'
     if (active.closest('.xterm') !== null) return 'terminal'
     if (active.closest('.monaco-editor') !== null) return 'editable'
+    /* 普通输入框/文本域/可编辑区也算 editable：此前算 page，导致 ⌘K 在聊天框、搜索框里
+       被当成「清空终端」并吞掉原生按键。 */
+    if (active.closest('input, textarea, [contenteditable="true"]') !== null) return 'editable'
     return 'page'
   } catch {
     return 'page'

@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { isAbsolute, relative, sep } from 'node:path'
 
 /**
@@ -18,4 +19,24 @@ export function safeReal(path) {
   } catch {
     return undefined
   }
+}
+
+/* 根外只读打开的拒绝名单：凭据目录与系统密钥文件。终端输出提到路径只证明「打印过」，
+   不证明用户想看——npm postinstall、构建日志都能打印任意路径并诱导一次点击。 */
+const SECRET_DIRECTORIES = [
+  '.ssh', '.aws', '.gnupg', '.kube', '.dsh', '.password-store',
+  'library/keychains', '.local/share/keyrings', '.config/gh', '.config/gcloud', '.config/op',
+]
+const SECRET_FILES = ['.netrc', '.git-credentials', '.npmrc', '.pypirc']
+const SYSTEM_SECRET_FILES = ['/etc/shadow', '/etc/sudoers']
+
+export function isSensitivePath(path) {
+  if (typeof path !== 'string' || path === '') return false
+  const normalized = path.replace(/\\/g, '/').toLowerCase()
+  const home = homedir().replace(/\\/g, '/').toLowerCase()
+  if (home !== '') {
+    if (SECRET_DIRECTORIES.some((dir) => normalized.startsWith(`${home}/${dir}`))) return true
+    if (SECRET_FILES.some((file) => normalized === `${home}/${file}`)) return true
+  }
+  return SYSTEM_SECRET_FILES.some((file) => normalized === file)
 }

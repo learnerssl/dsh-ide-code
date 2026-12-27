@@ -2950,7 +2950,7 @@ if (process.platform !== 'win32') {
   const logPath = join(sandbox, 'ide-code-debug.log')
   try {
     execFileSync(process.execPath, ['--input-type=module', '-e', childSource], {
-      env: { ...process.env, TMPDIR: sandbox, TEMP: sandbox, TMP: sandbox },
+      env: { ...process.env, TMPDIR: sandbox, TEMP: sandbox, TMP: sandbox, IDE_CODE_DEBUG: '1' },
       stdio: 'ignore',
     })
   } catch {}

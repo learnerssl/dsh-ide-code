@@ -1961,23 +1961,35 @@ G.TerminalPane = function TerminalPane(props) {
 
   const closeSession = useCallback((id) => {
     const targetRoot = rootRef.current
-    selectionTabsRef.current.delete(id)
     const target = taskTargetRef.current
-    if (target !== null && target.channelId === id) {
-      taskTargetRef.current = null
-      setLastTask(null)
-    }
-    const remaining = sessionsRef.current.filter((item) => item.id !== id)
-    setSessions(remaining)
-    setActiveId((current) => {
-      if (current !== id) return current
-      return remaining.length === 0 ? null : remaining[remaining.length - 1].id
-    })
-    if (targetRoot !== null) {
-      void G.api('terminal.close', { root: targetRoot, id }).catch((closeError) => {
-        if (aliveRef.current) setError(G.errorText(closeError))
+    /* 先删 UI 再关 Host：Host 关闭失败时标签已消失、shell 还在，重开工作区又冒出来。
+       先等关闭成功再移除；Host 说会话不存在（已退出/已被回收）时同样移除。 */
+    const removeFromUi = () => {
+      selectionTabsRef.current.delete(id)
+      if (target !== null && target.channelId === id) {
+        taskTargetRef.current = null
+        setLastTask(null)
+      }
+      const remaining = sessionsRef.current.filter((item) => item.id !== id)
+      setSessions(remaining)
+      setActiveId((current) => {
+        if (current !== id) return current
+        return remaining.length === 0 ? null : remaining[remaining.length - 1].id
       })
     }
+    if (targetRoot === null) {
+      removeFromUi()
+      return
+    }
+    void G.api('terminal.close', { root: targetRoot, id })
+      .then(removeFromUi)
+      .catch((closeError) => {
+        if (closeError?.code === 'not-found') {
+          removeFromUi()
+          return
+        }
+        if (aliveRef.current) setError(G.errorText(closeError))
+      })
   }, [])
 
   const handleExit = useCallback((id, code) => {

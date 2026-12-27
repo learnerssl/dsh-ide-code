@@ -375,7 +375,12 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
   }
   const start = () => {
     if (stopped) return
-    void G.api('open.ensure', {}).catch(() => {})
+    void G.api('open.ensure', {}).catch((error) => {
+      /* 注册失败此前被整段吞掉：用户既不知道「打开方式」没装上，也没有入口重试。
+         只提示一次（每次启动一次），注册成功时无副作用。 */
+      log(`open-with ensure failed ${String(error?.message ?? error)}`)
+      if (typeof G.refToast === 'function') G.refToast(G.t('openWith.registerFailed'), 'err')
+    })
     connect()
   }
   try {

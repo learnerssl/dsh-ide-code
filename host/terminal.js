@@ -22,6 +22,7 @@
  *   offset 是该段文本在终端输出流中的绝对 UTF-8 字节偏移，客户端据此校准 since。
  */
 import { appendLogLine } from './log-file.js'
+import { isSensitivePath, inside } from './paths.js'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -151,6 +152,10 @@ export function issueExternalTicket(body, env) {
   const normalizedOutput = output.replace(/\\/g, '/')
   if (!outputMentionsPath(output, rawPath) && !outputMentionsPath(normalizedOutput, slashPath)) {
     throw new ApiError('external-not-allowed', '该路径未出现在当前项目的终端输出中', 403)
+  }
+  /* 打印过不等于该看：凭据/密钥目录一律不发票据；项目自身在 ~/.dsh 下时按「根内」放行。 */
+  if (!inside(project.root, target) && isSensitivePath(target)) {
+    throw new ApiError('external-not-allowed', '该路径属于凭据或密钥目录，不提供只读查看', 403)
   }
   const store = externalTicketStore()
   const expiresAt = Date.now() + EXTERNAL_TICKET_TTL_MS

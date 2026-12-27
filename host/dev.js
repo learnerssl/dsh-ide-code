@@ -19,8 +19,11 @@ const PLUGIN_VERSION = (() => {
   }
 })()
 
-/** 追加一条客户端诊断日志（排查桌面壳/终端连接问题用）。 */
+/** 追加一条客户端诊断日志（排查桌面壳/终端连接问题用）。
+ *  默认关闭：客户端在启动/格式化/快捷键等路径上无条件调用，常开会把绝对路径持续写进
+ *  $TMPDIR。README 承诺「请求日志默认关闭」，这里用同一个开关。 */
 export function debugLog(message) {
+  if (process.env.IDE_CODE_DEBUG !== '1') return
   /* 和 hostLog 共用一份硬化实现（拒软链 + 轮转），避免调试日志成为追加写任意文件的跳板。 */
   appendLogLine(DEBUG_LOG_PATH, `[${new Date().toISOString()}] client: ${String(message).slice(0, 4000)}\n`)
 }
