@@ -5,7 +5,7 @@
  * 既不拒软链也不限大小——同机其他进程可先把日志名做成软链，把内容追加进任意可写文件
  * （含 ~/.ssh/authorized_keys）。这里统一做目录/文件软链拒绝、O_NOFOLLOW、0600 权限与轮转。
  */
-import { closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** 单文件上限：超过后轮转成 `<path>.1`，只保留一份备份。 */
@@ -57,11 +57,14 @@ export function appendLogLine(path, line) {
   rotateIfLarge(path)
   let fd
   try {
-    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0), 0o600)
+    /* O_NONBLOCK：/tmp 等共享目录里别人先建了同名 FIFO 时，open 不会阻塞主线程（会阻塞的是 write）。
+       O_NOFOLLOW 只挡软链，挡不住 FIFO；下面再校验确实是普通文件。 */
+    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), 0o600)
   } catch {
     return false
   }
   try {
+    if (!fstatSync(fd).isFile()) return false
     fchmodSync(fd, 0o600)
     writeSync(fd, line)
     return true

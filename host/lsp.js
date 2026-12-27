@@ -14,15 +14,16 @@
  * lsp.diagnostics 先登记等待者再发 didOpen/didChange，收到推送或超时后返回。
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync, realpathSync, statSync } from 'node:fs'
+import { mkdirSync, statSync } from 'node:fs'
 import { readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, delimiter, dirname, join, relative, resolve, sep } from 'node:path'
+import { inside, safeReal } from './paths.js'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ApiError, badRequest, hostLog, HOST_LOG_PATH, missingArgument } from './context.js'
-import { killProcessTree, resolveExecutable, spawnExternal } from './process-utils.js'
+import { dirsWith, killProcessTree, resolveExecutable, spawnExternal } from './process-utils.js'
 import { IDE_LANGUAGE_CAPABILITIES, IDE_LSP_SERVERS, IDE_LSP_LANGUAGES_LIST } from '../shared/languages.js'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -64,7 +65,7 @@ function installApiError(server, error) {
      在用户项目里裸跑 `npm install <server>` 装进的是项目，补装仍会失败。 */
   return new ApiError(
     'lsp-install-failed',
-    `自动安装 ${label} 失败：${reason}。检查网络后重试，或手动执行 npm install --prefix ${packageRoot} ${server}（详情见 ${HOST_LOG_PATH}）`,
+    `自动安装 ${label} 失败：${reason}。检查网络后重试，或手动执行 npm install --no-save --no-package-lock --prefix ${packageRoot} ${server}（详情见 ${HOST_LOG_PATH}）`,
     503,
   )
 }
@@ -200,7 +201,9 @@ async function ensureServer(server, entry = serverEntry(server)) {
       const npm = resolveExecutable('npm') || (process.platform === 'win32' ? 'npm.cmd' : 'npm')
       try {
         await new Promise((resolvePromise, rejectPromise) => {
-          const child = installHooks.spawn(npm, ['install', server, '--no-audit', '--no-fund'], {
+          /* --no-save/--no-package-lock：运行期补装不能改写插件自己的清单与锁文件。
+             pnpm 管理的 profile 里插件目录常是 store 硬链，写上 package.json 会污染共享 store。 */
+          const child = installHooks.spawn(npm, ['install', server, '--no-save', '--no-package-lock', '--no-audit', '--no-fund'], {
             cwd: packageRoot,
             env: process.env,
             stdio: ['ignore', 'ignore', 'pipe'],
@@ -481,11 +484,6 @@ class JsonRpcClient {
   }
 }
 
-function inside(root, target) {
-  const rel = relative(root, target)
-  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
-}
-
 /* 项目外的定义（Python stdlib、Go module cache、JDK、Rust std、C/C++ 系统头）只能读「语言服务刚返回过」的文件：
    否则只读标签会变成绕过项目边界读取任意本机文件的入口。allowlist 按打开的项目隔离，TTL + 容量都有限。 */
 const EXTERNAL_DEFINITION_TTL = 10 * 60 * 1000
@@ -616,7 +614,7 @@ async function startSession(root, language, launch, key, isCancelled = () => fal
   const server = launch.server
   const child = spawnExternal(launch.exe, launch.args, {
     cwd: root,
-    env: { ...process.env, PYTHONUNBUFFERED: '1' },
+    env: externalEnv(root),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const rpc = new JsonRpcClient(child, root, server, launch.settings ?? null)
@@ -689,6 +687,20 @@ async function startSession(root, language, launch, key, isCancelled = () => fal
     void terminateSession(session)
   })
   return session
+}
+
+/**
+ * 外部语言服务子进程的环境：PATH 用 resolveExecutable 探测时的同一份目录表。
+ * 从 Finder/Dock 启动时 GUI 进程的 PATH 常缺 homebrew/go/cargo/dotnet 目录——
+ * 服务本体靠补全目录找得到，但它内部再 spawn `java`/`go`/`cargo` 时只看自己的 PATH，于是起得来却不出结果。
+ */
+function externalEnv(root) {
+  const env = { ...process.env, PYTHONUNBUFFERED: '1' }
+  const merged = dirsWith(root).join(delimiter)
+  env.PATH = merged
+  /* Windows 上大小写不敏感，但部分工具只读 Path；两处都给。 */
+  if (process.platform === 'win32') env.Path = merged
+  return env
 }
 
 /** 冷启动去重：并发的诊断/定义请求撞上同一个 root 时只起一次 LSP。
@@ -881,9 +893,10 @@ async function openDocument(body, env, beforeSync, holdLock = false) {
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   /* 词法路径在根内不代表真实文件在根内：项目内指向外部的软链不能借 LSP 打开越界文件。 */
-  const realRoot = realpathSync(root)
+  /* 项目目录可能已被删除/改名：realpath 失败时按词法根继续，与 embedded.js 同口径，不要 500。 */
+  const realRoot = safeReal(root) ?? root
   let realAbsolute
-  try { realAbsolute = realpathSync(absolute) } catch { realAbsolute = null }
+  realAbsolute = safeReal(absolute) ?? null
   if (realAbsolute !== null && !inside(realRoot, realAbsolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   let content
   if (typeof body.content === 'string') {

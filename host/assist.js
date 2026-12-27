@@ -81,10 +81,13 @@ async function classIndex(root) {
   })
   rels.forEach((rel, index) => {
     const text = texts[index]
-    const namespace = /\bnamespace\s+([A-Za-z_][\w\\]*)\s*[;{]/.exec(text)?.[1] ?? ''
+    /* 先掩码注释/字符串/HTML，否则 `// class OldHandler` 或 'class Foo' 会被当成真声明，
+       生成的「导入 X」quickfix 点一下就插错 use。掩码等长，偏移语义不变。 */
+    const masked = maskNonCode(text)
+    const namespace = /\bnamespace\s+([A-Za-z_][\w\\]*)\s*[;{]/.exec(masked)?.[1] ?? ''
     const re = /\b(?:final\s+|abstract\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)/g
     let match
-    while ((match = re.exec(text)) !== null) {
+    while ((match = re.exec(masked)) !== null) {
       const name = match[1]
       if (map.has(name)) continue
       map.set(name, { fqcn: namespace === '' ? name : `${namespace}\\${name}`, namespace, path: rel })
@@ -546,7 +549,7 @@ async function addMissingUseActions(body, content) {
  * `"call new Foo()->bar()"`、`// new Foo()->bar()`、heredoc/nowdoc 里的假表达式，
  * 把 quickfix 提供到字符串/注释上，用户一点就改坏内容。HTML 模板部分不算 PHP 代码。
  */
-function maskNonCode(content) {
+export function maskNonCode(content) {
   /* split('') 而不是 [...content]：必须按 UTF-16 码元切开，才能和原文偏移一一对应
      （展开运算符按码点切，emoji 等代理对会让掩码与原文错位）。 */
   const chars = content.split('')

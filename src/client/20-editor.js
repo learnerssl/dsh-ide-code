@@ -2800,7 +2800,12 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     const markdownPreviewEnabled = markdownActive && markdownPreview
     /* 主编辑器在 diff / Markdown 预览时只是 display:none，editorRef 仍非空；快捷键必须按可见视图路由 */
     const editorViewRef = useRef({ diff: false, main: false })
-    editorViewRef.current = { diff: activeIsDiff, main: status !== 'error' && !activeIsDiff && !markdownPreviewEnabled }
+    editorViewRef.current = {
+      diff: activeIsDiff,
+      main: status !== 'error' && !activeIsDiff && !markdownPreviewEnabled,
+      /* diff 标签只有工作树（可编辑）能改右侧；暂存区/对比/合并视图写入会覆盖工作区文件 */
+      diffReadOnly: activeIsDiff && (activeTab?.diff?.editable !== true || activeTab.diff?.compare === true || activeTab.diff?.merge === true),
+    }
     const markdownHtml = useMemo(() => {
       if (!markdownPreviewEnabled) return ''
       return G.markdown.render(activeTab?.content ?? '', {
@@ -2914,24 +2919,44 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     const insertText = useCallback((rawText) => {
       const text = typeof rawText === 'string' ? rawText : ''
       if (text === '') return
-      const editor = statusRef.current === 'ready' ? editorRef.current : null
+      /* diff 视图下 editorRef 是隐藏的主编辑器，它当前挂的是 diff 标签模型：
+         直接写进去会把「暂存区/对比」的内容标脏，自动保存随后用索引文本覆盖工作区文件。 */
+      const view = editorViewRef.current
+      let editor = null
+      if (statusRef.current === 'ready') {
+        if (view.diff === true) {
+          const diff = diffEditorRef.current
+          if (typeof diff?.getModifiedEditor === 'function') {
+            if (view.diffReadOnly === true) {
+              if (typeof G.refToast === 'function') G.refToast(G.t('editor.insertReadOnlyDiff'), 'err')
+              return
+            }
+            editor = diff.getModifiedEditor()
+          }
+        } else if (view.main === true) {
+          editor = editorRef.current
+        }
+      }
+      const insertInto = (target, requireModel) => {
+        const model = target.getModel()
+        if (requireModel && (model === null || model === undefined)) return
+        const position = target.getPosition() ?? { lineNumber: 1, column: 1 }
+        const selection = target.getSelection()
+        const range = selection !== null && selection !== undefined
+          ? selection
+          : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column)
+        const startPosition = range.getStartPosition()
+        target.pushUndoStop()
+        target.executeEdits('ide-editor-insert', [{ range, text, forceMoveMarkers: true }])
+        target.pushUndoStop()
+        target.setPosition(ideAdvancePosition(startPosition, text))
+        target.revealPositionInCenterIfOutsideViewport(ideAdvancePosition(startPosition, text))
+        target.focus()
+      }
       const monaco = monacoRef.current
       if (editor !== null && monaco !== null) {
-        const model = editor.getModel()
-        if (model === null || model === undefined) return
         try {
-          const position = editor.getPosition() ?? { lineNumber: 1, column: 1 }
-          const selection = editor.getSelection()
-          const range = selection !== null && selection !== undefined
-            ? selection
-            : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column)
-          const startPosition = range.getStartPosition()
-          editor.pushUndoStop()
-          editor.executeEdits('ide-editor-insert', [{ range, text, forceMoveMarkers: true }])
-          editor.pushUndoStop()
-          editor.setPosition(ideAdvancePosition(startPosition, text))
-          editor.revealPositionInCenterIfOutsideViewport(ideAdvancePosition(startPosition, text))
-          editor.focus()
+          insertInto(editor, true)
         } catch (error) {
           console.error('[ide-code] 插入代码失败', error)
         }

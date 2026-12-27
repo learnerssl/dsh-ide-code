@@ -69,7 +69,7 @@ function managerDirs(platform, home, env) {
 let lastDirsKey = ''
 let lastDirs = []
 
-function dirsWith(root, platform = process.platform, env = process.env) {
+export function dirsWith(root, platform = process.platform, env = process.env) {
   /* 一次 lsp.status 会连续解析 18 个 LSP + 11 个格式化器，目录表相同；
      单条缓存的键覆盖本函数读到的全部 env 字段，环境变化立即失效，不跨请求复用解析结果。 */
   const key = JSON.stringify([root, platform, env.PATH, env.Path, env.HOME, env.USERPROFILE, env.APPDATA, env.LOCALAPPDATA])

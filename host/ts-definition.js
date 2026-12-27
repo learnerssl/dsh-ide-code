@@ -7,7 +7,8 @@
  */
 import { realpathSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { dirname, relative, resolve, sep } from 'node:path'
+import { inside } from './paths.js'
 
 import ts from 'typescript'
 
@@ -15,11 +16,6 @@ import { ApiError, missingArgument } from './context.js'
 
 const GLOBALS_FILE = resolve('/', '__ide_code_tsdef_globals__.d.ts')
 const GLOBALS_TEXT = 'declare var process: any;\ndeclare var require: any;\ndeclare var module: any;\ndeclare var exports: any;\n'
-
-function inside(root, target) {
-  const rel = relative(root, target)
-  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
-}
 
 function realPathOf(target, memo) {
   if (memo !== undefined) {

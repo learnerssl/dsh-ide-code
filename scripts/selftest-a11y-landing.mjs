@@ -225,12 +225,15 @@ const mockG = () => ({
 // 6. classIndex：并行读但保持 first-win 顺序，输出与串行版逐字段等价
 {
   const { mapBounded } = await import('../host/fs.js')
+  const { maskNonCode } = await import('../host/assist.js')
   const dir = await mkdtemp(join(tmpdir(), 'ide-a11y-classindex-'))
-  const rels = ['b.php', 'a.php', 'sub/c.php']
+  const rels = ['b.php', 'a.php', 'sub/c.php', 'd.php']
   await mkdir(join(dir, 'sub'))
   await writeFile(join(dir, 'a.php'), '<?php\nnamespace App;\nclass Alpha {}\ninterface Iface {}\n')
   await writeFile(join(dir, 'b.php'), '<?php\nnamespace App\\Sub;\nfinal class Beta {}\ntrait Alpha {}\n')
   await writeFile(join(dir, 'sub', 'c.php'), '<?php\nnamespace Zed;\nenum Color {}\n')
+  /* 注释与字符串里的 class 字面量不是声明：掩码不到位会生成错误的「导入 X」quickfix */
+  await writeFile(join(dir, 'd.php'), "<?php\nnamespace App;\n// class Ghost {}\n$label = 'class Phantom';\nclass Real {}\n")
   let peak = 0
   let active = 0
   let opens = 0
@@ -251,6 +254,7 @@ const mockG = () => ({
     join,
     Buffer,
     mapBounded,
+    maskNonCode,
   })
   const classIndex = vm.runInNewContext(`(${extractUntil(assistSrc, 'async function classIndex(root)', '/* ── 文本工具')})`, ctx)
   const result = await classIndex(dir)
@@ -259,9 +263,11 @@ const mockG = () => ({
     Iface: { fqcn: 'App\\Iface', namespace: 'App', path: 'a.php' },
     Beta: { fqcn: 'App\\Sub\\Beta', namespace: 'App\\Sub', path: 'b.php' },
     Color: { fqcn: 'Zed\\Color', namespace: 'Zed', path: 'sub/c.php' },
+    Real: { fqcn: 'App\\Real', namespace: 'App', path: 'd.php' },
   }
   const normalized = (map) => JSON.stringify([...map].sort(([a], [b]) => a.localeCompare(b)))
   check('classIndex 输出与串行版等价（含 first-win）', normalized(result) === normalized(new Map(Object.entries(expected))), normalized(result))
+  check('注释/字符串里的 class 不进类索引', !result.has('Ghost') && !result.has('Phantom'), JSON.stringify([...result.keys()]))
   check('classIndex 读取确实并发', peak > 1, `peak=${peak}`)
   check('classIndex 并发有上界', peak <= 8, `peak=${peak}`)
   const opensBefore = opens

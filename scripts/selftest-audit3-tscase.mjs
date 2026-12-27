@@ -24,6 +24,7 @@ function check(name, condition, detail) {
 
 const embeddedSource = readFileSync(new URL('../host/embedded.js', import.meta.url), 'utf8')
 const lintSource = readFileSync(new URL('../host/lint.js', import.meta.url), 'utf8')
+const pathsSource = readFileSync(new URL('../host/paths.js', import.meta.url), 'utf8')
 
 function extractFunction(source, marker) {
   const start = source.indexOf(marker)
@@ -47,7 +48,8 @@ const OTHER = '/proj/src/bar.ts'
 /* embedded.js 的虚拟 TS Host：桩替换 ts API，并捕获 createLanguageService(host) 的 host。 */
 function embeddedHost(useCaseSensitiveFileNames) {
   const source = extractFunction(embeddedSource, 'function createTsEntry(')
-  const inside = extractFunction(embeddedSource, 'function inside(')
+  /* 边界判定已收敛到 host/paths.js（嵌入/诊断/资源/LSP/TS 定义共用） */
+  const inside = extractFunction(pathsSource, 'function inside(')
   const disk = new Map([[LOWER, DISK_STALE], [OTHER, DISK_OTHER]])
   const read = (file) => disk.get(pathResolve(file)) ?? disk.get(pathResolve(file).toLowerCase())
   const ts = {

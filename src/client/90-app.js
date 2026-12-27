@@ -1759,8 +1759,9 @@ G.IdeApp = function IdeApp(props) {
     const tab = tabsRef.current.find((item) => item !== null && item.path === path)
     if (tab === undefined) return false
     if (tab.external === true) return false
-    /* 合并视图只能通过 saveMergeTab 显式确认写盘，自动保存/切项目都不能替用户合并 */
-    if (tab.kind === 'diff' && tab.diff?.merge === true) return false
+    /* diff 标签只有工作树视图（可编辑右侧）能写盘；暂存区只读、对比/合并各有自己的保存路径，
+       自动保存或「插入代码」把它们标脏时绝不能拿标签内容覆盖工作区文件。 */
+    if (tab.kind === 'diff' && (tab.diff?.merge === true || tab.diff?.compare === true || tab.diff?.editable !== true)) return false
     const identity = tab.identity
     const sameTab = () => G.projectRoot === root
       && sessionGenerationRef.current === generation
@@ -1925,6 +1926,11 @@ G.IdeApp = function IdeApp(props) {
     /* 保存冲突产生的合并视图：只走显式合并保存，不跑整理/自检，也不让自动保存替用户写盘 */
     if (tab.kind === 'diff' && tab.diff?.merge === true) {
       void saveMergeTab(path)
+      return
+    }
+    /* diff 标签按视图路由：对比/合并各有自己的写盘路径，工作树视图才写文件正文 */
+    if (tab.kind === 'diff' && tab.diff?.compare === true) {
+      void saveCompareRef.current?.(path)
       return
     }
     /* 对比标签、外部只读标签、Graph 标签都不进流水线：它们没有「磁盘文件」这一侧 */
@@ -3161,6 +3167,15 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [openExternalTab])
 
+  /* 卸载时清掉所有自动保存计时器（放在自动保存 effect 之前，不夹在它与依赖注释之间）。 */
+  useEffect(() => {
+    const timers = autoSaveTimersRef.current
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
+
   /* 自动保存：dirty 后 700ms 静默保存（普通文件 / 工作树 diff / 两文件对比） */
   const saveFileRef = useRef(null)
   const saveFileWithPipelineRef = useRef(null)
@@ -3201,10 +3216,8 @@ G.IdeApp = function IdeApp(props) {
     for (const path of [...pipelineErrorCursorRef.current.keys()]) {
       if (tabs.every((item) => item === null || item === undefined || item.path !== path)) pipelineErrorCursorRef.current.delete(path)
     }
-    return () => {
-      for (const timer of timers.values()) window.clearTimeout(timer)
-      timers.clear()
-    }
+    /* 不在每次 tabs 变化时清空全部计时器：effect 体只为新脏标签建 timer，这里清空会把别的脏标签
+       刚建立的 700ms 计时器一起重置（持续编辑 B 就能无限推迟 A 的自动保存）。清理放在卸载时。 */
   }, [tabs, pipelinePrefs.format, pipelinePrefs.lint, pipelinePrefs.auto])
 
   /* 关窗/刷新前的最后一道保险：把仍脏的缓冲尽力写盘。

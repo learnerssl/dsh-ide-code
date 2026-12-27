@@ -91,12 +91,20 @@ export function invalidArgument(field) {
 export async function readBody(req, limit = 8 * 1024 * 1024) {
   const chunks = []
   let size = 0
+  let tooLarge = false
   for await (const chunk of req) {
+    /* 超限不 break：中断 for-await 会销毁请求流，之后 413 写不回去（客户端只见连接断开）。
+       停止收集但继续排空到请求结束，再统一抛错。 */
+    if (tooLarge) continue
     const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     size += value.length
-    if (size > limit) throw new ApiError('too-large', '请求体过大', 413)
+    if (size > limit) {
+      tooLarge = true
+      continue
+    }
     chunks.push(value)
   }
+  if (tooLarge) throw new ApiError('too-large', '请求体过大', 413)
   const text = Buffer.concat(chunks).toString('utf8')
   if (text.trim() === '') return {}
   let value
@@ -155,7 +163,8 @@ export function rejectionOf(connection, req) {
       // DSH 0.3.0-rc.1 实测：外部插件调用 admit 必抛 without-inject。降级为不重复鉴权。
       admitUsable = false
       hostLog('auth', 'admit-unusable', error instanceof Error ? error.message : String(error))
-      return undefined
+      /* 降级后仍先试宿主提供的 requestRejection，只有它也不可用才放行，别让一次失败永久失去第二道防线。 */
+      return typeof connection.requestRejection === 'function' ? connection.requestRejection(req) : undefined
     }
     if (admission === undefined || admission === null) {
       hostLog('auth', 'admit-undefined')

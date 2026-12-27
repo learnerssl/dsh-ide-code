@@ -16,6 +16,8 @@ import { runCommand as run } from './process-utils.js'
 const MAX_BUFFER = 32 * 1024 * 1024
 const MAX_DIFF_BYTES = 512 * 1024
 const MAX_TURNS = 10
+/* active 回合超过该时长视为崩溃残留（正常回合远短于此），12h 后允许新回合覆盖。 */
+const STALE_ACTIVE_MS = 12 * 60 * 60 * 1000
 /* 快照上限：更大的文件不读盘、不落 blob。整读超大文件会撑爆宿主内存，还会在 10 份
    manifest 生命周期内把内容重复写到磁盘；oversize 条目让 diff 明确「太大无法预览」，
    撤销走 baselineUnsupportedEntry 的保守拒绝。 */
@@ -671,7 +673,16 @@ function newTurnId() {
 
 async function beginLocked(root, sessionId) {
   const active = await readActive(root, sessionId)
-  if (active !== null) return { active: true, turn: publicSummary(active, true) }
+  if (active !== null) {
+    /* 进程崩溃/被强杀时收尾代码不会执行，active 清单会永久残留，之后每次 begin 都直接复用同一个
+       回合、changed 永远算不出、撤销永远 busy。超过 12h 视为死回合：它的快照已无意义，丢弃后开新回合。 */
+    if (Date.now() - (Number(active.startedAt) || 0) > STALE_ACTIVE_MS) {
+      await rm(manifestPath(root, active.turnId), { force: true })
+      await clearActive(root, sessionId)
+    } else {
+      return { active: true, turn: publicSummary(active, true) }
+    }
+  }
   const baseline = await snapshotWorkspace(root)
   const manifest = {
     turnId: newTurnId(),

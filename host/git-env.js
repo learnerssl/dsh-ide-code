@@ -13,6 +13,8 @@ const GIT_REDIRECT_KEYS = [
   'GIT_NAMESPACE', 'GIT_PREFIX',
   /* GIT_CONFIG* 可注入 core.worktree/index 配置；GIT_ASKPASS 会绕过 GIT_TERMINAL_PROMPT=0 拉弹窗。 */
   'GIT_CONFIG', 'GIT_CONFIG_COUNT', 'GIT_ASKPASS',
+  /* 仓库发现边界也能改变 rev-parse --show-toplevel 的结果，把真实仓库误判成非仓库。 */
+  'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM',
 ]
 
 export function gitEnv() {

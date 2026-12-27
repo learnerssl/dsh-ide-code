@@ -11,7 +11,8 @@ import { readFile, realpath } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { inside } from './paths.js'
 
 import { ESLint } from 'eslint'
 import ts from 'typescript'
@@ -54,11 +55,6 @@ const GLOBALS_TEXT = [
 
 function canonical(file) {
   return resolve(file)
-}
-
-function inside(root, target) {
-  const rel = relative(root, target)
-  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
 }
 
 function severityOf(category) {

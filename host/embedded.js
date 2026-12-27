@@ -19,26 +19,13 @@
  */
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { realpathSync } from 'node:fs'
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, relative, resolve } from 'node:path'
+import { inside, safeReal } from './paths.js'
 
 import ts from 'typescript'
 
 import { ApiError, badRequest, missingArgument } from './context.js'
 import { kindAt, markupBlocks, maskOf, normalizeScriptLang, segmentsOf } from './segments.js'
-
-function inside(root, target) {
-  const rel = relative(root, target)
-  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
-}
-
-function safeReal(path) {
-  try {
-    return realpathSync.native(path)
-  } catch {
-    return undefined
-  }
-}
 
 /* host/*.js 是带 `?ide-xxx=<mtime>` 动态 import 的，import.meta.url 会带 query。
    createRequire 只接受干净的路径，这里先把 query 去掉。 */

@@ -1008,9 +1008,9 @@ export function register(router, env) {
      * 抛 TypeError 后落到 500 的 Node 参数报错文案，客户端也拿不到 missing-argument。 */
     if (typeof body?.path !== 'string' || body.path === '') throw missingArgument('path')
     const root = await projectOf(env, body)
-    const result = await withWriteLock(root, body.path, () => writeProjectFile(root, body))
     /* 回合进行中用户亲自保存：让 turns 记进 userPaths，撤销该回合时不覆盖这次编辑。
-       必须在路径写锁释放之后调用（turns 取 root 锁，而撤销是 root 锁→路径写锁，持锁调用会锁序反转）。 */
+       必须在路径写锁之前调用：turns 取 root 锁，撤销是 root 锁→路径写锁；先记再写保持同序，且回合收尾
+       立刻看到该路径。若放在写锁之后（旧实现），持路径锁再取 root 锁即为锁序反转。 */
     if (env.turns !== null && typeof env.turns === 'object' && typeof env.turns.noteUserWrite === 'function') {
       /* 必须传规范相对路径：body.path 可能带 ./ 或 Win 反斜杠，noteUserWrite 会静默拒绝。 */
       const canonical = await resolveProjectPath(root, body.path).catch(async (error) => {
@@ -1021,7 +1021,7 @@ export function register(router, env) {
         await env.turns.noteUserWrite(root, relativePath(root, canonical)).catch(() => undefined)
       }
     }
-    return result
+    return await withWriteLock(root, body.path, () => writeProjectFile(root, body))
   })
 
   router.method('fs.create', async (body) => {

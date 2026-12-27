@@ -79,7 +79,7 @@ const format = read('host/format.js');
 // 10. LSP openDocument 校验 realpath
 {
   const part = slice(lsp, 'async function openDocument', 'if (typeof body.content');
-  check('LSP openDocument：校验解析软链后的真实路径', part.includes('realpathSync(absolute)'));
+  check('LSP openDocument：校验解析软链后的真实路径', part.includes('safeReal(absolute)'));
 }
 // 11. lint diagnose 校验 realpath
 {

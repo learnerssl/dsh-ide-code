@@ -298,7 +298,9 @@ function isMissingGitRefError(error, rev) {
 function isMissingShowError(error, ref, gitPath) {
   if (!(error instanceof ApiError) || error.code !== 'git-failed') return false
   const firstLine = typeof error.message === 'string' ? error.message.split('\n')[0].trim() : ''
-  const rev = ref.slice(0, ref.lastIndexOf(':'))
+  /* 按第一个冒号切：路径本身可以含冒号（12:30.log），lastIndexOf 会把版本标签算成 HEAD:12。 */
+  const colon = ref.indexOf(':')
+  const rev = colon >= 0 ? ref.slice(0, colon) : ref
   const labels = rev === '' ? ['index'] : [rev]
   const missingPath = labels.some((label) => (
     firstLine === `fatal: path '${gitPath}' does not exist in '${label}'` ||
@@ -634,6 +636,12 @@ async function repoContext(env, body) {
     } else {
       throw badRequest('repo 不在当前工作区内')
     }
+  } else {
+    /* rev-parse 失败（超时/权限/负缓存）时不能直接把候选目录当仓库根：
+       软链目录可能指向工作区外的仓库，add/discard 会在外部仓库写 index 或删文件。 */
+    const realBase = await realpath(base).catch(() => base)
+    const realCandidate = await realpath(candidate).catch(() => candidate)
+    if (!within(realBase, realCandidate)) throw badRequest('repo 不在当前工作区内')
   }
   if (inside && apiBase === base) project.isGit = true
   return { project, root, apiBase, prefix, isGit: inside }
@@ -698,7 +706,8 @@ export function register(router, env) {
     const ctx = await repoContext(env, body)
     const paths = toGitPaths(ctx, body)
     for (const gitPath of paths) await assertNoEmbeddedRepo(ctx.root, gitPath)
-    await git(ctx.root, ['add', '--', ...paths.map(literal)])
+    /* 大仓库/慢盘 add 可能超过默认 30s；SIGKILL 会留下 index.lock 卡住后续写操作，写操作给更宽时限。 */
+    await git(ctx.root, ['add', '--', ...paths.map(literal)], 120_000)
     return { ok: true }
   })
 
@@ -797,7 +806,7 @@ export function register(router, env) {
       if (mergeHead === '') throw new ApiError('nothing-staged', '没有已暂存的改动：请先在「未暂存」里点 + 暂存，或点击「全部暂存」后再提交', 400)
     }
     await assertNoConflictMarkers(ctx)
-    const stdout = await git(ctx.root, ['commit', '-m', body.message])
+    const stdout = await git(ctx.root, ['commit', '-m', body.message], 120_000)
     return { ok: true, output: stdout.trim().slice(0, 4000) }
   })
 
@@ -810,7 +819,7 @@ export function register(router, env) {
     await assertNoConflictMarkers(ctx)
     const message = typeof body.message === 'string' ? body.message.trim() : ''
     const args = message === '' ? ['commit', '--amend', '--no-edit'] : ['commit', '--amend', '-m', message]
-    const stdout = await git(ctx.root, args)
+    const stdout = await git(ctx.root, args, 120_000)
     return { ok: true, output: stdout.trim().slice(0, 4000) }
   })
 

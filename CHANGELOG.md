@@ -19,6 +19,15 @@
 - **客户端**：终端面板未挂载时攒的输出超过 512KB 改为退到最近的换行再截，保留段不再从半截 CSI 开始（花屏/丢 prompt）。
 - **Host**：`fs.upload` 先写同目录临时文件再硬链接到最终名，同名冲突与中断不再在资源树里留下「名字正常、内容截断」的半截文件；不支持硬链接的文件系统回退到锁内判空 + rename。
 - **客户端**：`G.stream` 失败响应分支补 `finish()` / `body.cancel()` / `abort()`，会话事件流失败后也能按契约触发重连；重连前先断旧流，不再每轮泄漏一个连接。
+- **客户端**：AI「插入到编辑器」按可见视图路由：diff 标签下写入右侧可编辑面板，暂存区/对比/合并视图直接拒绝并提示。此前写入隐藏主编辑器里挂的 diff 模型，自动保存随后用索引内容覆盖工作区文件（未暂存改动整段丢失）。
+- **客户端**：`saveFile` 的 diff 白名单收紧到「仅工作树可编辑视图」；自动保存计时器不再在每次 `tabs` 变化时清空全部 timer（持续编辑别的标签会无限推迟脏标签落盘），清理改到卸载时。
+- **客户端**：终端输入按 64KiB 切片串行发送，粘贴大段文本不再因 Host 单帧 1MB 上限被整段丢弃；回放窗口改为「下一帧实时输出」结束，慢链路下不再把 xterm 协议应答漏给 shell；`terminal.list` 失败后补建会话让排队命令被 drain。
+- **Host**：外部语言服务子进程的 `PATH` 改用 `resolveExecutable` 的同一份目录表（homebrew/go/cargo/dotnet），jdtls、rust-analyzer 等内部再找工具链不再失败；`realpath` 失败按词法根继续（项目目录被删不再 500）；懒装加 `--no-save --no-package-lock`，运行期不再改写插件 `package.json`/锁文件。
+- **Host**：`host/paths.js` 收敛五处重复的 `inside()`（`lsp`/`embedded`/`lint`/`assets`/`ts-definition`）与 `safeReal`，边界判定单一实现；保持词法比较（不按平台折叠大小写），真实路径校验仍由调用方 realpath 复核。
+- **Host**：`git` 缺路径解析按第一个冒号切分（路径含冒号不再误判 400）；`rev-parse` 失败的兜底分支补 realpath 包含校验（软链目录不能把写操作带到工作区外）；`add`/`commit`/`amend` 超时放宽到 120s；`GIT_CEILING_DIRECTORIES`/`GIT_DISCOVERY_ACROSS_FILESYSTEM` 进剔除表。
+- **Host**：请求体超限改为排空后再回 413（不再中止流导致客户端只看到连接断开）；`admit` 不可用时仍尝试宿主的 `requestRejection`；`fs.write` 的 `noteUserWrite` 前移到路径写锁之前（锁序 root→path 一致）；`active` 回合超过 12h 视为崩溃残留可被新回合覆盖；日志文件用 `O_NONBLOCK` + `fstat.isFile()` 挡 FIFO 阻塞。
+- **Host**：`classIndex` 先跑 `maskNonCode` 再扫类声明，注释/字符串里的 `class X` 不再生成错误的「导入 X」快速修件。
+- **测试/文档**：`sync-language-docs.mjs --check` 接入 `npm test` 首位，README 矩阵过期会红；README 手写段「随包安装的 Pyright 与 Intelephense」改为懒装描述；`classIndex` 新增「注释/字符串 class 不进索引」用例。
 
 ### 可维护性
 

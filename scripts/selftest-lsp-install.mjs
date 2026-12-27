@@ -83,7 +83,7 @@ try {
 }
 check('失败抛出 ApiError 且 code 为 lsp-install-failed', thrown?.name === 'ApiError' && thrown?.code === 'lsp-install-failed', JSON.stringify({ name: thrown?.name, code: thrown?.code }))
 check('对外消息是单行短句（多行 npm 原文只进日志）', typeof thrown?.message === 'string' && thrown.message.includes('\n') === false, JSON.stringify(thrown?.message))
-check('消息给出手动安装命令与日志路径', thrown?.message.includes('npm install --prefix ') && thrown?.message.includes(' intelephense') === true && thrown?.message.includes('ide-host.log') === true, JSON.stringify(thrown?.message))
+check('消息给出手动安装命令与日志路径', thrown?.message.includes('npm install --no-save --no-package-lock --prefix ') && thrown?.message.includes(' intelephense') === true && thrown?.message.includes('ide-host.log') === true, JSON.stringify(thrown?.message))
 check('HTTP 状态为 503', thrown?.status === 503, String(thrown?.status))
 
 /* ── 3) 装完仍找不到入口 ───────────────────────────────────────────────── */

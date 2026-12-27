@@ -681,15 +681,22 @@ function IdeTerminalView(props) {
       }
     }
 
+    /* Host 单帧上限 1MB，超限整帧丢弃。粘贴的大段文本按 64KiB 切片串行发送，
+       顺序由 inputChain 保证；只有某一帧被拒时才提示（前面已送达的不会丢）。 */
     const postInput = (data) => {
       if (typeof data !== 'string' || data === '') return
       const body = { root: root === null ? '' : root, id: terminalId, data }
       inputChain = inputChain
-        .then(() => G.api('terminal.input', body))
-        .then((result) => {
-          /* Host 超过 1MB 上限会整帧丢弃；返回 ok:false 时不能当作已送达 */
-          if (result !== null && typeof result === 'object' && result.ok === false) setNoticeSafe(t('terminal.inputTooLarge'))
+        .then(async () => {
+          for (let offset = 0; offset < data.length; offset += 64 * 1024) {
+            const result = await G.api('terminal.input', { ...body, data: data.slice(offset, offset + 64 * 1024) })
+            if (result !== null && typeof result === 'object' && result.ok === false) {
+              setNoticeSafe(t('terminal.inputTooLarge'))
+              return
+            }
+          }
         })
+
         .catch((error) => {
           ideTermDebug('terminal-io', `input-failed ${G.errorText(error)}`)
           /* 失败输入不重发：Host 可能已收到只是响应丢失，重发会重复；且后续按键可能已成功，
@@ -790,6 +797,15 @@ function IdeTerminalView(props) {
             /* replay 期间 onResize 被丢弃，结束时补发当前尺寸 */
             sendCurrentSize()
           }, 600)
+        } else if (replaying === true) {
+          /* 回放是单帧，但慢链路/分帧下间隔可能超过 600ms；一旦来的是实时输出就此结束窗口，
+             按「计时器到点」判断会在两帧之间把 onData 应答放给 shell。 */
+          if (replayTimer !== null) {
+            clearTimeout(replayTimer)
+            replayTimer = null
+          }
+          replaying = false
+          sendCurrentSize()
         }
         writeOutput(value.data)
         return
@@ -1851,6 +1867,8 @@ G.TerminalPane = function TerminalPane(props) {
         restoringRef.current = false
         setRestoring(false)
         setError(G.errorText(listError))
+        /* 列表失败后没有存活 channel，队列里的命令会一直滞留；补建一个终端让它 drain。 */
+        if (pendingInputRef.current.length > 0) void createSession(generation)
       }
     })()
     return undefined
