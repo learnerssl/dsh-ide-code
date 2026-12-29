@@ -137,7 +137,7 @@ export { configSignature }`
   const writeStart = fsHost.indexOf("router.method('fs.write'")
   const writeBody = fsHost.slice(writeStart, fsHost.indexOf("\n  router.method(", writeStart + 20))
   check('fs.write 失败回滚 dropUserWrite', writeBody.includes('dropUserWrite') && writeBody.includes('catch'))
-  check('turns 导出并注册 dropUserWrite', /export async function dropUserWrite/.test(turns) && /env\.turns = \{ noteUserWrite, dropUserWrite \}/.test(turns))
+  check('turns 导出并注册 dropUserWrite', /export async function dropUserWrite/.test(turns) && /env\.turns = \{ noteUserWrite, dropUserWrite/.test(turns))
 
   /* ── 5. Monaco 主题按槽位复用，客户端替换只保存本次范围、多引用逐个插入 ── */
   console.log('client fixes')

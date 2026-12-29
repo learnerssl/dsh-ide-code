@@ -1023,6 +1023,17 @@ export async function noteUserWrite(root, path) {
   })
 }
 
+/** 该仓库是否有进行中的 AI 回合；改工作树前的 Git 操作据此拒绝，避免把用户操作记成 AI 改动后被撤销覆盖。 */
+export async function hasActiveTurn(root) {
+  if (typeof root !== 'string' || root === '') return false
+  let active = false
+  await withLock(root, async () => {
+    const manifests = await listManifests(root)
+    active = manifests.some((manifest) => manifest.status === 'active')
+  })
+  return active
+}
+
 /**
  * noteUserWrite 必须在路径写锁之前登记（锁序：root 锁 → 路径锁），保存本身失败时这里把路径撤出登记，
  * 否则撤销会因为一条并不存在的「用户改动」错误拒绝。只删精确路径，目录级登记不动。
@@ -1046,7 +1057,7 @@ export function register(router, env) {
   const projectRoot = (body) => env.projects.ensure(body?.root).root
 
   /* fs.write 在用户保存成功后回调这里；env 是跨模块唯一入口，避免 fs.js 静态 import 出第二份模块状态。 */
-  env.turns = { noteUserWrite, dropUserWrite }
+  env.turns = { noteUserWrite, dropUserWrite, hasActiveTurn }
 
   router.method('ai.turnBegin', async (body) => {
     const root = projectRoot(body)

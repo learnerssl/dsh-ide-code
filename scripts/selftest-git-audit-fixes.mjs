@@ -74,7 +74,10 @@ const oldUserProfile = process.env.USERPROFILE
 try {
   const projects = new ProjectRegistry()
   const router = makeRouter()
-  git.register(router, { projects })
+  /* AI 回合进行中时，改工作树的 Git 操作必须被拒绝（见 host/git.js assertNoActiveTurn）。 */
+  const turnsState = { active: false }
+  const env = { projects, turns: { hasActiveTurn: async () => turnsState.active } }
+  git.register(router, env)
 
   /* ── 1. 无上游时 push 远端优先级：pushRemote > remote.pushDefault > branch.remote > origin ── */
   console.log('git.push push-remote priority')
@@ -456,6 +459,21 @@ try {
       && runGit(stagedRoot, ['diff', '--cached', '--name-only']) === '',
     stagedDiscard.error?.message ?? JSON.stringify(stagedDiscard.value),
   )
+/* ── AI 回合进行中拒绝还原/切分支/弹 stash ── */
+{
+  const root = join(temp, 'turn-guard')
+  const branch = initRepo(root)
+  await projects.open(root)
+  turnsState.active = true
+  const blocked = await caught(call(router, 'git.checkout', { root, branch: 'no-such-branch' }, env))
+  check('AI 回合进行中拒绝切换分支', blocked !== null && blocked.code === 'turn-active')
+  const popped = await caught(call(router, 'git.stashPop', { root, ref: 'stash@{0}' }, env))
+  check('AI 回合进行中拒绝弹出暂存', popped !== null && popped.code === 'turn-active')
+  turnsState.active = false
+  const allowed = await caught(call(router, 'git.checkout', { root, branch }, env))
+  check('无进行中回合时切分支不被互斥拦截', allowed === null || allowed.code !== 'turn-active')
+}
+
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

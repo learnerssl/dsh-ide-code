@@ -28,7 +28,8 @@ import { resolveExecutable, runCommand } from './process-utils.js'
  * 只在 Git 项目用：文件清单来自 git ls-files，两者忽略规则一致。
  */
 async function rgMatchedFiles(root, query, { caseSensitive, regex }, timeout) {
-  const rg = resolveExecutable('rg', root)
+  /* 不查项目 node_modules/.bin：不可信仓库自带的 rg 不能在搜索时被执行 */
+  const rg = resolveExecutable('rg')
   if (rg === '') return null
   /* 末尾显式给 `.`：execFile 的 stdin 是管道，不给路径时 rg 会去搜空的 stdin 而不是项目。
      --follow 与 JS 复核一致（项目内软链按其真实目标读取，越界的由 resolveRealInside 丢掉）；
