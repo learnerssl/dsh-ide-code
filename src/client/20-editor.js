@@ -2748,7 +2748,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     const previewUrl = previewKind === null ? null : G.projectAssetUrl(root, activeTab.path, activeTab.revision)
     const markdownActive = activeTab !== null && !activeIsDiff && activeTab.binary !== true && G.markdown.isMarkdownPath(activeTab.path)
     const editableActiveTab =
-      activeTab !== null && activeTab.kind !== 'diff' && activeTab.binary !== true && activeTab.tooLarge !== true ? activeTab : null
+      activeTab !== null && activeTab.kind !== 'diff' && activeTab.binary !== true && activeTab.tooLarge !== true && activeTab.notUtf8 !== true ? activeTab : null
 
     const rootRef = useRef(null) /* 外层容器（键盘保存监听挂这里） */
     const hostRef = useRef(null) /* Monaco 挂载点 */
@@ -2836,6 +2836,10 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     useEffect(() => {
       activePathRef.current = activePath
     }, [activePath])
+    const activeTabRef = useRef(null)
+    useEffect(() => {
+      activeTabRef.current = activeTab
+    }, [activeTab])
     useEffect(() => {
       setMarkdownPreview(false)
     }, [activePath])
@@ -2861,6 +2865,15 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         }
       }
       if (model !== null && model !== undefined && typeof model.isDisposed === 'function' && model.isDisposed() !== true) {
+        /* file:// model 的 marker 不随 dispose 消失，必须在销毁前显式清掉，否则问题面板残留到下次发布。 */
+        const monaco = monacoRef.current
+        if (monaco !== null && monaco !== undefined) {
+          try {
+            monaco.editor.setModelMarkers(model, 'ide-ts', [])
+          } catch {
+            /* ignore */
+          }
+        }
         try {
           model.dispose()
         } catch (error) {
@@ -2952,6 +2965,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         } else if (view.main === true) {
           editor = editorRef.current
         }
+      }
+      const active = activeTabRef.current
+      if (active !== null && (active.external === true || active.notUtf8 === true || active.binary === true || active.tooLarge === true)) {
+        if (typeof G.refToast === 'function') G.refToast(G.t('editor.insertReadOnly'), 'err')
+        return
       }
       const insertInto = (target, requireModel) => {
         const model = target.getModel()
@@ -4309,7 +4327,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       const editableTabs = []
       for (const tab of tabs) {
         if (tab === null || typeof tab !== 'object' || typeof tab.path !== 'string') continue
-        if (tab.binary === true || tab.tooLarge === true) continue
+        if (tab.binary === true || tab.tooLarge === true || tab.notUtf8 === true) continue
         editableTabs.push(tab)
       }
       const editablePaths = new Set(editableTabs.map((tab) => tab.path))
@@ -4360,7 +4378,6 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         }
         const knownContent = lastPropContentRef.current.get(tab.path)
         if (knownContent !== content) {
-          lastPropContentRef.current.set(tab.path, content)
           if (model.getValue() !== content) {
             /* 用户在编辑器里持续输入时，App 的 tabs 状态可能落后（内容缓冲/React 批处理）。
                如果当前 model 正好还是上次上报的内容，说明这是「状态落后」而不是外部修改，
@@ -4369,14 +4386,17 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             const modelValue = model.getValue()
             const modelMatchesKnown = knownContent === undefined || knownContent === null || knownContent === modelValue
             const focused = typeof editor.hasTextFocus === 'function' ? editor.hasTextFocus() : false
-            if (!(focused && modelMatchesKnown)) {
+            if (focused !== true || modelMatchesKnown) {
               suppressChangeRef.current = true
               try {
                 model.setValue(content)
               } finally {
                 suppressChangeRef.current = false
               }
+              lastPropContentRef.current.set(tab.path, content)
             }
+          } else {
+            lastPropContentRef.current.set(tab.path, content)
           }
         }
       }
@@ -4626,7 +4646,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             })
             dom.appendChild(button)
           }
-          if (typeof propsRef.current.onDiffStageHunk === 'function') {
+          if (typeof propsRef.current.onDiffStageHunk === 'function' && (tab.diff.editable === true || stagedView)) {
             addButton('stage', G.t(stagedView ? 'diff.unstageHunk' : 'diff.stageHunk'), false)
           }
           /* 暂存区视图的「放弃」就是取消暂存，已有前一个按钮；只在工作树视图提供真正丢弃 */

@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+/**
+ * 第十六轮全功能深度审计回归断言。
+ * 只锁本轮审计确认必须保留的边界，不复述实现细节。
+ * 用法：node scripts/selftest-deep-audit-r16.mjs
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const read = (p) => readFileSync(join(ROOT, p), 'utf8')
+
+let passed = 0
+let failed = 0
+function check(name, cond, detail) {
+  if (cond) { passed += 1; console.log(`  ok   ${name}`) }
+  else { failed += 1; console.error(`  FAIL ${name}${detail === undefined ? '' : ` — ${detail}`}`) }
+}
+
+const lsp = read('host/lsp.js')
+/* 自动启动只查 PATH，仓库 node_modules/.bin 要显式 override.command 才用 */
+check('LSP 自动启动不搜索项目本地二进制', lsp.includes("resolveExecutable(command, override?.command ? root : '')"))
+check('LSP terminate 等待进程退出有 5s 上限', lsp.includes('Promise.race([session.exited'))
+check('LSP indexing waiter 完成时从等待列表摘除', lsp.includes('this.indexingWaiters.splice(index, 1)'))
+check('LSP rpc 已关闭的会话摘除后收尾进程', lsp.includes('void terminateSession(existing)'))
+/* P1003 的整词匹配不能用 \b：$a / Foo\Bar 的首尾不是词边界 */
+check('P1003 假阳性过滤按标识符字符集定界', lsp.includes('(?<![A-Za-z0-9_$'))
+
+const term = read('host/terminal.js')
+check('插件卸载时回收全部 PTY', term.includes("env.ctx.effect(() => () => {") && term.includes('disposeTerminalsForRoot(root)'))
+check('无 effect 的测试桩不炸注册', term.includes("typeof env.ctx.effect === 'function'"))
+
+const editor = read('src/client/20-editor.js')
+check('正在输入且 model 已偏离快照时不回灌 tabs 内容', editor.includes('focused !== true || modelMatchesKnown'))
+check('非 UTF-8 标签不建可编辑 model', editor.includes('tab.notUtf8 === true) continue') && editor.includes("activeTab.notUtf8 !== true ? activeTab : null"))
+check('插入代码前拦截只读标签', editor.includes("active.external === true || active.notUtf8 === true") && editor.includes("G.t('editor.insertReadOnly')"))
+check('销毁 model 前清 file:// marker', editor.includes("setModelMarkers(model, 'ide-ts', [])"))
+check('只读 diff 不显示暂存按钮', editor.includes("(tab.diff.editable === true || stagedView)"))
+
+const terminal = read('src/client/30-terminal.js')
+check('大段粘贴不拆 UTF-16 代理对', terminal.includes('code >= 0xdc00 && code <= 0xdfff') && terminal.includes('data.slice(offset, end)'))
+
+const app = read('src/client/90-app.js')
+check('卸载 IDE 时复位项目根', app.includes('useEffect(() => () => { G.projectRoot = null }, [])'))
+check('创建工作区先打开成功再切工作区', app.indexOf('await openProjectPath(created.path)') !== -1)
+
+const main = read('src/client/99-main.js')
+check('open.watch 失败累计后放弃并提示', main.includes('G.openWatchRetries') && main.includes("G.t('openWith.openFailed')"))
+
+if (failed > 0) {
+  console.error(`deep-audit-r16: ${failed} 项失败`)
+  process.exit(1)
+}
+console.log(`deep-audit-r16: ${passed} 项通过`)

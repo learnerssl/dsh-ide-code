@@ -71,8 +71,9 @@ G.IdeApp = function IdeApp(props) {
   sessionWorkspaceMismatchRef.current = sessionWorkspaceMismatch
   /* 拖拽/粘贴模块没有 React 状态可读，用单向只读桥接同一判定，避免绕过 workspaceMismatch 守卫 */
   G.ideRefWorkspaceMismatch = sessionWorkspaceMismatch === true
-  /* IDE 卸载后经典模式仍在用这个全局；不复位会让引用插入一直被误判为跨工作区。 */
+  /* IDE 卸载后经典模式仍在用这些全局；不复位会让引用插入判成跨工作区，或按已关闭项目根解析路径。 */
   useEffect(() => () => { G.ideRefWorkspaceMismatch = false }, [])
+  useEffect(() => () => { G.projectRoot = null }, [])
   /* 只列出「当前工作区」的会话：经典模式里会话归属工作区，切换工作区后历史应隔离 */
   const recentSessions = useMemo(() => {
     const root = typeof project?.root === 'string' ? project.root : ''
@@ -2902,9 +2903,11 @@ G.IdeApp = function IdeApp(props) {
     const tab = (tabsRef.current ?? []).find((item) => item.path === path)
     const diff = tab?.diff
     if (diff === null || diff === undefined || typeof diff.gitPath !== 'string' || typeof diff.gitRepoRel !== 'string') return
+    const root = project.root
+    const generation = sessionGenerationRef.current
     const repoRoot = typeof diff.gitRepo === 'string' && diff.gitRepo !== '' ? diff.gitRepo : undefined
     const change = { path: diff.gitPath, staged: diff.staged === true, repo: repoRoot, repoRel: diff.gitRepoRel }
-    const gitBody = repoRoot !== undefined ? { root: project.root, repo: repoRoot } : { root: project.root }
+    const gitBody = repoRoot !== undefined ? { root, repo: repoRoot } : { root }
     /* 工作树一侧可能还有刚输入、未到自动保存时点的内容：先落盘再用 git 自己的 diff 校验 hunk，避免刷新时丢字 */
     if (diff.editable === true && hasEditorBuffer(path)) {
       try {
@@ -2927,6 +2930,8 @@ G.IdeApp = function IdeApp(props) {
     } catch (error) {
       message = G.errorText(error)
     }
+    /* 往返期间切了项目：暂存已落在旧 root，新项目不再刷新/打开旧 diff。 */
+    if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
     setGitRefreshToken((token) => token + 1)
     void refreshGit()
     try {
@@ -2944,9 +2949,11 @@ G.IdeApp = function IdeApp(props) {
     const diff = tab?.diff
     if (diff === null || diff === undefined || typeof diff.gitPath !== 'string' || typeof diff.gitRepoRel !== 'string') return
     if (window.confirm(G.t('diff.discardHunkConfirm')) !== true) return
+    const root = project.root
+    const generation = sessionGenerationRef.current
     const repoRoot = typeof diff.gitRepo === 'string' && diff.gitRepo !== '' ? diff.gitRepo : undefined
     const change = { path: diff.gitPath, staged: diff.staged === true, repo: repoRoot, repoRel: diff.gitRepoRel }
-    const gitBody = repoRoot !== undefined ? { root: project.root, repo: repoRoot } : { root: project.root }
+    const gitBody = repoRoot !== undefined ? { root, repo: repoRoot } : { root }
     /* 尚未落盘的输入必须先写盘，后续 git diff 才能拿到与按钮一致的 hunk；保存失败就不丢弃 */
     if (diff.editable === true && hasEditorBuffer(path)) {
       try {
@@ -2968,6 +2975,8 @@ G.IdeApp = function IdeApp(props) {
     } catch (error) {
       message = G.errorText(error)
     }
+    /* 往返期间切了项目：git 写已经落在用户确认过的旧 root，但后续缓冲区/刷新属于新项目，一律不动。 */
+    if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
     if (message === '') dropEditorBuffer(path)
     setGitRefreshToken((token) => token + 1)
     void refreshGit()
@@ -3745,6 +3754,8 @@ G.IdeApp = function IdeApp(props) {
         try { await G.api('git.worktreeRemove', { root: project.root, path: created.path }) } catch { /* 留给隔离工作区列表清理 */ }
         throw error
       }
+      /* 必须先切项目根：切工作区/会话会立刻改变主视图，项目根失败时不会留下会话与工作区已切走、IDE 仍停在旧根的不一致状态。 */
+      await openProjectPath(created.path)
       const id = typeof view?.id === 'string' ? view.id : typeof view?.workspace?.id === 'string' ? view.workspace.id : ''
       if (id !== '' && typeof ui.openWorkspace === 'function') await ui.openWorkspace(id)
       if (id !== '' && typeof ui.startSession === 'function') {
@@ -3754,7 +3765,6 @@ G.IdeApp = function IdeApp(props) {
           /* 新会话失败不影响工作区创建 */
         }
       }
-      await openProjectPath(created.path)
       closeWorkspaceDialog()
       G.refToast(t('worktree.created', { path: created.path }), 'ok')
     } catch (error) {

@@ -486,6 +486,14 @@ export function register(router, env) {
   const sessions = globalStore.sessions
   const pending = globalStore.pending
   let disposed = false
+  /* 插件真正卸载（停用/重装）时收尾所有 PTY：热重载只走 router scope，不会触发这里的 effect，
+     所以正在跑的 shell 不受改 host/*.js 影响。 */
+  if (globalStore.teardownDispose === undefined && typeof env.ctx.effect === 'function') {
+    globalStore.teardownDispose = env.ctx.effect(() => () => {
+      globalStore.teardownDispose = undefined
+      for (const root of [...groups.keys()]) void disposeTerminalsForRoot(root)
+    }, 'dsh-ide-code: terminal teardown')
+  }
 
   const groupFor = (root) => {
     let group = groups.get(root)

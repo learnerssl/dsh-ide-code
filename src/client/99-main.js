@@ -250,6 +250,7 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
   let busy = false
   let queuedPending = null
   let lastToken = ''
+  /* 每个 pending token 的失败重试次数：目标打不开时不能每 3 秒无提示空转，也避免无限重试 */
   let abortStream = null
   let reconnectTimer = 0
   let retryTimer = 0
@@ -306,6 +307,7 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
     const entries = event !== null && event !== undefined && Array.isArray(event.entries) ? event.entries : []
     const token = event !== null && event !== undefined && typeof event.token === 'string' ? event.token : ''
     if (entries.length === 0 || token === '' || token === lastToken) return
+    if (G.openWatchAbandoned?.has(token) === true) return
     if (retryTimer !== 0) {
       window.clearTimeout(retryTimer)
       retryTimer = 0
@@ -317,6 +319,7 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
       const ok = await openEntries(entries)
       if (stopped) return
       if (ok) {
+        G.openWatchRetries?.delete(token)
         const ack = await G.api('open.ack', { token }).catch(() => ({ ok: false }))
         /* ack 失败时 Host 保留 pending 并在重连时重发同 token；此时若先写 lastToken，
            296 行的 token===lastToken 会把重发丢弃，文件永远打不开。仅 ack 成功才记账。 */
@@ -324,7 +327,19 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
         log(`open-with ack token=${token} ok=${ack?.ok === true}`)
         return
       }
+      const retries = (G.openWatchRetries ??= new Map())
+      const retried = (retries.get(token) ?? 0) + 1
+      retries.set(token, retried)
       log(`open-with retry token=${token}`)
+      if (retried >= 6) {
+        /* 连续失败约 18s：清掉待打开入口并明确告知，不能重启后还消费陈旧 token */
+        const abandoned = (G.openWatchAbandoned ??= new Set())
+        abandoned.add(token)
+        if (abandoned.size > 20) abandoned.delete(abandoned.values().next().value)
+        G.pendingOpenEntries = null
+        G.refToast(G.t('openWith.openFailed'), 'err')
+        return
+      }
       if (retryTimer !== 0) window.clearTimeout(retryTimer)
       retryTimer = window.setTimeout(() => {
         retryTimer = 0

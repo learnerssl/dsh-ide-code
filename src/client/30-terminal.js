@@ -689,7 +689,13 @@ function IdeTerminalView(props) {
       inputChain = inputChain
         .then(async () => {
           for (let offset = 0; offset < data.length; offset += 64 * 1024) {
-            const result = await G.api('terminal.input', { ...body, data: data.slice(offset, offset + 64 * 1024) })
+            let end = Math.min(offset + 64 * 1024, data.length)
+            /* 不拆代理对：边界落在 emoji/扩展区汉字中间时，两帧各是一个孤立 UTF-16 码元 */
+            if (end < data.length) {
+              const code = data.charCodeAt(end)
+              if (code >= 0xdc00 && code <= 0xdfff) end -= 1
+            }
+            const result = await G.api('terminal.input', { ...body, data: data.slice(offset, end) })
             if (result !== null && typeof result === 'object' && result.ok === false) {
               setNoticeSafe(t('terminal.inputTooLarge'))
               return

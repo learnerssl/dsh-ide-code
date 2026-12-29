@@ -190,7 +190,9 @@ async function resolveLaunch(language, root, config, allowInstall) {
     return { server, exe: process.execPath, args: [entry, ...argsOf(spec, override, server)], kind: 'bundled', initializationOptions: override?.initializationOptions, settings: override?.settings ?? null }
   }
   const command = override !== null && typeof override.command === 'string' && override.command.trim() !== '' ? override.command : spec.command
-  const exe = resolveExecutable(command, root)
+  /* 自动启动不信任仓库里的 node_modules/.bin：clone 不受信项目再打开文件 = 直接执行仓库内二进制。
+     需要项目本地服务时让用户在设置里显式配置 override.command（走 root 搜索）。 */
+  const exe = resolveExecutable(command, override?.command ? root : '')
   if (exe === '') throw missingServer(language, server, lspConfigPath())
   return { server, exe, args: argsOf(spec, override, server), kind: 'system', initializationOptions: override?.initializationOptions, settings: override?.settings ?? null }
 }
@@ -404,14 +406,17 @@ class JsonRpcClient {
     if (this.indexing !== true) return Promise.resolve(true)
     return new Promise((resolvePromise) => {
       let settled = false
+      const waiter = () => finish(true)
       const finish = (value) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        const index = this.indexingWaiters.indexOf(waiter)
+        if (index !== -1) this.indexingWaiters.splice(index, 1)
         resolvePromise(value)
       }
       const timer = setTimeout(() => finish(false), timeoutMs)
-      this.indexingWaiters.push(() => finish(true))
+      this.indexingWaiters.push(waiter)
     })
   }
 
@@ -618,7 +623,9 @@ function terminateSession(session) {
       /* ignore */
     }
     killProcessTree(session.child)
-    await session.exited
+    /* taskkill 静默失败/进程卡在 IO 时 exited 可能永不 resolve：不能让会话收尾永久挂住，
+       这里超时放行，进程留给宿主退出或后续 kill 兜底。 */
+    await Promise.race([session.exited, new Promise((resolvePromise) => setTimeout(resolvePromise, 5000))])
   })()
   terminating.set(session, task)
   return task
@@ -783,7 +790,11 @@ async function getSession(root, language) {
           if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
           return existing
         }
-        if (existing !== undefined) sessions.delete(key)
+        /* rpc 已 closed 的会话子进程可能还活着：摘掉的同时必须收尾，否则进程脱管到宿主退出。 */
+        if (existing !== undefined) {
+          sessions.delete(key)
+          void terminateSession(existing)
+        }
         if (entry.cancelled) throw new ApiError('lsp-dropped', '语言服务会话已关闭', 503)
         const next = await startSession(root, language, launch, key, () => entry.cancelled)
         entry.session = next
@@ -2059,12 +2070,16 @@ function dropAnnotationNoise(diagnostics, content) {
       continue
     }
     const symbol = matched[1]
-    /* 除 use 语句本身外，符号在文件里还出现过 -> 是被注解用掉的，不是真的没用 */
+    /* 除 use 语句本身外，符号在文件里还出现过 -> 是被注解用掉的，不是真的没用。
+       必须按整词匹配：子串命中（Foo 落在 FooBar 里）会把真实未使用诊断一起吞掉。 */
+    /* 边界不能用 \b：`$a`、`Foo\Bar` 的首尾是符号字符或反斜杠，\b 在词/非词切换处并不成立。
+       用标识符字符集（字母数字、_、$、\）做前后 lookaround，保证只按整词命中。 */
+    const symbolPattern = new RegExp(`(?<![A-Za-z0-9_$\\\\])${symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_$\\\\])`)
     let mentioned = false
     for (const line of lines) {
       const trimmed = line.trim()
       if (trimmed.startsWith('use ') || trimmed.startsWith('use function ') || trimmed.startsWith('use const ')) continue
-      if (line.includes(symbol)) {
+      if (symbolPattern.test(line)) {
         mentioned = true
         break
       }
