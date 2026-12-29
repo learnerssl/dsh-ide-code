@@ -18,9 +18,9 @@
 
 ```sh
 # 桌面端：--profile 后面填 ~/.dsh/profiles 下的 profile 目录名（常见为 desktop）
-dsh plugin --profile desktop add dsh-ide-code@1.19.12
+dsh plugin --profile desktop add dsh-ide-code@1.19.13
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.12
+dsh plugin --profile web add dsh-ide-code@1.19.13
 ```
 
 装完重启 DSH，在工作区行的「…」菜单里点 **IDE编程**。也可以在 DSH 插件市场的「发现」里搜 `dsh-ide-code` 一键安装。
@@ -99,9 +99,9 @@ dsh plugin --profile web add dsh-ide-code@1.19.12
 
 ```sh
 # 桌面端
-dsh plugin --profile desktop add dsh-ide-code@1.19.12
+dsh plugin --profile desktop add dsh-ide-code@1.19.13
 # 浏览器版 dsh web
-dsh plugin --profile web add dsh-ide-code@1.19.12
+dsh plugin --profile web add dsh-ide-code@1.19.13
 ```
 
 - `--profile` 后面是 `~/.dsh/profiles` 下的 profile 目录名，按你的实际安装填（常见为 `desktop` 或 `web`）。
@@ -116,7 +116,7 @@ cd dsh-ide-code && npm install --omit=dev
 # 然后在 DSH 桌面端 / dsh web 的 插件 → 添加插件 里选这个目录
 ```
 
-也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.12.tgz` 安装（版本号按实际产物替换）。
+也可以 `npm pack` 出 tarball 后用 `dsh plugin --profile desktop add ./dsh-ide-code-1.19.13.tgz` 安装（版本号按实际产物替换）。
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
