@@ -1512,6 +1512,29 @@ function check(name, condition, detail) {
   check('Explorer 右键菜单接入焦点/方向键并带 menu/menuitem 语义', menuWired);
 }
 
+// 27. 保存串行队列：同路径排队、异路径并行，且合并/普通/对比三处都经队列
+{
+  const code = extractUseCallback(appSrc, 'saveSerialized');
+  const queue = { current: new Map() }
+  const save = vm.runInNewContext(`(${code})`, { saveSerializedQueueRef: queue })
+  let releaseA
+  const started = []
+  const first = save('/p/a.js', () => { started.push('a1'); return new Promise((r) => { releaseA = r }) })
+  const samePath = save('/p/a.js', () => { started.push('a2'); return Promise.resolve() })
+  const otherPath = save('/p/b.js', () => { started.push('b1'); return Promise.resolve() })
+  await tick()
+  check('保存队列：异路径立即开始', started.includes('b1'), JSON.stringify(started))
+  check('保存队列：同路径第二个任务等待前一个完成', started.join(',') === 'a1,b1', JSON.stringify(started))
+  releaseA()
+  await Promise.all([first, samePath, otherPath])
+  check('保存队列：前一个完成后同路径继续', started.join(',') === 'a1,b1,a2', JSON.stringify(started))
+  check('保存队列：完成后清空条目', queue.current.size === 0, String(queue.current.size))
+  const wrapped = appSrc.includes('saveSerialized(path, () => saveMergeTabDirect(path))')
+    && appSrc.includes('saveSerialized(path, () => saveFileDirect(path, options))')
+    && appSrc.includes('saveSerialized(path, () => saveCompareTabDirect(path))')
+  check('普通/合并/对比保存三处都经 saveSerialized', wrapped)
+}
+
 const failed = results.filter((r) => !r.pass);
 console.log(`SUMMARY ${results.length - failed.length}/${results.length} assertions passed`);
 if (failed.length > 0) process.exitCode = 1;

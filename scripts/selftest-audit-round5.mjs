@@ -32,6 +32,8 @@ check('拒绝 /etc/shadow', isSensitivePath('/etc/shadow') === true)
 check('拒绝 ~/.netrc', isSensitivePath(join(home, '.netrc')) === true)
 check('拒绝反斜杠写法的凭据路径', isSensitivePath(join(home, '.ssh', 'id_rsa').replace(/\//g, '\\')) === true)
 check('普通项目文件放行', isSensitivePath('/tmp/project/src/a.js') === false)
+check('与凭据目录共享前缀的普通文件放行', isSensitivePath(join(home, '.dshrc')) === false && isSensitivePath(join(home, '.sshrc')) === false && isSensitivePath(join(home, '.config', 'ghost', 'x.txt')) === false)
+check('凭据目录本身仍拒绝', isSensitivePath(join(home, '.ssh')) === true && isSensitivePath(join(home, '.config', 'gh')) === true)
 check('普通系统文件放行', isSensitivePath('/tmp/notes.txt') === false)
 check('空路径不算敏感', isSensitivePath('') === false)
 

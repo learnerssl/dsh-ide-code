@@ -35,7 +35,8 @@ export function isSensitivePath(path) {
   const normalized = path.replace(/\\/g, '/').toLowerCase()
   const home = homedir().replace(/\\/g, '/').toLowerCase()
   if (home !== '') {
-    if (SECRET_DIRECTORIES.some((dir) => normalized.startsWith(`${home}/${dir}`))) return true
+    /* 只认目录本身与目录下：`~/.dshrc`、`~/.config/ghost/x` 与凭据目录共享前缀，不能被判敏感。 */
+    if (SECRET_DIRECTORIES.some((dir) => normalized === `${home}/${dir}` || normalized.startsWith(`${home}/${dir}/`))) return true
     if (SECRET_FILES.some((file) => normalized === `${home}/${file}`)) return true
   }
   return SYSTEM_SECRET_FILES.some((file) => normalized === file)

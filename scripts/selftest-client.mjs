@@ -18,6 +18,13 @@ const pkgName = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).nam
 
 let passed = 0
 let failed = 0
+/* seam 缺失时整块断言会被守卫静默跳过：先显式判红，避免改名/删导出后测试仍然全绿。 */
+function requireSeam(name) {
+  const ok = windowStub.__IDE_CODE__?.G?.[name] !== undefined
+  check(`客户端导出 ${name}`, ok)
+  return ok
+}
+
 function check(name, condition, detail) {
   if (condition) {
     passed += 1
@@ -293,7 +300,7 @@ try {
 }
 
 /* ── IDE 专属快捷键（参考 VS Code） ──────────────────────────────────────── */
-if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
+if (requireSeam('shortcutAction')) {
   const G0 = windowStub.__IDE_CODE__.G
   const mac = G0.isMacPlatform()
   const base = { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, key: '', code: '' }
@@ -542,7 +549,7 @@ if (windowStub.__IDE_CODE__?.G?.shortcutAction !== undefined) {
 }
 
 /* ── 跳转历史（后退/前进 + 按项目隔离） ─────────────────────────────────── */
-if (windowStub.__IDE_CODE__?.G?.createNavigationHistory !== undefined) {
+if (requireSeam('createNavigationHistory')) {
   const G0 = windowStub.__IDE_CODE__.G
   const nav = G0.createNavigationHistory(3)
   const a = { path: 'a.js', line: 1, column: 1 }
@@ -568,7 +575,7 @@ if (windowStub.__IDE_CODE__?.G?.createNavigationHistory !== undefined) {
 }
 
 /* ── Git Graph 泳道布局 ─────────────────────────────────────────────────── */
-if (windowStub.__IDE_CODE__?.G?.gitGraphLayout !== undefined) {
+if (requireSeam('gitGraphLayout')) {
   const G0 = windowStub.__IDE_CODE__.G
   /* 直接执行客户端源码，避免测试只覆盖尚未重建的 client.js 产物。 */
   const graphG = {}
@@ -664,7 +671,7 @@ if (windowStub.__IDE_CODE__?.G?.gitGraphLayout !== undefined) {
 }
 
 /* ── 代码区跟随滑动变祖配色（Monaco 动态主题 + 调色板 store） ─────────────── */
-if (windowStub.__IDE_CODE__?.G?.paletteStore !== undefined) {
+if (requireSeam('paletteStore')) {
   const G0 = windowStub.__IDE_CODE__.G
   const seen = []
   const off = G0.paletteStore.subscribe((value) => seen.push(value))
@@ -692,7 +699,7 @@ if (windowStub.__IDE_CODE__?.G?.paletteStore !== undefined) {
 }
 
 /* ── 梁圣皮肤背景读取（皮肤 DOM/样式 → IDE 背景层） ─────────────────────── */
-if (windowStub.__IDE_CODE__?.G?.__backdrop !== undefined) {
+if (requireSeam('__backdrop')) {
   const B = windowStub.__IDE_CODE__.G.__backdrop
   check('backdrop unavailable without skin', B.read().available === false)
   const skinImg = { src: 'https://127.0.0.1/plugins/skin/assets/portrait-source-v2/stage-02.webp', currentSrc: '' }
@@ -737,7 +744,7 @@ if (windowStub.__IDE_CODE__?.G?.__backdrop !== undefined) {
 }
 
 /* ── 滑动变祖「31 档细分」：只开一次、可读回、写 marker ─────────────────── */
-if (windowStub.__IDE_CODE__?.G?.ensureSkinFineStops !== undefined) {
+if (requireSeam('ensureSkinFineStops')) {
   const G3 = windowStub.__IDE_CODE__.G
   localStorageStub.removeItem('dsh-liang-intensity-skin.settings.v1')
   localStorageStub.removeItem('ide-code:skin-fine-stops:v1')
@@ -756,7 +763,7 @@ if (windowStub.__IDE_CODE__?.G?.ensureSkinFineStops !== undefined) {
 }
 
 /* ── 不透明配色（皮肤把主题 token 变透明时的适配） ────────────────────── */
-if (windowStub.__IDE_CODE__?.G?.__palette !== undefined) {
+if (requireSeam('__palette')) {
   const P = windowStub.__IDE_CODE__.G.__palette
   const rgb = P.parseCssColor('rgba(10, 20, 30, 0.5)')
   check('palette parses rgba', rgb !== null && rgb[0] === 10 && rgb[1] === 20 && rgb[2] === 30 && Math.abs(rgb[3] - 0.5) < 1e-6, JSON.stringify(rgb))
@@ -771,7 +778,7 @@ if (windowStub.__IDE_CODE__?.G?.__palette !== undefined) {
 }
 
 /* ── 停靠逻辑：官方会话浮到右侧 AI 栏 / 还原 / 定位修正 ─────────────────── */
-if (windowStub.__IDE_CODE__?.G?.__dock !== undefined) {
+if (requireSeam('__dock')) {
   const D = windowStub.__IDE_CODE__.G.__dock
 
   function fakeElement(kind, rect, offset) {

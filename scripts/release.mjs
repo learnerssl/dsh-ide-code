@@ -207,6 +207,10 @@ run('npm', ['run', 'build:client'], '重建 client.js')
 run(process.execPath, ['scripts/build-client.mjs', '--check'], '产物校验')
 run(process.execPath, ['scripts/lint.mjs'], 'lint')
 
+/* 时间戳代表真实打包时点：测试/构建耗时后才写，避免市场 24h 门按过早的旧时间提前开启 */
+index.plugins[0].versions.at(-1).publishTimestamp = Math.floor(Date.now() / 1000)
+write('index.json', `${JSON.stringify(index, null, 2)}\n`)
+
 const packed = capture('npm', ['pack', '--json'])
 const packInfo = JSON.parse(packed).at(-1)
 if (packInfo?.version !== next) fail(`npm pack 产出 ${String(packInfo?.version)}，与目标 ${next} 不符`)

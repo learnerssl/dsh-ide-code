@@ -69,22 +69,24 @@ function ideHideNodeGlobals() {
   } catch {
     /* ignore */
   }
+  /* 只删「仍然为空」的全局：加载期间别的插件若新建了 define/module，恢复时不能把它删掉。 */
+  const stillAbsent = (name) => !Object.prototype.hasOwnProperty.call(g, name) || g[name] === undefined
   return () => {
     try {
       if (hadModule) g.module = savedModule
-      else delete g.module
+      else if (stillAbsent('module')) delete g.module
     } catch {
       /* ignore */
     }
     try {
       if (hadExports) g.exports = savedExports
-      else delete g.exports
+      else if (stillAbsent('exports')) delete g.exports
     } catch {
       /* ignore */
     }
     try {
       if (hadDefine) g.define = savedDefine
-      else delete g.define
+      else if (stillAbsent('define')) delete g.define
     } catch {
       /* ignore */
     }
@@ -124,15 +126,24 @@ function ideTermLoadUmdScript(id, src) {
 
 /** 注入并等待一个 <script>；已成功加载过的直接复用。 */
 function ideTermLoadScript(id, src) {
+  /* 资源请求可能永久挂起：等待期隐藏了全局 module/define，必须有上限，超时移除脚本并报失败。 */
+  const LOAD_TIMEOUT_MS = 15000
+  const withTimeout = (promise, onTimeout) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { onTimeout(); reject(new Error(G.t('terminal.assetLoadFailed', { src }))) }, LOAD_TIMEOUT_MS)
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value) },
+      (error) => { clearTimeout(timer); reject(error) },
+    )
+  })
   const existing = document.querySelector(`script[data-ide="${id}"]`)
   if (existing !== null) {
     if (existing.dataset.loaded === '1') return Promise.resolve()
-    return new Promise((resolve, reject) => {
+    return withTimeout(new Promise((resolve, reject) => {
       existing.addEventListener('load', () => resolve(), { once: true })
       existing.addEventListener('error', () => reject(new Error(G.t('terminal.assetLoadFailed', { src }))), { once: true })
-    })
+    }), () => existing.remove())
   }
-  return new Promise((resolve, reject) => {
+  return withTimeout(new Promise((resolve, reject) => {
     const script = document.createElement('script')
     script.src = src
     script.async = true
@@ -146,6 +157,8 @@ function ideTermLoadScript(id, src) {
       reject(new Error(G.t('terminal.assetLoadFailed', { src })))
     }, { once: true })
     document.head.append(script)
+  }), () => {
+    document.querySelector(`script[data-ide="${id}"]`)?.remove()
   })
 }
 
@@ -542,14 +555,32 @@ function IdeTerminalTab(props) {
     'div',
     {
       role: 'tab',
+      'aria-controls': 'ide-termbody',
       'aria-selected': props.active ? 'true' : 'false',
       className: 'ide-tab',
       'data-active': props.active ? 'true' : undefined,
-      tabIndex: 0,
+      'data-term-tab': session.id,
+      /* 与编辑器标签同款漫游 tabindex：只有活动标签进 Tab 序列。 */
+      tabIndex: props.active ? 0 : -1,
       title: session.title,
       onClick: props.onSelect,
       onKeyDown: (event) => {
         if (event.target !== event.currentTarget) return
+        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+          event.preventDefault()
+          if (props.sessions.length < 2) return
+          const index = props.sessions.findIndex((item) => item.id === session.id)
+          if (index < 0) return
+          const step = event.key === 'ArrowRight' ? 1 : -1
+          props.onSelect(props.sessions[(index + step + props.sessions.length) % props.sessions.length].id)
+          const raf = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+            ? window.requestAnimationFrame.bind(window)
+            : null
+          const focusActive = () => props.stripRef?.current?.querySelector?.('[data-term-tab][data-active]')?.focus?.()
+          if (raf === null) focusActive()
+          else raf(focusActive)
+          return
+        }
         if (event.key !== 'Enter' && event.key !== ' ') return
         event.preventDefault()
         props.onSelect()
@@ -2092,7 +2123,9 @@ G.TerminalPane = function TerminalPane(props) {
         key: session.id,
         session,
         active: session.id === activeId,
-        onSelect: () => setActiveId(session.id),
+        sessions,
+        stripRef: tabStripRef,
+        onSelect: (nextId) => setActiveId(nextId ?? session.id),
         onClose: () => closeSession(session.id),
       }),
     )
@@ -2169,7 +2202,7 @@ G.TerminalPane = function TerminalPane(props) {
       },
       h(G.Icon, { name: 'terminal', size: 13 }),
       h('span', { style: { fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', color: 'var(--ide-text-dim)', whiteSpace: 'nowrap', marginRight: 2 } }, t('terminal.title')),
-      h('div', { ref: tabStripRef, style: { display: 'flex', alignItems: 'stretch', gap: 2, flex: '1 1 auto', minWidth: 0, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none' } }, tabStrip),
+      h('div', { ref: tabStripRef, role: 'tablist', 'aria-label': t('terminal.title'), style: { display: 'flex', alignItems: 'stretch', gap: 2, flex: '1 1 auto', minWidth: 0, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none' } }, tabStrip),
       h(
         G.IconButton,
         { title: t('terminal.sendSelection'), disabled: hasSelection !== true, onClick: sendSelectionToChat },
@@ -2210,7 +2243,7 @@ G.TerminalPane = function TerminalPane(props) {
       : null,
     h(
       'div',
-      { ref: sizeRef, className: 'ide-termbody', style: { position: 'relative', flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 } },
+      { ref: sizeRef, id: 'ide-termbody', role: 'tabpanel', className: 'ide-termbody', style: { position: 'relative', flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 } },
       body,
     ),
   )

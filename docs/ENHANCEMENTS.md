@@ -31,7 +31,7 @@
 | `src/client/89-app-helpers.js`（未发布） | 从 `90-app.js` 拆出的顶层助手：`G.api` 封装与请求竞态守卫、`gitStatusCache`、`useSplitter` / `useModalFocus`、`reopenHistory`、工作区会话序列化与导航历史 |
 | `src/client/99-main.js` | `inject` 补 `uiSession.sessionStatus`（DSH 0.2.2-rc.2 起必需）、入口与面板标题 |
 | `locale/en.json`、`locale/zh.json` | 文案补齐与品牌文案统一 |
-| `scripts/selftest-client.mjs`、`scripts/selftest-host.mjs`、`scripts/test-editor.mjs` | 为上述改动补的断言（当前 416 / 546 / 24 / 129；另有 59 个回归套件，`npm test` 共 84 组） |
+| `scripts/selftest-client.mjs`、`scripts/selftest-host.mjs`、`scripts/test-editor.mjs` | 为上述改动补的断言 |
 | `docs/KNOWN-PITFALLS.md` | 补上本轮踩到的坑与排查入口 |
 | `package.json` | 新增依赖与脚本（`build:client`、`test`） |
 | `host/fs.js`、`host/git.js`（1.8.0） | `fs.files` 文件清单路由（⌘P，30 秒缓存）；`isConflictStatus()` 冲突判定被两个 porcelain 解析器共用，`git.status` 的改动项新增 `conflict` 字段 |

@@ -725,5 +725,20 @@ console.log('外部终端链接一次性票据接线')
     '90-app.js')
 }
 
+console.log('终端 UMD 全局恢复与标签无障碍')
+{
+  const termSource = readFileSync(new URL('../src/client/30-terminal.js', import.meta.url), 'utf8')
+  check('UMD 恢复只删除仍为空的全局，不覆盖加载期间新建的 define/module',
+    termSource.includes("const stillAbsent = (name) =>") && termSource.includes("else if (stillAbsent('define')) delete g.define"),
+    '30-terminal.js')
+  check('UMD 脚本加载有超时并移除挂起脚本', termSource.includes('const LOAD_TIMEOUT_MS = 15000') && termSource.includes('existing.remove()'),
+    '30-terminal.js')
+  check('终端标签容器带 tablist，标签有 aria-controls 与漫游 tabindex',
+    termSource.includes("role: 'tablist'") && termSource.includes("'aria-controls': 'ide-termbody'") && termSource.includes('tabIndex: props.active ? 0 : -1'),
+    '30-terminal.js')
+  check('终端标签左右方向键切换并移交焦点', termSource.includes("event.key === 'ArrowRight' || event.key === 'ArrowLeft'") && termSource.includes("querySelector?.('[data-term-tab][data-active]')"),
+    '30-terminal.js')
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

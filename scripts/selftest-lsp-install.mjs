@@ -76,6 +76,7 @@ lsp.setInstallHooks({
     return child
   },
 })
+process.env.OPENAI_API_KEY = 'selftest-leaky-key'
 const failing = lsp.ensureServerForTest('intelephense', '/fake/node_modules/intelephense/lib/intelephense.js')
 await tick()
 failSpawns[0].stderr.emit('data', 'npm ERR! code EAI_AGAIN\nnpm ERR! network\n')
@@ -90,9 +91,11 @@ check('失败抛出 ApiError 且 code 为 lsp-install-failed', thrown?.name === 
 check('对外消息是单行短句（多行 npm 原文只进日志）', typeof thrown?.message === 'string' && thrown.message.includes('\n') === false, JSON.stringify(thrown?.message))
 check('消息给出手动安装命令与日志路径', thrown?.message.includes('npm install --no-save --no-package-lock --prefix ') && thrown?.message.includes(' intelephense') === true && thrown?.message.includes('ide-host.log') === true, JSON.stringify(thrown?.message))
 check('HTTP 状态为 503', thrown?.status === 503, String(thrown?.status))
+check('npm 安装环境已剔除凭据类变量', failCalls[0]?.options?.env?.OPENAI_API_KEY === undefined, JSON.stringify({ key: failCalls[0]?.options?.env?.OPENAI_API_KEY }))
 check('补装前缀指向状态目录而不是插件包', Array.isArray(failCalls[0]?.args) && failCalls[0].args.includes('--prefix') && failCalls[0].args.includes(stateHome) && failCalls[0]?.options?.cwd === stateHome, JSON.stringify(failCalls[0]))
 check('手动安装提示同步指向状态目录', thrown?.message.includes(`--prefix ${stateHome}`) === true, JSON.stringify(thrown?.message))
 delete process.env.IDE_CODE_LSP_HOME
+delete process.env.OPENAI_API_KEY
 
 /* ── 3) 装完仍找不到入口 ───────────────────────────────────────────────── */
 const emptySpawns = []
