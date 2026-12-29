@@ -306,7 +306,9 @@ function legacyExtendsSpecifiers(text) {
   return hasExtends && specifiers.length === 0 ? null : specifiers
 }
 
-function configSignature(root) {
+/* from：被 lint 文件所在目录。ESLint 按「文件所在目录」向上级联配置，
+   只看 root 会漏掉 root/src/.eslintrc 这类子目录配置，改完仍返回旧诊断/旧 --fix 规则。 */
+function configSignature(root, from = root) {
   const parts = []
   const seen = new Set()
   const queue = []
@@ -315,7 +317,7 @@ function configSignature(root) {
      扁平配置。monorepo 里把工作区设成 packages/app 时，父级改规则不会改变 root 内的签名，
      诊断与自动修复就会一直用旧规则。这里把祖先目录（到 homedir 为止）的配置也计入签名。 */
   const home = homedir()
-  let level = root
+  let level = typeof from === 'string' && from !== '' ? from : root
   for (;;) {
     for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, '.eslintignore', 'package.json']) {
       const file = resolve(level, name)
@@ -483,7 +485,7 @@ function rememberEslint(key, diagnostics) {
 }
 
 async function eslintDiagnostics(root, absolute, content) {
-  const signature = configSignature(root)
+  const signature = configSignature(root, dirname(absolute))
   const eslint = await getEslint(root, signature)
   if (eslint === null || eslint === undefined) return null
   const cacheKey = signature === null ? null : `${signature}\u0000${absolute}\u0000${createHash('sha1').update(content).digest('hex')}`
@@ -899,8 +901,8 @@ export async function diagnose(body, env) {
  */
 const eslintFixCache = new Map()
 
-async function getEslintFixer(root) {
-  const signature = configSignature(root)
+async function getEslintFixer(root, from = root) {
+  const signature = configSignature(root, from)
   if (signature === null) eslintFixCache.delete(root)
   const cached = signature === null ? undefined : eslintFixCache.get(root)
   if (cached !== undefined && cached.signature === signature) return cached.instance
@@ -948,7 +950,7 @@ export async function fix(body, env) {
     throw new ApiError('unsupported-language', 'ESLint 自动修复只支持 JS / JSX', 400)
   }
   const content = typeof body.content === 'string' ? body.content : ''
-  const eslint = await getEslintFixer(root)
+  const eslint = await getEslintFixer(root, dirname(realAbsolute ?? absolute))
   if (eslint === null || eslint === undefined) throw new ApiError('eslint-unavailable', 'ESLint 不可用', 500)
   let results
   try {

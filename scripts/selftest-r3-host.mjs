@@ -36,6 +36,17 @@ try {
   const secondCodes = (second.diagnostics ?? []).map((d) => d.code)
   check('修改旧式 extends 目标文件后规则更新', secondCodes.includes('no-console') && !secondCodes.includes('no-debugger'), JSON.stringify(second))
 
+  /* 1b) 子目录自己的 .eslintrc：改它必须让同一份内容的诊断失效，不能吃 root 级签名旧缓存 */
+  const nested = join(tmp, 'nested')
+  mkdirSync(join(nested, 'src'), { recursive: true })
+  const nestedConfig = join(nested, 'src', '.eslintrc.json')
+  writeFileSync(nestedConfig, JSON.stringify({ root: true, parserOptions: { ecmaVersion: 2022 }, rules: { 'no-debugger': 'off' } }))
+  const before = await lint.diagnose({ root: nested, path: 'src/a.js', content: 'debugger\n' }, env)
+  check('子目录配置初始规则生效', !(before.diagnostics ?? []).map((d) => d.code).includes('no-debugger'), JSON.stringify(before))
+  writeFileSync(nestedConfig, JSON.stringify({ root: true, parserOptions: { ecmaVersion: 2022 }, rules: { 'no-debugger': 'error' } }))
+  const after = await lint.diagnose({ root: nested, path: 'src/a.js', content: 'debugger\n' }, env)
+  check('修改子目录配置后诊断更新', (after.diagnostics ?? []).map((d) => d.code).includes('no-debugger'), JSON.stringify(after))
+
   /* 2) docker daemon 不可用后进入冷却；冷却期过后探测仍失败时必须持续不可用 */
   const bin = join(tmp, 'bin')
   mkdirSync(bin)
