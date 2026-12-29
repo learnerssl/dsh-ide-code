@@ -904,6 +904,7 @@ export function register(router, env) {
     const requested = gitPaths.map((gitPath, index) => ({ gitPath, path: body.paths[index] }))
     const removed = []
     const tracked = []
+    const stagedDeleted = []
     const toTrash = []
     const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
     for (const { gitPath, path } of requested) {
@@ -913,6 +914,12 @@ export function register(router, env) {
       const isTracked = listed !== ''
       if (isTracked) {
         tracked.push(gitPath)
+        continue
+      }
+      /* 已暂存的删除（git rm）：文件已从索引移除，ls-files 同样返回空。它不是「未跟踪新文件」，
+         别移进回收站（realpath 已失败会直接 400），要把索引和工作区一起恢复。 */
+      if (await git(ctx.root, ['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', literal(gitPath)]) !== '') {
+        stagedDeleted.push(gitPath)
         continue
       }
       /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进系统回收站而不是直接删除，
@@ -937,6 +944,9 @@ export function register(router, env) {
       } catch {
         await git(ctx.root, ['checkout', '--', ...tracked.map(literal)], 60_000)
       }
+    }
+    if (stagedDeleted.length > 0) {
+      await git(ctx.root, ['restore', '--staged', '--worktree', '--', ...stagedDeleted.map(literal)], 60_000)
     }
     return { ok: true, removed }
   })

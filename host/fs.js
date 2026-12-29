@@ -17,6 +17,7 @@ import { dropAllSessions, registerLsp } from './lsp.js'
 import { IDE_EXTENSION_LANGUAGE } from '../shared/languages.js'
 import { gitEnv } from './git-env.js'
 import { canonicalProjectPath } from './path-identity.js'
+import { isSensitivePath, safeReal } from './paths.js'
 import { consumeExternalTicket } from './terminal.js'
 import { withPathLock, withPathLocks, withWriteLock } from './write-lock.js'
 import { resolveExecutable, runCommand } from './process-utils.js'
@@ -1018,6 +1019,11 @@ export function register(router, env) {
       throw new ApiError('external-not-allowed', '该外部文件未被终端点击授权，或授权已过期。请重新点击终端中的路径。', 403)
     }
     const target = resolve(rawPath)
+    /* 票据签发后到读取之间软链可能被换向：按真实目标再拒一次凭据目录 */
+    const realTarget = safeReal(target)
+    if (realTarget !== undefined && realTarget !== target && isSensitivePath(realTarget)) {
+      throw new ApiError('external-not-allowed', '该路径属于凭据或密钥目录，不提供只读查看', 403)
+    }
     let info
     try {
       info = await stat(target)
@@ -1109,7 +1115,15 @@ export function register(router, env) {
         return error?.code === 'not-found' ? await resolveProjectPath(root, body.path, { create: true }).catch(() => null) : null
       })
       if (canonical !== null) {
-        await env.turns.noteUserWrite(root, relativePath(root, canonical)).catch(() => undefined)
+        const noted = relativePath(root, canonical)
+        await env.turns.noteUserWrite(root, noted).catch(() => undefined)
+        /* 写盘失败（只读/超限/编码不符/revision 冲突）时回滚登记，否则撤销会因不存在的用户改动误拒 */
+        try {
+          return await withWriteLock(root, body.path, () => writeProjectFile(root, body))
+        } catch (error) {
+          await env.turns?.dropUserWrite?.(root, noted).catch(() => undefined)
+          throw error
+        }
       }
     }
     return await withWriteLock(root, body.path, () => writeProjectFile(root, body))
