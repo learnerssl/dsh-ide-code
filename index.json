@@ -80,9 +80,19 @@
           "engines": {
             "dsh": ">=0.3.0-rc.1"
           }
+        },
+        {
+          "version": "1.19.12",
+          "publishTimestamp": 1798536062,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1"
+          }
         }
       ]
     }
   ],
-  "version": "1.19.11"
+  "version": "1.19.12"
 }
