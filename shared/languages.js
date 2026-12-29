@@ -108,7 +108,7 @@ export const IDE_EXTENSION_LANGUAGE = {
 
 /**
  * LSP 服务清单。
- * - bundled：插件自带 npm 服务，启动时从包内解析入口；缺失时才自动 npm install。
+ * - bundled：存在 npm 入口路径；包内未随附（1.19.9 起懒装）时首次使用联网 npm install。
  * - system：用户 PATH/项目本地已有的可执行文件；缺了只提示，不自动下载。
  * - args 是默认参数，可在用户配置里覆盖。
  */

@@ -311,7 +311,7 @@ npm install
 # 构建 client.js（浏览器端零件按文件名顺序拼接）
 npm run build:client
 
-# 全量自测（Host + 客户端 + 各回归套件；首位跑 lint 与版本一致性校验）
+# 全量自测（Host + 客户端 + 各回归套件；先跑语言矩阵/客户端产物校验与 lint）
 npm test
 
 # 只跑静态检查（ESLint 最小规则集 + 未压缩产物）
