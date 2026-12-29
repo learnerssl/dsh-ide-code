@@ -75,6 +75,39 @@ export { configSignature }`
   check('父级配置改动后签名变化', typeof first === 'string' && typeof second === 'string' && first !== second)
   check('TS 扁平配置在查找名单内', /'eslint\.config\.ts'/.test(constants) && /'\.mts'/.test(constants), constants)
 
+  /* ── 1b. 实例选择必须也用祖先扁平配置：monorepo 子包不能掉进 ESLint 8 回退规则 ── */
+  console.log('findFlatConfig ancestor wiring')
+  const flatHelper = lint.match(/function findFlatConfig\(root\) \{[\s\S]*?\n\}/)
+  check('findFlatConfig 存在', flatHelper !== null)
+  const flatMod = await import('data:text/javascript,' + encodeURIComponent(
+    'import { existsSync } from "node:fs"\nimport { dirname, resolve } from "node:path"\nimport { homedir } from "node:os"\n'
+    + constants + '\n' + flatHelper[0] + '\nexport { findFlatConfig }'))
+  const found = flatMod.findFlatConfig(childRoot)
+  check('祖先扁平配置被实例选择看见', typeof found === 'string' && found.endsWith('packages/eslint.config.js'), String(found))
+  rmSync(join(parentDir, 'eslint.config.js'))
+  check('没有扁平配置时返回 undefined', flatMod.findFlatConfig(childRoot) === undefined)
+  check('诊断与修复两条路径都走 findFlatConfig', /const flatConfig = findFlatConfig\(root\)/.test(lint) && lint.split('const flatConfig = findFlatConfig(root)').length === 3)
+
+  /* ── 1c. docker 超时即使 close 不来也必须结算，否则 PHP 诊断 await 永久挂住 ── */
+  console.log('runDocker timeout settles')
+  const dockerSrc = sliceBetween(lint, 'async function runDocker', 'async function containerRunning')
+  const dockerMod = await import('data:text/javascript,' + encodeURIComponent(
+    'import { EventEmitter } from "node:events"\n'
+    + 'const spawnExternal = () => { const child = new EventEmitter(); child.stdout = new EventEmitter(); child.kill = () => {}; return child }\n'
+    + 'const dockerBin = () => "docker"\n' + dockerSrc + 'export { runDocker }'))
+  const settled = await dockerMod.runDocker(['ps'], 30)
+  check('超时回调结算为空串', settled === '')
+
+  /* ── 1d. ESLint 实例缓存有上限，长会话不随项目数无界增长 ── */
+  console.log('eslint instance cache bound')
+  const cacheHelper = lint.match(/const ESLINT_INSTANCE_LIMIT = [^\n]+\n[\s\S]*?function rememberEslintInstance[\s\S]*?\n\}/)[0]
+  const cacheMod = await import('data:text/javascript,' + encodeURIComponent(cacheHelper + '\nexport { ESLINT_INSTANCE_LIMIT, rememberEslintInstance }'))
+  const cache = new Map()
+  for (let i = 0; i < 25; i += 1) cacheMod.rememberEslintInstance(cache, `root-${i}`, { i })
+  check('实例缓存不超过上限且保留最新键',
+    cache.size === cacheMod.ESLINT_INSTANCE_LIMIT && cache.has('root-24') && !cache.has('root-0'),
+    JSON.stringify({ size: cache.size, limit: cacheMod.ESLINT_INSTANCE_LIMIT }))
+
   /* ── 2. 终端路径必须是完整路径匹配：/var/tmp/a.txt 不算打印过 /tmp/a.txt ── */
   console.log('terminal path boundary')
   const terminal = read('host/terminal.js')
@@ -116,6 +149,12 @@ export { configSignature }`
   check('关闭标签撤掉计时器', /const pendingTimer = autoSaveTimersRef\.current\.get\(path\)/.test(app))
   const panels = read('src/client/50-panels.js')
   check('onBeforeReplace 收到 payload', panels.includes('props.onBeforeReplace?.(payload)'))
+  check('切项目复位待确认撤销与 stash 弹窗', /setDiscardArmed\(false\)\n    setStashOpen\(false\)/.test(panels))
+  check('stash 列表按 root/repo 守卫', panels.includes('rootRef.current !== target || repoRef.current !== targetRepo'))
+  const helpers = read('src/client/89-app-helpers.js')
+  check('弹窗关闭不在后台抢焦点', helpers.includes('typeof doc?.hasFocus !== \'function\' || doc.hasFocus()'))
+  const graph = read('src/client/46-gitgraph.js')
+  check('复制哈希提示计时器可清理', /copyTipTimerRef\.current !== null\) window\.clearTimeout/.test(graph) && /copyTipTimerRef\.current = window\.setTimeout/.test(graph))
   const insertRef = read('src/client/58-insert-ref.js')
   check('多引用逐个插入', /refs\.filter\(\(ref\) => G\.insertIntoComposer/.test(insertRef) && !/refs\.join\(' '\) \+ ' '\)/.test(insertRef))
 } finally {

@@ -1939,10 +1939,15 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     await refresh()
   }, [refresh])
 
-  /* 项目变化：清空并重新拉取 */
+  /* 项目变化：清空并重新拉取。待确认撤销与 stash 弹窗也必须复位，
+     否则切仓后在新项目里再点一次会直接命中旧仓库的确认，跳过二次确认直接丢弃改动。 */
   useEffect(() => {
     setStatus(null)
     setMessage('')
+    setDiscardArmed(false)
+    setStashOpen(false)
+    setStashes([])
+    setStashError('')
     void refresh()
   }, [root, repoParam, refresh])
 
@@ -1972,15 +1977,20 @@ G.GitRepoDetail = function GitRepoDetail(props) {
 
   /* ── stash：列表打开时读取；弹出/丢弃后刷新 stash 列表与工作区状态 ── */
   const loadStashes = async () => {
+    const target = rootRef.current
+    const targetRepo = repoRef.current
     setStashLoading(true)
     setStashError('')
     try {
-      const value = await G.api('git.stashList', { root, repo: repoParam })
+      const value = await G.api('git.stashList', { root: target, repo: targetRepo })
+      /* 项目已切换：旧仓库的 stash 不能显示到新面板，点弹/丢弃会指向错误仓库 */
+      if (rootRef.current !== target || repoRef.current !== targetRepo) return
       setStashes(Array.isArray(value?.stashes) ? value.stashes : [])
     } catch (err) {
+      if (rootRef.current !== target || repoRef.current !== targetRepo) return
       setStashError(G.errorText(err))
     } finally {
-      setStashLoading(false)
+      if (rootRef.current === target && repoRef.current === targetRepo) setStashLoading(false)
     }
   }
 

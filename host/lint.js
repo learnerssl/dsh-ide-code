@@ -251,6 +251,16 @@ const FLAT_CONFIG_FILES = ['eslint.config.js', 'eslint.config.cjs', 'eslint.conf
 const LEGACY_CONFIG_FILES = ['.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.json', '.eslintrc.yml', '.eslintrc.yaml']
 const CONFIG_DEPENDENCY_EXTENSIONS = ['.js', '.mjs', '.cjs', '.json', '.ts', '.mts', '.cts']
 const eslintCache = new Map()
+/* 每份实例常驻 ESLint 配置图与插件；长会话反复开不同项目时只增不减。与 tsc 缓存同口径封顶。 */
+const ESLINT_INSTANCE_LIMIT = 20
+
+function rememberEslintInstance(cache, root, value) {
+  if (cache.size >= ESLINT_INSTANCE_LIMIT && !cache.has(root)) {
+    const oldest = cache.keys().next()
+    if (oldest.done !== true) cache.delete(oldest.value)
+  }
+  cache.set(root, value)
+}
 
 function configSpecifiers(text) {
   const specifiers = []
@@ -385,6 +395,23 @@ function fallbackEslintConfig() {
 }
 
 /**
+ * v9 从 cwd 向上发现扁平配置，实例选择必须与 configSignature 的祖先范围一致（到 homedir）。
+ * 只看 root 会让 monorepo 子包落到内置 ESLint 8 回退规则——诊断报假 no-undef，自动修复按
+ * fallback 风格静默改写用户代码。
+ */
+function findFlatConfig(root) {
+  const home = homedir()
+  let level = root
+  for (;;) {
+    const hit = FLAT_CONFIG_FILES.map((name) => resolve(level, name)).find((file) => existsSync(file))
+    if (hit !== undefined) return hit
+    if (level === home || level === dirname(level)) break
+    level = dirname(level)
+  }
+  return undefined
+}
+
+/**
  * 项目本地 flat config 只有 eslint v9+ 才真正读取 eslint.config.*。
  * 本地 v8 / 缺失 / 加载失败都返回 null，交给内置 ESLint 8 回退。
  */
@@ -411,7 +438,7 @@ async function getEslint(root, signature = configSignature(root)) {
   if (signature === null) eslintCache.delete(root)
   const cached = signature === null ? undefined : eslintCache.get(root)
   if (cached !== undefined && cached.signature === signature) return cached.instance
-  const flatConfig = FLAT_CONFIG_FILES.find((name) => existsSync(join(root, name)))
+  const flatConfig = findFlatConfig(root)
   let instance = projectFlatEslint(root, flatConfig, {})
   if (instance === null) {
     try {
@@ -429,7 +456,7 @@ async function getEslint(root, signature = configSignature(root)) {
       instance = null
     }
   }
-  if (signature !== null) eslintCache.set(root, { signature, instance })
+  if (signature !== null) rememberEslintInstance(eslintCache, root, { signature, instance })
   return instance
 }
 
@@ -638,6 +665,9 @@ async function runDocker(args, timeout) {
       const chunks = []
       const timer = setTimeout(() => {
         try { child.kill('SIGKILL') } catch { /* 已退出 */ }
+        /* SIGKILL 对 D 状态进程 / Windows .cmd 包装可能不生效，close 永远不来：
+           直接按超时结算，不让 ensurePhpContainer 的 await 永久挂住整个 PHP 诊断 */
+        finish('')
       }, timeout)
       child.stdout?.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
       child.on('error', () => { clearTimeout(timer); finish('') })
@@ -874,7 +904,7 @@ async function getEslintFixer(root) {
   if (signature === null) eslintFixCache.delete(root)
   const cached = signature === null ? undefined : eslintFixCache.get(root)
   if (cached !== undefined && cached.signature === signature) return cached.instance
-  const flatConfig = FLAT_CONFIG_FILES.find((name) => existsSync(join(root, name)))
+  const flatConfig = findFlatConfig(root)
   let instance = projectFlatEslint(root, flatConfig, { fix: true })
   if (instance === null) {
     try {
@@ -891,7 +921,7 @@ async function getEslintFixer(root) {
       instance = null
     }
   }
-  if (signature !== null) eslintFixCache.set(root, { signature, instance })
+  if (signature !== null) rememberEslintInstance(eslintFixCache, root, { signature, instance })
   return instance
 }
 

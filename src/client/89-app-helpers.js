@@ -667,8 +667,10 @@ G.useModalFocus = function useModalFocus(active, containerRef, options) {
       if (dialog !== null && typeof dialog.removeEventListener === 'function') dialog.removeEventListener('keydown', onKey)
       const restore = restoreFocusRef.current
       restoreFocusRef.current = null
+      /* 弹窗关闭时本窗口已不是焦点（用户 ⌘Tab 切走）就不要抢回来 */
       if (restore !== null && restore !== undefined && typeof restore.focus === 'function'
-        && (typeof doc?.contains !== 'function' || doc.contains(restore))) restore.focus()
+        && (typeof doc?.contains !== 'function' || doc.contains(restore))
+        && (typeof doc?.hasFocus !== 'function' || doc.hasFocus())) restore.focus()
     }
   }, [active, containerRef, options?.selector])
 }

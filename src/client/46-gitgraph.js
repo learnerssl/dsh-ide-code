@@ -136,6 +136,10 @@ G.GitGraphView = function GitGraphView(props) {
   const [detail, setDetail] = useState({ status: 'idle', files: [], error: '' })
   const [showAll, setShowAll] = useState(true)
   const [copyTip, setCopyTip] = useState('')
+  const copyTipTimerRef = useRef(null)
+  useEffect(() => () => {
+    if (copyTipTimerRef.current !== null) window.clearTimeout(copyTipTimerRef.current)
+  }, [])
   /* 数据归属 root + repo + showAll；切 scope 后旧 state 在 render 阶段也不再展示 */
   const scope = JSON.stringify([root, repo === undefined ? null : repo, showAll])
   const current = state.scope === scope ? state : { status: 'loading', commits: [], branch: '', error: '' }
@@ -204,7 +208,9 @@ G.GitGraphView = function GitGraphView(props) {
     try {
       await clipboard.writeText(hash)
       setCopyTip(t('graph.copied'))
-      window.setTimeout(() => setCopyTip(''), 1500)
+      /* 连续复制时旧计时器会把新提示提前清空；卸载时也必须清掉 */
+      if (copyTipTimerRef.current !== null) window.clearTimeout(copyTipTimerRef.current)
+      copyTipTimerRef.current = window.setTimeout(() => { copyTipTimerRef.current = null; setCopyTip('') }, 1500)
     } catch {
       /* 写入失败不提示「已复制」 */
     }
