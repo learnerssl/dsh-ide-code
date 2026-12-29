@@ -1227,7 +1227,7 @@ G.SearchPanel = function SearchPanel(props) {
     setReplacing(true)
     setReplaceError('')
     try {
-      const before = await props.onBeforeReplace?.()
+      const before = await props.onBeforeReplace?.(payload)
       if (rootRef.current !== targetRoot) return
       if (before === false) {
         setReplaceError(t('search.saveBeforeReplaceFailed'))

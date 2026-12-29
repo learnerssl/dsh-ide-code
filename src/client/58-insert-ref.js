@@ -320,9 +320,12 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
       else missing.push(String(match?.name ?? ''))
     }
     if (refs.length > 0) {
-      const inserted = G.insertIntoComposer(refs.join(' ') + ' ')
-      if (inserted) G.refToast(G.t('ref.insertedFiles', { n: refs.length }), 'ok')
-      else G.refToast(G.t('ref.insertFailed'), 'err')
+      /* 逐个插入：合成一整串传进去时，路径识别分支会把它当「一个路径」解析，
+         多个引用就既不是合法 mention 也拿不到各自的 chip。 */
+      const inserted = refs.filter((ref) => G.insertIntoComposer(`${ref} `) === true).length
+      if (inserted === refs.length) G.refToast(G.t('ref.insertedFiles', { n: refs.length }), 'ok')
+      else if (inserted === 0) G.refToast(G.t('ref.insertFailed'), 'err')
+      else G.refToast(G.t('ref.insertedFiles', { n: inserted }), 'err')
     }
     if (missing.length > 0) {
       G.refToast(G.t('ref.notInWorkspace', { names: missing.join(G.t('common.listSep')) }), 'err')

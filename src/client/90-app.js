@@ -2093,11 +2093,24 @@ G.IdeApp = function IdeApp(props) {
   }, [modal, project, saveFile, readEditorBuffer])
 
   /* 搜索面板批量替换前：先把所有未落盘的编辑器缓冲保存掉，避免磁盘旧内容覆盖用户输入 */
-  const beforeSearchReplace = useCallback(async () => {
+  const beforeSearchReplace = useCallback(async (payload) => {
     flushBuffersRef.current?.()
-    const pending = new Set(editorBuffersRef.current.keys())
-    for (const tab of tabsRef.current ?? []) {
-      if (tab !== null && tab !== undefined && tab.dirty === true) pending.add(tab.path)
+    /* 只有本次替换涉及的路径需要先把缓冲落盘：把全部脏标签都算进来时，
+       merge/只读 diff 这类本来就保存不了的标签会让整次替换被无关地中止。 */
+    const scope = new Set(Array.isArray(payload?.paths) ? payload.paths : [])
+    if (typeof payload?.target?.path === 'string') scope.add(payload.target.path)
+    const pending = new Set()
+    if (scope.size === 0) {
+      /* 未给范围时退回全量：所有编辑器缓冲 + 所有脏标签，行为与旧版一致 */
+      for (const key of editorBuffersRef.current.keys()) pending.add(key)
+      for (const tab of tabsRef.current ?? []) {
+        if (tab !== null && tab !== undefined && tab.dirty === true) pending.add(tab.path)
+      }
+    } else {
+      for (const path of scope) {
+        const tab = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
+        if ((tab !== undefined && tab.dirty === true) || editorBuffersRef.current.has(path)) pending.add(path)
+      }
     }
     for (const path of pending) {
       const tab = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === path)
@@ -2252,6 +2265,13 @@ G.IdeApp = function IdeApp(props) {
   }, [])
 
   const closeTab = useCallback((path) => {
+    /* 关标签前先撤掉它的自动保存计时器：React 重渲染到 effect 清理之间 timer 可能已经触发，
+       把用户选择「不保存关闭」的文件写回磁盘。 */
+    const pendingTimer = autoSaveTimersRef.current.get(path)
+    if (pendingTimer !== undefined) {
+      window.clearTimeout(pendingTimer)
+      autoSaveTimersRef.current.delete(path)
+    }
     const closing = (tabsRef.current ?? []).find((tab) => tab !== null && tab !== undefined && tab.path === path)
     if (closing !== undefined) {
       rememberClosedTab(closing)
@@ -3267,6 +3287,13 @@ G.IdeApp = function IdeApp(props) {
   const autoSaveTimersRef = useRef(new Map())
   useEffect(() => {
     const timers = autoSaveTimersRef.current
+    /* 关闭确认弹窗打开期间暂停自动保存：用户还在决定是否保存时先落盘，会让「不保存关闭」变成空承诺。
+       弹窗收起后本 effect 重跑，按仍脏的标签重新计时。 */
+    if (modal !== null && modal !== undefined && modal.type === 'closeTab') {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+      return
+    }
     for (const tab of tabs) {
       if (tab === null || tab.dirty !== true) continue
       if (timers.has(tab.path)) continue
@@ -3299,7 +3326,7 @@ G.IdeApp = function IdeApp(props) {
     }
     /* 不在每次 tabs 变化时清空全部计时器：effect 体只为新脏标签建 timer，这里清空会把别的脏标签
        刚建立的 700ms 计时器一起重置（持续编辑 B 就能无限推迟 A 的自动保存）。清理放在卸载时。 */
-  }, [tabs, pipelinePrefs.format, pipelinePrefs.lint, pipelinePrefs.auto])
+  }, [tabs, modal, pipelinePrefs.format, pipelinePrefs.lint, pipelinePrefs.auto])
 
   /* 关窗/刷新前的最后一道保险：把仍脏的缓冲尽力写盘。
      pagehide 只给一次同步机会，异步请求可能被浏览器掐断——真正靠得住的是上面的 700ms 自动保存。 */

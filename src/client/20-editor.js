@@ -57,6 +57,10 @@
   }
 
   let ideSkinThemeVersion = 0
+  /* Monaco 的主题注册表只增不删：滑动档位每变一次就注册一个新名字，会在会话里永久累积主题数据。
+     固定少量槽位循环复用（defineTheme 同名会覆盖旧数据，随后 setTheme 重套当前配色），
+     注册数量封在 2×4 个以内。 */
+  const IDE_SKIN_THEME_SLOTS = 4
 
   /**
    * 用插件合成出的实色调色板生成 Monaco 主题（跟随滑动变祖档位实时变化）。
@@ -74,7 +78,7 @@
     const accent = ideParseRgb(palette.accent) ?? fg
     const dark = palette.isDark !== false
     ideSkinThemeVersion += 1
-    const name = `ide-skin-${dark ? 'dark' : 'light'}-${ideSkinThemeVersion}`
+    const name = `ide-skin-${dark ? 'dark' : 'light'}-${ideSkinThemeVersion % IDE_SKIN_THEME_SLOTS}`
     const rules = [
       { token: '', foreground: ideHex(fg) },
       { token: 'comment', foreground: dark ? '#8d939d' : '#79808a', fontStyle: 'italic' },
