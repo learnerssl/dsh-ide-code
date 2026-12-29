@@ -153,14 +153,15 @@ function extractBody(src, startMarker) {
   const appSrc = read('src/client/89-app-helpers.js') + read('src/client/90-app.js');
   const body = extractBody(appSrc, 'const beforeSearchReplace = useCallback(');
   const saved = [];
-  const fn = vm.runInNewContext(`(async () => ${body})`, {
+  const fn = vm.runInNewContext(`(async (payload) => ${body})`, {
     flushBuffersRef: { current() {} },
     editorBuffersRef: { current: new Map() },
     tabsRef: { current: [{ path: 'ide-diff:a::b', dirty: true, kind: 'diff', diff: { compare: true } }] },
     saveFile: async () => { saved.push('saveFile'); return false; },
     saveCompareRef: { current: async (path) => { saved.push(path); return true; } },
   });
-  const ok = await fn();
+  /* 真实调用会带 replace payload；没有范围时退回全量（含脏对比标签） */
+  const ok = await fn({});
   check('搜索替换前的脏对比标签走 saveCompareRef 而非 saveFile', ok === true && saved.length === 1 && saved[0] === 'ide-diff:a::b', JSON.stringify(saved));
   const applyProject = appSrc.slice(appSrc.indexOf('const applyProject = useCallback('), appSrc.indexOf('const openProjectPath = useCallback('));
   check('切换工作区的脏对比标签也走 saveCompareRef', /saveCompareRef\.current\?\.\(tab\.path\)/.test(applyProject) && /tab\.kind === 'diff' && tab\.diff\?\.compare === true/.test(applyProject));

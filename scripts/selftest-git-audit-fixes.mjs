@@ -438,6 +438,24 @@ try {
     allDiscard.error === null && allDiscard.value?.skipped?.includes('sub/') === true && allDiscard.value?.removed?.length === 0 && existsSync(join(innerRoot, '.git')),
     allDiscard.error?.message ?? JSON.stringify(allDiscard.value),
   )
+
+  console.log('staged deletion discard')
+  const stagedRoot = join(temp, 'staged-delete')
+  initRepo(stagedRoot)
+  writeFileSync(join(stagedRoot, 'gone.txt'), 'keep me\n')
+  runGit(stagedRoot, ['add', 'gone.txt'])
+  runGit(stagedRoot, ['commit', '-q', '-m', 'add gone'])
+  runGit(stagedRoot, ['rm', '-q', 'gone.txt'])
+  await projects.open(stagedRoot)
+  const stagedDiscard = await tryCall(call(router, 'git.discard', { root: stagedRoot, paths: ['gone.txt'] }))
+  check(
+    'discard 已暂存删除的文件恢复索引与工作区',
+    stagedDiscard.error === null
+      && existsSync(join(stagedRoot, 'gone.txt'))
+      && readFileSync(join(stagedRoot, 'gone.txt'), 'utf8') === 'keep me\n'
+      && runGit(stagedRoot, ['diff', '--cached', '--name-only']) === '',
+    stagedDiscard.error?.message ?? JSON.stringify(stagedDiscard.value),
+  )
 } finally {
   if (oldHome === undefined) delete process.env.HOME
   else process.env.HOME = oldHome

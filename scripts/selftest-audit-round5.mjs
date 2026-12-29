@@ -37,10 +37,10 @@ check('空路径不算敏感', isSensitivePath('') === false)
 
 /* 2. 票据与 LSP 白名单接入同一判定 */
 const terminal = read('host/terminal.js')
-check('票据签发对凭据目录直接 403', terminal.includes("if (!inside(project.root, target) && isSensitivePath(target))"))
-check('票据拒绝复用同一路径判定', terminal.includes("import { isSensitivePath, inside } from './paths.js'"))
+check('票据签发对凭据目录直接 403（词法与真实目标都判）', terminal.includes("if (!inside(project.root, candidate) && isSensitivePath(candidate))") && terminal.includes('const realTarget = safeReal(target)'))
+check('票据拒绝复用同一路径判定', terminal.includes("import { isSensitivePath, inside, safeReal } from './paths.js'"))
 const lsp = read('host/lsp.js')
-check('语言服务外部定义跳过凭据目录', lsp.includes('if (isSensitivePath(absolute)) return'))
+check('语言服务外部定义跳过凭据目录（含软链真实目标）', lsp.includes('isSensitivePath(absolute) || (real !== undefined && real !== absolute && isSensitivePath(real))'))
 check('lsp.status 过项目白名单', lsp.includes("env.projects.ensure(body.root).root") && lsp.includes("router.method('lsp.status', (body) => status(body, env))"))
 
 /* 3. 客户端/host 本轮 seam */
@@ -63,7 +63,8 @@ const pkg = JSON.parse(read('package.json'))
 const changelog = read('CHANGELOG.md')
 const readme = read('README.md')
 check('package 版本与 CHANGELOG 小节一致', changelog.includes(`## ${pkg.version}`) && readme.includes(`dsh-ide-code@${pkg.version}`))
-check('README 懒装描述标注起始版本', readme.includes(`从 ${pkg.version} 起`))
+/* 懒装是 1.19.9 引入的历史事实，起始版本号不随发版推进 */
+check('README 懒装描述标注引入版本', readme.includes('从 1.19.9 起'))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
