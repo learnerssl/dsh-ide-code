@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "IDE Code · AI Copilot",
-    "description": "One-click VS Code-style IDE inside DSH: Monaco editor, file tree, create/choose workspaces, Git, SSH, real terminal, and an AI chat panel that assists hand-written code."
+    "description": "One-click VS Code-style IDE inside DSH: Monaco editor, file tree, create/choose workspaces, Git, SSH, real terminal, and the official AI session docked on the right."
   },
   "panel": {
     "label": "IDE Code"

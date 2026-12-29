@@ -2324,11 +2324,12 @@ G.IdeApp = function IdeApp(props) {
       /* 同上：关闭全部也不能把未保存内容直接丢掉。 */
       if (tab.dirty === true) void backupDraftNowRef.current?.(tab.path)
       rememberClosedTab(tab)
+      releaseLspDocument(tab)
     }
     clearEditorBuffers()
     setTabs([])
     setActivePath(null)
-  }, [tabs, rememberClosedTab, clearEditorBuffers])
+  }, [tabs, rememberClosedTab, releaseLspDocument, clearEditorBuffers])
 
   /** 标签右键菜单用：绝对路径 / 相对路径复制。 */
   const tabAbsolutePath = useCallback((path) => {
@@ -2675,6 +2676,9 @@ G.IdeApp = function IdeApp(props) {
       // 文件/目录已删除：关闭对应编辑标签（目录则关闭其下所有文件）
       const removedPath = typeof result?.path === 'string' ? result.path : path
       /* 缓冲区必须一并丢掉：同路径文件稍后重新出现时，旧 buffer 会被 flush 贴进新标签 */
+      for (const tab of tabsRef.current ?? []) {
+        if (tab !== null && tab !== undefined && (tab.path === removedPath || tab.path.startsWith(`${removedPath}/`))) releaseLspDocument(tab)
+      }
       for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, removedPath)) dropEditorBuffer(bufferPath)
       setTabs((current) => current.filter((tab) => tab !== null && tab.path !== removedPath && !tab.path.startsWith(`${removedPath}/`)))
       setActivePath((current) => {
@@ -2690,7 +2694,7 @@ G.IdeApp = function IdeApp(props) {
       if (!isCurrent()) return
       setBanner(G.errorText(error))
     }
-  }, [project, refreshGit])
+  }, [project, refreshGit, releaseLspDocument])
 
   /* ── Git diff / 两文件对比（Monaco DiffEditor） ────────────────────── */
   const openDiffForChange = useCallback(async (change, options) => {

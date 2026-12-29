@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "IDE编程 · AI 辅助",
-    "description": "一键进入 VS Code 风格 IDE：Monaco 编辑器、文件树、新建/选择工作区、Git、SSH、真实终端，右侧 AI 聊天辅助手写代码。"
+    "description": "一键进入 VS Code 风格 IDE：Monaco 编辑器、文件树、新建/选择工作区、Git、SSH、真实终端，右侧原样停靠官方 AI 会话面板。"
   },
   "panel": {
     "label": "IDE编程"

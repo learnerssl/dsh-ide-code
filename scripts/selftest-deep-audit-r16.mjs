@@ -50,6 +50,15 @@ check('大段粘贴不拆 UTF-16 代理对', terminal.includes('code >= 0xdc00 &
 const app = read('src/client/90-app.js')
 check('卸载 IDE 时复位项目根', app.includes('useEffect(() => () => { G.projectRoot = null }, [])'))
 check('创建工作区先打开成功再切工作区', app.indexOf('await openProjectPath(created.path)') !== -1)
+/* 批量关标签 / 删除文件同样要让语言服务释放文档，不能只有单个关闭走 didClose */
+check('关闭全部标签逐个释放 LSP 文档', (() => {
+  const body = app.slice(app.indexOf('const closeAllTabs'), app.indexOf('const tabAbsolutePath'))
+  return body.includes('releaseLspDocument(tab)')
+})())
+check('删除文件/目录时释放对应标签 LSP 文档', (() => {
+  const body = app.slice(app.indexOf('const deleteEntry = useCallback'), app.indexOf('/* ── Git diff / 两文件对比'))
+  return body.includes('releaseLspDocument(tab)')
+})())
 
 const main = read('src/client/99-main.js')
 check('open.watch 失败累计后放弃并提示', main.includes('G.openWatchRetries') && main.includes("G.t('openWith.openFailed')"))
