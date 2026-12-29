@@ -22,7 +22,7 @@
  *   offset 是该段文本在终端输出流中的绝对 UTF-8 字节偏移，客户端据此校准 since。
  */
 import { appendLogLine } from './log-file.js'
-import { isSensitivePath, inside } from './paths.js'
+import { isSensitivePath, inside, safeReal } from './paths.js'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -130,12 +130,14 @@ function terminalTextForRoot(root) {
   return text
 }
 
-/* 路径出现在终端输出时后面常跟 :行:列 或分隔符，不能把 /tmp/a.txt 误判成 /tmp/a.txt.evil。 */
+/* 路径出现在终端输出时前后常跟 :行:列 或分隔符，不能把 /tmp/a.txt 误判成 /tmp/a.txt.evil，
+   也不能把 /var/tmp/a.txt 当成 /tmp/a.txt 打印过。 */
 function outputMentionsPath(text, candidate) {
   let at = text.indexOf(candidate)
   while (at !== -1) {
     const next = text[at + candidate.length]
-    if (next === undefined || !/[A-Za-z0-9_.-]/.test(next)) return true
+    const previous = at === 0 ? undefined : text[at - 1]
+    if ((next === undefined || !/[A-Za-z0-9_.-]/.test(next)) && (previous === undefined || !/[A-Za-z0-9_.-/]/.test(previous))) return true
     at = text.indexOf(candidate, at + 1)
   }
   return false
@@ -153,9 +155,14 @@ export function issueExternalTicket(body, env) {
   if (!outputMentionsPath(output, rawPath) && !outputMentionsPath(normalizedOutput, slashPath)) {
     throw new ApiError('external-not-allowed', '该路径未出现在当前项目的终端输出中', 403)
   }
-  /* 打印过不等于该看：凭据/密钥目录一律不发票据；项目自身在 ~/.dsh 下时按「根内」放行。 */
-  if (!inside(project.root, target) && isSensitivePath(target)) {
-    throw new ApiError('external-not-allowed', '该路径属于凭据或密钥目录，不提供只读查看', 403)
+  /* 打印过不等于该看：凭据/密钥目录一律不发票据；项目自身在 ~/.dsh 下时按「根内」放行。
+     词法路径看不出软链：项目内的软链指向 ~/.ssh/id_rsa 时词法判「根内」直接放行，
+     所以真实目标必须同样判定，并以真实目标判断项目内外。 */
+  const realTarget = safeReal(target)
+  for (const candidate of realTarget === undefined || realTarget === target ? [target] : [target, realTarget]) {
+    if (!inside(project.root, candidate) && isSensitivePath(candidate)) {
+      throw new ApiError('external-not-allowed', '该路径属于凭据或密钥目录，不提供只读查看', 403)
+    }
   }
   const store = externalTicketStore()
   const expiresAt = Date.now() + EXTERNAL_TICKET_TTL_MS

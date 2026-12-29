@@ -509,8 +509,10 @@ const EXTERNAL_FILE_LIMIT = 2 * 1024 * 1024
 const externalDefinitionFiles = new Map()
 
 function rememberExternalDefinition(root, absolute) {
-  /* 语言服务能返回任意绝对路径（paths 配置、compile flags）；凭据/密钥目录不进白名单。 */
-  if (isSensitivePath(absolute)) return
+  /* 语言服务能返回任意绝对路径（paths 配置、compile flags）；凭据/密钥目录不进白名单。
+     软链指向凭据目录时词法路径看不出来，真实目标同样拒绝。 */
+  const real = safeReal(absolute)
+  if (isSensitivePath(absolute) || (real !== undefined && real !== absolute && isSensitivePath(real))) return
   let entries = externalDefinitionFiles.get(root)
   if (entries === undefined) {
     entries = new Map()
@@ -1058,6 +1060,11 @@ async function readExternal(body, env) {
   if (expiresAt === undefined || expiresAt <= Date.now()) {
     if (expiresAt !== undefined) entries?.delete(target)
     throw new ApiError('external-not-allowed', '该外部文件未被当前语言服务引用，或授权已过期。请重新跳转定义。', 403)
+  }
+  /* 登记后软链可能被换成指向凭据目录：读之前按真实目标复核一次 */
+  const realTarget = safeReal(target)
+  if (realTarget !== undefined && realTarget !== target && isSensitivePath(realTarget)) {
+    throw new ApiError('external-not-allowed', '该路径属于凭据或密钥目录，不提供只读查看', 403)
   }
   let info
   try {
