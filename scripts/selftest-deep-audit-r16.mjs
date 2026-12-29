@@ -36,6 +36,8 @@ const fsHost = read('host/fs.js')
 /* 多选里单个项消失时只跳过该项，不能整批放弃写系统剪贴板 */
 check('复制到系统剪贴板时逐条降级', fsHost.includes("failed.push({ from: raw, error:") && fsHost.includes('if (absolute.length === 0) throw new ApiError'))
 check('剪贴板失败文案不把 Linux 原因套到所有平台', fsHost.includes("process.platform === 'linux' ? '写入系统剪贴板失败（Linux 需要安装 xclip）'"))
+/* 项目 node_modules/.bin 里的 rg 不可信，搜索只用 PATH 上的系统 rg */
+check('搜索不执行项目自带的 rg', fsHost.includes("resolveExecutable('rg')") && fsHost.includes("resolveExecutable('rg', root)") === false)
 
 const editor = read('src/client/20-editor.js')
 check('正在输入且 model 已偏离快照时不回灌 tabs 内容', editor.includes('focused !== true || modelMatchesKnown'))

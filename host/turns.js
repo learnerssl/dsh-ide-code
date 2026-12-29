@@ -864,6 +864,12 @@ async function restoreLocked(root, turnId, rawPath) {
     const adjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted[path] : undefined
     const expected = adjusted ?? manifest.final?.[path]
     const currentEntry = current ?? undefined
+    /* oversize/unreadable 只比较标记不比较内容：回合后用户把大文件改回同样大小也无法发现。
+       宁可拒绝整文件恢复，也不能拿 baseline 覆盖用户内容。 */
+    if (isUnsupportedSnapshotEntry(currentEntry) || isUnsupportedSnapshotEntry(expected)) {
+      conflicts.push(path)
+      continue
+    }
     if (sameSnapshotEntry(currentEntry, expected ?? undefined)) continue
     /* 内容已写回但 manifest 还没落盘（崩溃/写失败）时，磁盘已是基线；重试按已恢复处理，不能判冲突。 */
     if (sameSnapshotEntry(currentEntry, base ?? undefined)) continue
@@ -885,6 +891,9 @@ async function restoreLocked(root, turnId, rawPath) {
         const adjusted = manifest.hunkAdjusted !== null && typeof manifest.hunkAdjusted === 'object' ? manifest.hunkAdjusted[path] : undefined
         const expected = adjusted ?? manifest.final?.[path]
         const base = manifest.baseline?.[path]
+        if (isUnsupportedSnapshotEntry(currentEntry) || isUnsupportedSnapshotEntry(expected)) {
+          throw new ApiError('turn-conflict', `该文件超过快照上限或不可读，无法核对是否被改动，未覆盖：${path}`, 409)
+        }
         const matchesBaseline = sameSnapshotEntry(currentEntry, base ?? undefined)
         if (!sameSnapshotEntry(currentEntry, expected ?? undefined)) {
           if (matchesBaseline) return
@@ -1193,6 +1202,9 @@ export function register(router, env) {
     const remaining = await withWriteLock(root, path, async () => {
       await assertRestorePath(abs, realRoot)
       const currentEntry = await currentSnapshotEntry(abs)
+      if (isUnsupportedSnapshotEntry(currentEntry) || isUnsupportedSnapshotEntry(expected)) {
+        throw new ApiError('turn-conflict', `该文件超过快照上限或不可读，无法核对是否被改动，未按块撤销：${path}`, 409)
+      }
       /* 回合结束后又被用户（或另一个回合）改过：不猜、不覆盖，整块拒绝。
          已按块撤销的文件与 adjusted 快照比对，从而允许同一文件连续撤多块。 */
       if (!sameSnapshotEntry(currentEntry ?? undefined, expected)) {

@@ -954,12 +954,18 @@ G.IdeApp = function IdeApp(props) {
     if (typeof root !== 'string' || root === '') return false
     const history = recentlyClosedRef.current
     while (history !== null && history.size(root) > 0) {
+      if (G.projectRoot !== root) break
       const entry = history.pop(root)
       if (entry === null) break
       try {
         /* 已删除的文件要静默跳过，不能把「读取失败」横幅留在最后成功打开的标签上。 */
         const opened = await openFileAt(entry.path, entry.line, entry.column, { silent: true })
         if (opened !== false) return true
+        /* 读取期间切了项目：openFile 已按 root 守卫拒绝，这条历史不能被继续弹掉 */
+        if (G.projectRoot !== root) {
+          history.record(root, entry)
+          return false
+        }
       } catch {
         /* 文件已删除/无权限：继续尝试更早关闭的标签 */
       }
@@ -1766,7 +1772,7 @@ G.IdeApp = function IdeApp(props) {
    * options.content 给了就用它（流水线整理后的文本），否则取编辑器缓冲。
    * 流水线本身不在这里：自动保存仅在用户开启「自动保存时整理/自检」后才走 saveFileWithPipeline。
    */
-  const saveFile = useCallback(async (path, options) => {
+  const saveFileDirect = useCallback(async (path, options) => {
     if (project === null) return false
     const root = project.root
     const generation = sessionGenerationRef.current
@@ -1895,6 +1901,19 @@ G.IdeApp = function IdeApp(props) {
       return false
     }
   }, [project, patchTab, refreshGit, t, cancelDraftTimer, removeDraft, readEditorBuffer, dropEditorBuffer])
+
+  /* 同一路径的保存串行：两次 ⌘S 撞在一起时，第二个看到的是上一次写盘后的 revision，
+     否则第二个带旧 revision 落盘会假报 revision-conflict 并弹出合并视图。 */
+  const saveFileQueueRef = useRef(new Map())
+  const saveFile = useCallback((path, options) => {
+    const queue = saveFileQueueRef.current
+    const previous = queue.get(path) ?? Promise.resolve()
+    const run = previous.then(() => saveFileDirect(path, options), () => saveFileDirect(path, options))
+    const tail = run.then(() => undefined, () => undefined)
+    queue.set(path, tail)
+    void tail.then(() => { if (queue.get(path) === tail) queue.delete(path) })
+    return run
+  }, [saveFileDirect])
 
   /**
    * 被自检拦下时的出口：仍然保存。
@@ -2146,9 +2165,9 @@ G.IdeApp = function IdeApp(props) {
         remapped.push([key, next])
       }
     }
-    /* 自检拦截状态与待触发的自动保存也要跟随路径迁移，否则移动后旧 key 失效会绕过拦截。 */
+    /* 自检拦截状态与错误游标跟随路径迁移，否则移动后旧 key 失效会绕过拦截。 */
     const remapPath = (path) => path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : null
-    for (const store of [pipelineBlockedRef.current, pipelineErrorCursorRef.current, autoSaveTimersRef.current]) {
+    for (const store of [pipelineBlockedRef.current, pipelineErrorCursorRef.current]) {
       for (const key of Array.from(store.keys())) {
         const next = remapPath(key)
         if (next === null || next === key) continue
@@ -2156,6 +2175,13 @@ G.IdeApp = function IdeApp(props) {
         store.delete(key)
         store.set(next, value)
       }
+    }
+    /* 自动保存计时器的闭包捕获旧路径：搬到新 key 后回调仍按旧路径删除/保存，句柄永远清不掉，
+       新路径也因 timers.has 不再建计时器。这里直接丢掉旧句柄，由 tabs 更新后的 effect 重新建。 */
+    for (const [key, timer] of Array.from(autoSaveTimersRef.current.entries())) {
+      if (key !== from && !key.startsWith(`${from}/`)) continue
+      window.clearTimeout(timer)
+      autoSaveTimersRef.current.delete(key)
     }
     const draftRoot = project?.root ?? ''
     if (typeof draftRoot === 'string' && draftRoot !== '') {
@@ -2795,10 +2821,12 @@ G.IdeApp = function IdeApp(props) {
         return
       }
       if (options?.closeIfUnchanged === true && diffMetaOk && hunks.length === 0) {
-        dropEditorBuffer(wsPath)
+        /* 用户可能在往返期间重开了同路径普通文件：标签还在时不能清空 activePath，缓冲也归它 */
+        const ordinary = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === wsPath && item.kind !== 'diff')
+        if (ordinary === undefined) dropEditorBuffer(wsPath)
         /* 只关这次的 diff 标签：按 path 过滤会连带关掉用户刚重开的同路径普通文件标签 */
         setTabs((current) => current.filter((item) => !(item.path === wsPath && item.kind === 'diff')))
-        setActivePath((current) => (current === wsPath ? null : current))
+        setActivePath((current) => (current === wsPath ? (ordinary === undefined ? null : wsPath) : current))
         return
       }
       const tab = {

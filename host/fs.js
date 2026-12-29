@@ -1077,6 +1077,10 @@ export function register(router, env) {
     if (buffer.length > 0 && (buffer.includes(0) || isUtf8(buffer) !== true)) {
       throw new ApiError('not-utf8', '源文件不是 UTF-8 编码，保存会损坏内容，已阻止写入', 409)
     }
+    /* 新内容同样受上限约束：写进 >4MB 后 fs.read 只返回前缀，再保存先报 revision-conflict 再 tooLarge，文件不可编辑 */
+    if (Buffer.byteLength(body.content, 'utf8') > TEXT_LIMIT) {
+      throw new ApiError('too-large', `文件过大（文本保存上限 ${TEXT_LIMIT} 字节）`, 409)
+    }
     /* 软链写穿到真实目标（保留链接本身），并沿用原文件权限位：直接 rename 临时文件
        会把软链换成普通文件、把 755 的可执行脚本降级成 644 */
     const target = await realpath(absolute).catch(() => absolute)
@@ -1117,12 +1121,17 @@ export function register(router, env) {
       })
       if (canonical !== null) {
         const noted = relativePath(root, canonical)
-        await env.turns.noteUserWrite(root, noted).catch(() => undefined)
+        /* 快照记录的是软链的真实目标（link 条目单独存在）；只登记链接路径的话，用户经软链保存的内容
+           在撤销时不受 userPaths 保护。目标在项目内时一并登记。 */
+        const real = await realpath(canonical).catch(() => undefined)
+        const notes = [noted]
+        if (real !== undefined && real !== canonical && withinRoot(root, real)) notes.push(relativePath(root, real))
+        await env.turns.noteUserWrite(root, notes).catch(() => undefined)
         /* 写盘失败（只读/超限/编码不符/revision 冲突）时回滚登记，否则撤销会因不存在的用户改动误拒 */
         try {
           return await withWriteLock(root, body.path, () => writeProjectFile(root, body))
         } catch (error) {
-          await env.turns?.dropUserWrite?.(root, noted).catch(() => undefined)
+          for (const item of notes) await env.turns?.dropUserWrite?.(root, item).catch(() => undefined)
           throw error
         }
       }
@@ -1252,14 +1261,16 @@ export function register(router, env) {
             suffix += 1
             continue
           }
-          copied.push({ from: raw, to: relativePath(root, outcome.target) })
+          const rel = relativePath(root, outcome.target)
+          copied.push({ from: raw, to: rel })
+          /* 逐个创建即逐个登记，别等整批结束：finalize 竞态会让已完成的 manifest 漏掉 userPaths。 */
+          await recordUserWrites(env, root, rel)
           break
         }
       } catch (error) {
         failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
       }
     }
-    await recordUserWrites(env, root, copied.map((item) => item.to))
     return { copied, failed }
   })
 
@@ -1309,7 +1320,9 @@ export function register(router, env) {
             suffix += 1
             continue
           }
-          copied.push({ from: raw, to: relativePath(root, outcome.target) })
+          const rel = relativePath(root, outcome.target)
+          copied.push({ from: raw, to: rel })
+          await recordUserWrites(env, root, rel)
           break
         }
       } catch (error) {
@@ -1320,7 +1333,6 @@ export function register(router, env) {
     if (copied.length === 0 && failed.length === 0) {
       throw new ApiError('clipboard-empty', '系统剪贴板里没有文件或文件夹', 400)
     }
-    await recordUserWrites(env, root, copied.map((item) => item.to))
     return { copied, failed }
   })
 
@@ -1818,10 +1830,10 @@ export function register(router, env) {
         if (outcome.capped === true) truncated = true
         replacedFiles.push(rel)
         replacedCount += outcome.count
+        /* 每写成功一个立刻登记：整批结束再一次性登记，会和回合 finalize 竞态，已完成的 manifest 收不到 userPaths。 */
+        await recordUserWrites(env, root, rel)
       }
     }
-    /* 批量替换也是用户亲自改文件：AI 回合进行中撤销时不能静默覆盖。所有路径锁已释放再记，一批只抢一次 root 锁。 */
-    await recordUserWrites(env, root, replacedFiles)
     return { replacedFiles, replacedCount, failed, scanned: candidates.length, truncated, stale: staleFiles.length > 0 }
   })
 
@@ -1986,14 +1998,16 @@ export function register(router, env) {
             throw new ApiError('upload-failed', `写入失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}`, 409)
           }
         }
-        written.push({ path: relativePath(root, target), size: data.length })
+        const writtenPath = relativePath(root, target)
+        written.push({ path: writtenPath, size: data.length })
+        /* 逐个落盘即逐个登记，缩小 finalize 竞态窗口。 */
+        await recordUserWrites(env, root, writtenPath)
       } catch (error) {
         failed.push({ name: safeBase, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
       } finally {
         await rm(temp, { force: true }).catch(() => undefined)
       }
     }
-    await recordUserWrites(env, root, written.map((item) => item.path))
     return { written, failed }
   })
 

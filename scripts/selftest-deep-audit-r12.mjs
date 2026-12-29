@@ -98,7 +98,8 @@ function extractFn(src, signature) {
     const turnId = state.active[0].turnId
     const key = createHash('sha256').update(realpathSync(root)).digest('hex').slice(0, 24)
     const manifest = JSON.parse(readFileSync(join(homedir(), '.dsh', 'ide-code', 'turns', 'roots', key, `${turnId}.json`), 'utf8'))
-    check('fs.write ./a.txt 传给 noteUserWrite 规范相对路径', seen.length === 1 && seen[0] === 'a.txt', JSON.stringify(seen))
+    check('fs.write ./a.txt 传给 noteUserWrite 规范相对路径',
+      seen.length === 1 && Array.isArray(seen[0]) && seen[0][0] === 'a.txt', JSON.stringify(seen))
     check('noteUserWrite 记入 active manifest.userPaths',
       Array.isArray(manifest.userPaths) && manifest.userPaths.includes('a.txt'), JSON.stringify(manifest.userPaths))
   } finally {

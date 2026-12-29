@@ -907,7 +907,7 @@ export function register(router, env) {
   /** 撤销指定文件的未暂存改动；未跟踪的新文件没有 HEAD 版本，直接删除文件。 */
   router.method('git.discard', async (body) => {
     const ctx = await repoContext(env, body)
-    await assertNoActiveTurn(env, ctx.root, '还原文件')
+    await assertNoActiveTurn(env, ctx.apiBase, '还原文件')
     /* 整批先校验：不能先回收前面的文件再在后面的路径上抛错。 */
     const gitPaths = toGitPaths(ctx, body)
     const requested = gitPaths.map((gitPath, index) => ({ gitPath, path: body.paths[index] }))
@@ -988,7 +988,7 @@ export function register(router, env) {
       未跟踪的目录项（内嵌仓库）不进回收站，记入 skipped 由用户手动处理。 */
   router.method('git.discardAll', async (body) => {
     const ctx = await repoContext(env, body)
-    await assertNoActiveTurn(env, ctx.root, '还原全部改动')
+    await assertNoActiveTurn(env, ctx.apiBase, '还原全部改动')
     const scope = scopePathspec(ctx)
     const hasHead = (await git(ctx.root, ['rev-parse', '--verify', '-q', 'HEAD']).catch(() => '')).trim() !== ''
     /* 探测失败（index.lock/超时/权限）时必须中止：当成「没有暂存」继续执行会直接丢改动 */
@@ -1101,7 +1101,7 @@ export function register(router, env) {
    */
   router.method('git.discardHunk', async (body) => {
     const ctx = await repoContext(env, body)
-    await assertNoActiveTurn(env, ctx.root, '放弃改动块')
+    await assertNoActiveTurn(env, ctx.apiBase, '放弃改动块')
     const path = typeof body.path === 'string' ? body.path : ''
     const gitPath = toGitPath(ctx, path)
     if (gitPath === undefined) throw invalidArgument('path')
@@ -1331,8 +1331,8 @@ export function register(router, env) {
   })
 
   router.method('git.checkout', async (body) => {
-    const { root } = await repoContext(env, body)
-    await assertNoActiveTurn(env, root, '切换分支')
+    const { root, apiBase } = await repoContext(env, body)
+    await assertNoActiveTurn(env, apiBase, '切换分支')
     if (typeof body.branch !== 'string' || body.branch === '') throw badRequest('branch is required')
     if (body.remote === true) {
       /* 从远端分支切出本地跟踪分支：origin/feat → feat。
@@ -1451,8 +1451,8 @@ export function register(router, env) {
   })
 
   router.method('git.stashPop', async (body) => {
-    const { root } = await repoContext(env, body)
-    await assertNoActiveTurn(env, root, '弹出暂存')
+    const { root, apiBase } = await repoContext(env, body)
+    await assertNoActiveTurn(env, apiBase, '弹出暂存')
     const ref = await verifiedStashRef(root, body)
     await git(root, ['stash', 'pop', ref], 60_000)
     return { ok: true }

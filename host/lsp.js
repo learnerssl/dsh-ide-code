@@ -178,7 +178,7 @@ async function resolveLaunch(language, root, config, allowInstall) {
   if (override !== null && typeof override.command === 'string' && override.command.trim() !== '') {
     const exe = resolveExecutable(override.command, root)
     if (exe === '') throw missingServer(language, server, lspConfigPath())
-    return { server, exe, args: argsOf(spec, override, server), kind: 'configured', initializationOptions: override.initializationOptions, settings: override.settings ?? null }
+    return { server, exe, args: argsOf(spec, override, server), kind: 'configured', localBin: true, initializationOptions: override.initializationOptions, settings: override.settings ?? null }
   }
   if (Array.isArray(spec.bundled)) {
     const entry = serverEntry(server)
@@ -187,14 +187,14 @@ async function resolveLaunch(language, root, config, allowInstall) {
       await ensureServer(server, entry)
     }
     if (!(await fileExists(entry))) throw missingServer(language, server, lspConfigPath())
-    return { server, exe: process.execPath, args: [entry, ...argsOf(spec, override, server)], kind: 'bundled', initializationOptions: override?.initializationOptions, settings: override?.settings ?? null }
+    return { server, exe: process.execPath, args: [entry, ...argsOf(spec, override, server)], kind: 'bundled', localBin: false, initializationOptions: override?.initializationOptions, settings: override?.settings ?? null }
   }
   const command = override !== null && typeof override.command === 'string' && override.command.trim() !== '' ? override.command : spec.command
   /* 自动启动不信任仓库里的 node_modules/.bin：clone 不受信项目再打开文件 = 直接执行仓库内二进制。
      需要项目本地服务时让用户在设置里显式配置 override.command（走 root 搜索）。 */
   const exe = resolveExecutable(command, override?.command ? root : '')
   if (exe === '') throw missingServer(language, server, lspConfigPath())
-  return { server, exe, args: argsOf(spec, override, server), kind: 'system', initializationOptions: override?.initializationOptions, settings: override?.settings ?? null }
+  return { server, exe, args: argsOf(spec, override, server), kind: 'system', localBin: false, initializationOptions: override?.initializationOptions, settings: override?.settings ?? null }
 }
 
 async function fileExists(file) {
@@ -325,7 +325,15 @@ class JsonRpcClient {
     this.buffer = Buffer.concat([this.buffer, chunk])
     for (;;) {
       const headerEnd = this.buffer.indexOf('\r\n\r\n')
-      if (headerEnd < 0) return
+      if (headerEnd < 0) {
+        /* 头部迟迟不结束且已超单条消息上限：损坏/伪装的流会在这里把 buffer 无上限撑到 OOM。 */
+        if (this.buffer.length > MAX_LSP_MESSAGE) {
+          this.buffer = Buffer.alloc(0)
+          killProcessTree(this.child)
+          this.fail(new ApiError('lsp-error', '语言服务消息头部超长', 500))
+        }
+        return
+      }
       const header = this.buffer.subarray(0, headerEnd).toString('utf8')
       const lengthMatch = /content-length:\s*(\d+)/i.exec(header)
       if (lengthMatch === null) {
@@ -642,7 +650,7 @@ async function startSession(root, language, launch, key, isCancelled = () => fal
   const server = launch.server
   const child = spawnExternal(launch.exe, launch.args, {
     cwd: root,
-    env: externalEnv(root),
+    env: externalEnv(root, launch.localBin === true),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const rpc = new JsonRpcClient(child, root, server, launch.settings ?? null)
@@ -722,9 +730,11 @@ async function startSession(root, language, launch, key, isCancelled = () => fal
  * 从 Finder/Dock 启动时 GUI 进程的 PATH 常缺 homebrew/go/cargo/dotnet 目录——
  * 服务本体靠补全目录找得到，但它内部再 spawn `java`/`go`/`cargo` 时只看自己的 PATH，于是起得来却不出结果。
  */
-function externalEnv(root) {
+function externalEnv(root, localBin) {
   const env = { ...process.env, PYTHONUNBUFFERED: '1' }
-  const merged = dirsWith(root).join(delimiter)
+  /* localBin 只在用户显式配置 command 时打开：自动启动的服务若把项目 node_modules/.bin 排在最前，
+     clone 来的不受信仓库可借服务内部 spawn（java/go/cargo）执行仓库内二进制。 */
+  const merged = dirsWith(localBin === true ? root : '').join(delimiter)
   env.PATH = merged
   /* Windows 上大小写不敏感，但部分工具只读 Path；两处都给。 */
   if (process.platform === 'win32') env.Path = merged
@@ -2290,7 +2300,8 @@ async function status(body, env) {
   } catch {
     /* lint 模块还没加载/加载失败时不影响 status */
   }
-  if (!docker.available) hints.push(`Docker 不可用（镜像 ${docker.image || 'php:8.1-cli'}）：PHP 语法诊断会静默降级为空`)
+  /* checkedAt=0 是「还没探测」，不是「不可用」：首次打开就提示 Docker 不可用会误导 */
+  if (Number(docker.checkedAt ?? 0) > 0 && !docker.available) hints.push(`Docker 不可用（镜像 ${docker.image || 'php:8.1-cli'}）：PHP 语法诊断会静默降级为空`)
   const py = servers.find((item) => item.server === 'pyright')
   const php = servers.find((item) => item.server === 'intelephense')
   let formatters = {}

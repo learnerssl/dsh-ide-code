@@ -920,7 +920,8 @@ G.savePipeline = {
         try {
           const status = await G.api('lsp.status', {})
           const image = typeof status?.docker?.image === 'string' ? status.docker.image : ''
-          if (status?.docker?.available === false) return image === '' ? 'php:8.1-cli' : image
+          /* checkedAt=0 表示本会话还没真探测过：那时 available 默认 false，不能据此断言缺镜像 */
+          if (Number(status?.docker?.checkedAt) > 0 && status.docker.available === false) return image === '' ? 'php:8.1-cli' : image
           return null
         } catch {
           return null

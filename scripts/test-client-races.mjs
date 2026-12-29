@@ -308,7 +308,7 @@ function check(name, condition, detail) {
 
 // 4. saveFile: 旧项目/旧标签的迟到写响应不能覆盖新项目同名标签
 {
-  const code = extractCallback(appSrc, 'const saveFile = useCallback(');
+  const code = extractCallback(appSrc, 'const saveFileDirect = useCallback(');
   const makeEnv = (projectRoot, state) => {
     let resolveWrite; let writeParams = null;
     const ctx = vm.createContext({
@@ -361,7 +361,7 @@ function check(name, condition, detail) {
 
 // 4b. saveFile: 整理/自检写盘期间不得回灌旧快照，写盘后新输入仍须保持脏
 {
-  const code = extractCallback(appSrc, 'const saveFile = useCallback(');
+  const code = extractCallback(appSrc, 'const saveFileDirect = useCallback(');
   const make = () => {
     let resolveWrite; let writeParams = null;
     const state = {
@@ -542,7 +542,7 @@ function check(name, condition, detail) {
 
 // 8. 保存版本冲突：不覆盖磁盘，进入左侧最新磁盘 / 右侧本地草稿的可编辑合并视图，并备份草稿
 {
-  const code = extractCallback(appSrc, 'const saveFile = useCallback(');
+  const code = extractCallback(appSrc, 'const saveFileDirect = useCallback(');
   let readResolve;
   let backups = [];
   let banner = null;
