@@ -35,8 +35,9 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
     }
   }
 
-  /* 宿主把工作区菜单的「重命名」改成了「编辑工作区」；沿用旧文案会让菜单入口整个消失。 */
-  const isRenameText = (text) => text === '重命名' || text === '编辑工作区' || /^rename$/i.test(text) || /^edit workspace$/i.test(text)
+  /* 宿主把工作区菜单的「重命名」改成了「编辑工作区」，且该项会带省略号（如「编辑工作区…」）；
+     沿用旧文案会让菜单入口整个消失。 */
+  const isRenameText = (text) => /^(?:重命名|编辑工作区|rename|edit workspace)\s*(?:[…\.]{0,3})?$/i.test(text.trim())
   /* 容器级匹配：整段菜单文本里含这一项即可（深层文本元素仍用上面的精确判断） */
   const isRenameMenuText = (text) => /重命名|编辑工作区|rename|edit workspace/i.test(text)
   const isDeleteText = (text) => text.includes('删除工作区') || /delete workspace/i.test(text)

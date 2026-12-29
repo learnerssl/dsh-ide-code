@@ -64,7 +64,7 @@ check('停靠会话根不再设置 contain', (() => {
   return dock.includes("root.style.contain = ''") && dock.includes("root.style.contain = 'layout paint'") === false
 })())
 /* 宿主把工作区菜单项从「重命名」改名「编辑工作区」，入口注入不能跟着消失 */
-check('工作区菜单入口适配「编辑工作区」新文案', main.includes("text === '编辑工作区'") && main.includes('isRenameMenuText'))
+check('工作区菜单入口适配「编辑工作区」新文案', main.includes('isRenameText') && main.includes('isRenameMenuText') && main.includes('编辑工作区'))
 
 if (failed > 0) {
   console.error(`deep-audit-r16: ${failed} 项失败`)
