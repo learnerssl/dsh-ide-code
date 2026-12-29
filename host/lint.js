@@ -11,6 +11,7 @@ import { readFile, realpath } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { inside } from './paths.js'
 
@@ -244,9 +245,11 @@ async function diagnoseWithTsc(body, env, content) {
   return { diagnostics }
 }
 
-const FLAT_CONFIG_FILES = ['eslint.config.js', 'eslint.config.cjs', 'eslint.config.mjs']
+/* 9.x 的官方加载器也认 TS 形态的扁平配置（加载靠可选依赖 jiti）；漏掉它们会误把项目配置当「无配置」，
+   自动修复就会按内置回退规则改写用户的代码。 */
+const FLAT_CONFIG_FILES = ['eslint.config.js', 'eslint.config.cjs', 'eslint.config.mjs', 'eslint.config.ts', 'eslint.config.mts', 'eslint.config.cts']
 const LEGACY_CONFIG_FILES = ['.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.json', '.eslintrc.yml', '.eslintrc.yaml']
-const CONFIG_DEPENDENCY_EXTENSIONS = ['.js', '.mjs', '.cjs', '.json']
+const CONFIG_DEPENDENCY_EXTENSIONS = ['.js', '.mjs', '.cjs', '.json', '.ts', '.mts', '.cts']
 const eslintCache = new Map()
 
 function configSpecifiers(text) {
@@ -297,10 +300,19 @@ function configSignature(root) {
   const parts = []
   const seen = new Set()
   const queue = []
-  /* .eslintignore 也参与 ESLint 实例构造：改它必须重建实例和结果缓存，否则诊断停留在旧规则 */
-  for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, '.eslintignore', 'package.json']) {
-    const file = resolve(root, name)
-    if (existsSync(file)) queue.push(file)
+  /* .eslintignore 也参与 ESLint 实例构造：改它必须重建实例和结果缓存，否则诊断停留在旧规则。
+     ESLint 不只是读 root 内的配置：v8 沿文件所在目录一路向上级联到 homedir，v9 从 cwd 向上发现
+     扁平配置。monorepo 里把工作区设成 packages/app 时，父级改规则不会改变 root 内的签名，
+     诊断与自动修复就会一直用旧规则。这里把祖先目录（到 homedir 为止）的配置也计入签名。 */
+  const home = homedir()
+  let level = root
+  for (;;) {
+    for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, '.eslintignore', 'package.json']) {
+      const file = resolve(level, name)
+      if (existsSync(file)) queue.push(file)
+    }
+    if (level === home || level === dirname(level)) break
+    level = dirname(level)
   }
   while (queue.length > 0) {
     const file = queue.shift()
@@ -320,7 +332,7 @@ function configSignature(root) {
     parts.push(`${file}:${info.mtimeMs}:${content.length}:${createHash('sha1').update(content).digest('hex')}`)
     const text = content.toString('utf8')
     const specifiers = []
-    if (/\.(?:js|mjs|cjs)$/i.test(file)) specifiers.push(...configSpecifiers(text))
+    if (/\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(file)) specifiers.push(...configSpecifiers(text))
     const legacy = legacyExtendsSpecifiers(text)
     if (legacy === null) return null
     specifiers.push(...legacy)
@@ -896,6 +908,11 @@ export async function fix(body, env) {
   if (rawPath === '') throw missingArgument('path')
   const absolute = resolve(root, rawPath)
   if (!inside(root, absolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
+  /* 软链不能让它成为 ESLint 的配置查找起点：ESLint 会沿 dirname(filePath) 向上加载
+     `.eslintrc.*` / `eslint.config.*` 并执行其中的 JS，项目内指向外部的软链等于任意代码执行。 */
+  const realRoot = await realpath(root).catch(() => root)
+  const realAbsolute = await realpath(absolute).catch(() => undefined)
+  if (realAbsolute !== undefined && !inside(realRoot, realAbsolute)) throw new ApiError('path-outside', '路径超出项目范围', 403)
   const extension = rawPath.split('.').pop()?.toLowerCase() ?? ''
   if (!['js', 'jsx', 'mjs', 'cjs'].includes(extension)) {
     throw new ApiError('unsupported-language', 'ESLint 自动修复只支持 JS / JSX', 400)
