@@ -30,6 +30,12 @@ check('P1003 假阳性过滤按标识符字符集定界', lsp.includes('(?<![A-Z
 const term = read('host/terminal.js')
 check('插件卸载时回收全部 PTY', term.includes("env.ctx.effect(() => () => {") && term.includes('disposeTerminalsForRoot(root)'))
 check('无 effect 的测试桩不炸注册', term.includes("typeof env.ctx.effect === 'function'"))
+check('terminal.probe 写超时不再记成功', term.includes('if (wrote === true) result.writeOk = true'))
+
+const fsHost = read('host/fs.js')
+/* 多选里单个项消失时只跳过该项，不能整批放弃写系统剪贴板 */
+check('复制到系统剪贴板时逐条降级', fsHost.includes("failed.push({ from: raw, error:") && fsHost.includes('if (absolute.length === 0) throw new ApiError'))
+check('剪贴板失败文案不把 Linux 原因套到所有平台', fsHost.includes("process.platform === 'linux' ? '写入系统剪贴板失败（Linux 需要安装 xclip）'"))
 
 const editor = read('src/client/20-editor.js')
 check('正在输入且 model 已偏离快照时不回灌 tabs 内容', editor.includes('focused !== true || modelMatchesKnown'))

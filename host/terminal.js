@@ -700,11 +700,13 @@ export function register(router, env) {
       result.firstOutput = output.slice(0, 2000)
       try {
         /* 写探针也不能无限悬挂：PTY 不响应时 5 秒后继续清理 */
-        await Promise.race([
-          handle.write('echo IDE_PROBE_WRITE_OK\r'),
-          new Promise((resolve) => setTimeout(resolve, 5000)),
+        const wrote = await Promise.race([
+          handle.write('echo IDE_PROBE_WRITE_OK\r').then(() => true),
+          new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
         ])
-        result.writeOk = true
+        /* 超时 resolves false：不能把「没写成功」记成 writeOk，探针结果要能真实反映失败 */
+        if (wrote === true) result.writeOk = true
+        else result.writeError = 'write timeout after 5000ms'
       } catch (error) {
         result.writeError = String(error)
       }

@@ -180,7 +180,8 @@ G.focusComposer = function focusComposer() {
     const editor = document.querySelector('[data-conversation-region="composer"] [contenteditable="true"]') || document.querySelector('[data-conversation-region="composer"]')
     if (editor === null) return false
     editor.focus()
-    return true
+    /* 容器命中（composer 是 div 而非可编辑子节点）时 focus() 是空操作，不能报告已聚焦 */
+    return editor.contains(document.activeElement)
   } catch {
     return false
   }
@@ -235,6 +236,8 @@ G.insertIntoComposer = function insertIntoComposer(text) {
     const editor = document.querySelector('[data-conversation-region="composer"] [contenteditable="true"]') || document.querySelector('[data-conversation-region="composer"]')
     if (editor === null) return false
     editor.focus()
+    /* execCommand 会落到当前焦点元素：聚焦失败时退回输入框就会把 @路径 写进 Monaco 等编辑器 */
+    if (!editor.contains(document.activeElement)) return false
     if (document.execCommand('insertText', false, text)) {
       G.flashComposer()
       return true

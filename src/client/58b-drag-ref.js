@@ -79,6 +79,8 @@ function activeSessionId() {
 			if (editor === null) return false;
 			try {
 				editor.focus();
+				/* focus() 落空时 execCommand/paste 会写进当前真实焦点（常见是编辑器），不能继续 */
+				if (!editor.contains(document.activeElement)) return false;
 				if (document.execCommand("insertText", false, text)) return true;
 			} catch (_) {}
 			try {

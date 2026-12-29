@@ -1329,18 +1329,34 @@ export function register(router, env) {
     const list = Array.isArray(body.from) ? body.from.filter((item) => typeof item === 'string' && item !== '') : []
     if (list.length === 0) throw badRequest('from is required')
     const absolute = []
+    const failed = []
     for (const raw of list) {
-      const source = await resolveProjectPath(root, raw)
+      let source
+      try {
+        source = await resolveProjectPath(root, raw)
+      } catch (error) {
+        /* 多选里可能有刚被删/改名的项：逐条报告失败，余下照常复制，不能整批中断 */
+        failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
+        continue
+      }
       if (source === root) throw new ApiError('refuse', '不能复制项目根目录', 400)
-      const info = await stat(source)
-      if (info === undefined) continue
+      try {
+        await stat(source)
+      } catch (error) {
+        failed.push({ from: raw, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
+        continue
+      }
       absolute.push(source)
     }
     if (absolute.length === 0) throw new ApiError('not-found', '选中的文件不存在', 404)
     if (!(await writeClipboardFilePaths(absolute))) {
-      throw new ApiError('clipboard-failed', '写入系统剪贴板失败（Linux 需要安装 xclip）', 500)
+      throw new ApiError(
+        'clipboard-failed',
+        process.platform === 'linux' ? '写入系统剪贴板失败（Linux 需要安装 xclip）' : '写入系统剪贴板失败',
+        500,
+      )
     }
-    return { ok: true, count: absolute.length }
+    return { ok: true, count: absolute.length, failed }
   })
 
   /** 把系统剪贴板里的文件匹配回项目内已有文件（供聊天框「粘贴文件→@引用」使用）。 */
