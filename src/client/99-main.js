@@ -35,7 +35,10 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
     }
   }
 
-  const isRenameText = (text) => text === '重命名' || /^rename$/i.test(text)
+  /* 宿主把工作区菜单的「重命名」改成了「编辑工作区」；沿用旧文案会让菜单入口整个消失。 */
+  const isRenameText = (text) => text === '重命名' || text === '编辑工作区' || /^rename$/i.test(text) || /^edit workspace$/i.test(text)
+  /* 容器级匹配：整段菜单文本里含这一项即可（深层文本元素仍用上面的精确判断） */
+  const isRenameMenuText = (text) => /重命名|编辑工作区|rename|edit workspace/i.test(text)
   const isDeleteText = (text) => text.includes('删除工作区') || /delete workspace/i.test(text)
 
   /** 找文本最深匹配的元素（避免选中包含图标的父容器）。 */
@@ -52,15 +55,15 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
   const findWorkspaceMenu = () => {
     for (const menu of Array.from(document.querySelectorAll('[role="menu"]'))) {
       const text = menu.textContent ?? ''
-      if (isDeleteText(text) && /重命名|rename/i.test(text)) return menu
+      if (isDeleteText(text) && isRenameMenuText(text)) return menu
     }
     for (const element of Array.from(document.body.querySelectorAll('div,ul,section'))) {
       const text = element.textContent ?? ''
-      if (!isDeleteText(text) || !/重命名|rename/i.test(text)) continue
+      if (!isDeleteText(text) || !isRenameMenuText(text)) continue
       let deeper = false
       for (const child of Array.from(element.children)) {
         const childText = child.textContent ?? ''
-        if (isDeleteText(childText) && /重命名|rename/i.test(childText)) {
+        if (isDeleteText(childText) && isRenameMenuText(childText)) {
           deeper = true
           break
         }
@@ -175,7 +178,7 @@ G.installWorkspaceMenuEntry = function installWorkspaceMenuEntry(ctx) {
     observer = new MutationObserver(() => {
       for (const menu of document.querySelectorAll('[role="menu"]')) {
         const text = menu.textContent ?? ''
-        if (isDeleteText(text) && /重命名|rename/i.test(text)) {
+        if (isDeleteText(text) && isRenameMenuText(text)) {
           scheduleScan(60)
           return
         }

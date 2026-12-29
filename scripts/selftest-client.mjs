@@ -1758,7 +1758,7 @@ console.log('本轮优化契约（诊断防抖 / DOM 扫描 / 文件树键盘 / 
     editor.includes('publishProblemsTimer = window.setTimeout') && editor.includes('150') && editor.includes('window.clearTimeout(publishProblemsTimer)') && editor.includes('if (publishProblemsTimer !== 0)'),
     '20-editor.js')
   check('MutationObserver 仅在工作区菜单存在时排全量扫描',
-    main.includes("if (isDeleteText(text) && /重命名|rename/i.test(text))") && main.includes("scheduleScan(60)"),
+    main.includes("if (isDeleteText(text) && isRenameMenuText(text))") && main.includes("scheduleScan(60)"),
     '99-main.js')
   check('文件树目录行标注 aria-expanded 并支持方向键/Home/End 导航',
     panels.includes("'aria-expanded': isDir") && panels.includes("event.key === 'ArrowDown'") && panels.includes("event.key === 'Home'"),
