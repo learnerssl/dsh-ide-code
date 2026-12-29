@@ -1081,7 +1081,7 @@ export function register(router, env) {
     }
     if (hunk.patch.length === 0) throw badRequest('hunk is invalid')
     const patch = Buffer.concat([parsed.preamble, hunk.patch])
-    await gitSpawn(ctx.root, ['apply', '--cached', ...(staged ? ['--reverse'] : []), '--whitespace=nowarn', '-'], patch)
+    await gitSpawn(ctx.root, ['apply', '--cached', ...(staged ? ['--reverse'] : []), '--whitespace=nowarn', '-'], patch, 120_000)
     return { ok: true, staged, path, index, remaining: parsed.hunks.length - 1 }
   })
 
@@ -1105,7 +1105,7 @@ export function register(router, env) {
     }
     if (hunk.patch.length === 0) throw badRequest('hunk is invalid')
     const patch = Buffer.concat([parsed.preamble, hunk.patch])
-    await gitSpawn(ctx.root, ['apply', '--reverse', '--whitespace=nowarn', '-'], patch)
+    await gitSpawn(ctx.root, ['apply', '--reverse', '--whitespace=nowarn', '-'], patch, 120_000)
     return { ok: true, path, index, remaining: parsed.hunks.length - 1 }
   })
 

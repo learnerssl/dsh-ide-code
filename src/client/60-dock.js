@@ -99,9 +99,7 @@ function idePlaceDockedConversation(root, host, options) {
   root.style.borderLeft = '1px solid var(--dsw-alias-border-l1)'
   root.style.boxSizing = 'border-box'
   /* 注意：不要给会话根加 will-change/contain——实测会增加每次滚动时的样式/布局成本 */
-  try {
-    root.style.contain = 'layout paint'
-  } catch { /* ignore */ }
+  root.style.contain = ''
   root.style.setProperty('--dsh-chat-user-width', 'calc(100% - 24px)')
   root.style.setProperty('--dsh-conversation-column-width', `${target.width}px`)
   root.setAttribute('data-ide-dock', '1')

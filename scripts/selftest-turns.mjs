@@ -218,6 +218,30 @@ try {
   }
   check('overlapping turns are marked and refuse whole-turn restore', overlapEndA.turn.turnId !== overlapB.turn.turnId && overlapEndB.turn?.overlap === true && overlapError?.code === 'turn-overlap' && readFileSync(join(overlapRepo, 'shared.txt'), 'utf8') === 'changed by a\n', JSON.stringify({ a: overlapEndA.turn?.overlap, b: overlapEndB.turn?.overlap, code: overlapError?.code }))
 
+  /* ── 回归：崩溃留下「有 active manifest、无 active 指针」的孤儿，不能永久挡住后续回合撤销 ── */
+  const orphanRepo = join(temp, 'orphan repo')
+  mkdirSync(orphanRepo)
+  await projects.open(orphanRepo)
+  writeFileSync(join(orphanRepo, 'orphan.txt'), 'base\n')
+  const orphanBegin = await call(router, 'ai.turnBegin', { root: orphanRepo, sessionId: 'session-orphan-a' })
+  const orphanRootKey = createHash('sha256').update(realpathSync(orphanRepo)).digest('hex').slice(0, 24)
+  const orphanSessionKey = createHash('sha256').update('session-orphan-a').digest('hex').slice(0, 24)
+  const orphanPointer = join(fakeHome, '.dsh', 'ide-code', 'turns', 'roots', orphanRootKey, 'active', `${orphanSessionKey}.json`)
+  writeFileSync(join(orphanRepo, 'orphan.txt'), 'ai change\n')
+  check('orphan test starts with pointer present', existsSync(orphanPointer), orphanPointer)
+  rmSync(orphanPointer, { force: true })
+  const orphanEnd = await call(router, 'ai.turnEnd', { root: orphanRepo, sessionId: 'session-orphan-a' })
+  const orphanNext = await call(router, 'ai.turnBegin', { root: orphanRepo, sessionId: 'session-orphan-b' })
+  await call(router, 'ai.turnEnd', { root: orphanRepo, sessionId: 'session-orphan-b' })
+  let orphanRestore = null
+  let orphanError = null
+  try {
+    orphanRestore = await call(router, 'ai.turnRestore', { root: orphanRepo, turnId: orphanNext.turn.turnId })
+  } catch (error) {
+    orphanError = error
+  }
+  check('orphan active manifest is swept instead of blocking later undo', orphanBegin.active === true && orphanEnd.active === false && orphanNext.active === true && orphanNext.turn?.overlap === false && orphanRestore?.ok === true && orphanRestore?.alreadyRestored === true && orphanError === null, JSON.stringify({ end: orphanEnd, next: orphanNext.turn?.overlap, code: orphanError?.code }))
+
   const hunkRepo = join(temp, 'hunk repo')
   mkdirSync(hunkRepo)
   await projects.open(hunkRepo)

@@ -165,8 +165,9 @@ async function walkWorkspace(root, includeFiles) {
   const files = []
   const blocked = []
   const queue = ['']
-  while (queue.length > 0) {
-    const relDir = queue.shift()
+  /* 用游标而不是 shift()：shift 每次搬移整个队列，目录一多就是 O(n²) */
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const relDir = queue[cursor]
     let entries = []
     try {
       entries = await readdir(relDir === '' ? root : safeJoin(root, relDir), { withFileTypes: true })
@@ -458,6 +459,25 @@ async function listManifests(root) {
   return manifests
 }
 
+/**
+ * 崩溃窗口会留下 active manifest 却没有指针（writeManifest 与 setActive 之间被杀/写盘失败），
+ * 也会留下超过 STALE_ACTIVE_MS 仍没被结束的回合。前者会让之后每个回合都被判时间重叠、
+ * 撤销永久 409；后者只会挡住其它会话。这里在根锁内回收这两类孤儿。
+ */
+async function sweepOrphanActiveManifests(root) {
+  const pointed = new Set((await readActivePointers(root)).map((item) => item.turnId))
+  const staleBefore = Date.now() - STALE_ACTIVE_MS
+  for (const manifest of await listManifests(root)) {
+    if (manifest.status !== 'active') continue
+    if (pointed.has(manifest.turnId) && (Number(manifest.startedAt) || 0) > staleBefore) continue
+    await rm(manifestPath(root, manifest.turnId), { force: true })
+    /* 只清指向这个回合的指针；同会话可能已开了新回合，别误删它的指针 */
+    if (pointed.has(manifest.turnId) && typeof manifest.sessionId === 'string' && manifest.sessionId !== '') {
+      await clearActive(root, manifest.sessionId)
+    }
+  }
+}
+
 function publicSummary(manifest, active = false) {
   const restored = new Set(Array.isArray(manifest.restoredPaths) ? manifest.restoredPaths : [])
   return {
@@ -481,6 +501,7 @@ function publicSummary(manifest, active = false) {
  */
 async function overlapsOtherTurn(root, manifest, finishedAt) {
   const start = Number(manifest.startedAt) || 0
+  await sweepOrphanActiveManifests(root)
   for (const other of await listManifests(root)) {
     if (other.turnId === manifest.turnId) continue
     const otherStart = Number(other.startedAt) || 0
@@ -587,6 +608,7 @@ async function finalizeLocked(root, manifest) {
 }
 
 async function prune(root) {
+  await sweepOrphanActiveManifests(root)
   const manifests = await listManifests(root)
   const activeIds = new Set(manifests.filter((item) => item.status === 'active').map((item) => item.turnId))
   const finished = manifests.filter((item) => item.status !== 'active')
@@ -672,6 +694,7 @@ function newTurnId() {
 }
 
 async function beginLocked(root, sessionId) {
+  await sweepOrphanActiveManifests(root)
   const active = await readActive(root, sessionId)
   if (active !== null) {
     /* 进程崩溃/被强杀时收尾代码不会执行，active 清单会永久残留，之后每次 begin 都直接复用同一个

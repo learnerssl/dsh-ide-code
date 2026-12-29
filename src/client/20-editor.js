@@ -4650,7 +4650,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             addButton('stage', G.t(stagedView ? 'diff.unstageHunk' : 'diff.stageHunk'), false)
           }
           /* 暂存区视图的「放弃」就是取消暂存，已有前一个按钮；只在工作树视图提供真正丢弃 */
-          if (!stagedView && typeof propsRef.current.onDiffDiscardHunk === 'function') {
+          /* AI 回合只读 diff 没有 gitPath，discardDiffHunk 会静默 return；别渲染一颗点了没反应的按钮 */
+          if (!stagedView && tab.diff.aiTurn === undefined && typeof tab.diff.gitPath === 'string' && typeof propsRef.current.onDiffDiscardHunk === 'function') {
             addButton('discard', G.t('diff.discardHunk'), true)
           }
           if (tab.diff.aiTurn !== undefined && typeof propsRef.current.onDiffRevertTurnHunk === 'function') {

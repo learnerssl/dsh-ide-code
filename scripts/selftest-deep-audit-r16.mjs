@@ -54,6 +54,16 @@ check('创建工作区先打开成功再切工作区', app.indexOf('await openPr
 const main = read('src/client/99-main.js')
 check('open.watch 失败累计后放弃并提示', main.includes('G.openWatchRetries') && main.includes("G.t('openWith.openFailed')"))
 
+/* 第十八轮：经典模式下不再吞 DSH 原生文件粘贴 */
+const insertRef = read('src/client/58-insert-ref.js')
+check('无项目时纯文件粘贴放行给宿主', insertRef.includes("typeof G.projectRoot !== 'string' || G.projectRoot === ''"))
+check('AI 回合只读 diff 不显示放弃块按钮', editor.includes('tab.diff.aiTurn === undefined && typeof tab.diff.gitPath === \'string\''))
+/* 与同段注释相反：contain 会增加流式滚动成本，且改变 fixed 后代的包含块 */
+check('停靠会话根不再设置 contain', (() => {
+  const dock = read('src/client/60-dock.js')
+  return dock.includes("root.style.contain = ''") && dock.includes("root.style.contain = 'layout paint'") === false
+})())
+
 if (failed > 0) {
   console.error(`deep-audit-r16: ${failed} 项失败`)
   process.exit(1)
