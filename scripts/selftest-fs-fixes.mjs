@@ -278,6 +278,22 @@ try {
     && !existsSync(join(root, 'copy-batch-dest', 'copy-batch-missing.txt')),
     JSON.stringify({ copied: batchCopy.copied, failed: batchCopy.failed }))
 
+  console.log('fs.replace 单点替换登记用户写（撤销保护）')
+  const notedWrites = []
+  env.turns = { noteUserWrite: async (notedRoot, paths) => { notedWrites.push({ root: notedRoot, paths }) } }
+  writeFile('user-write.txt', 'needle here\n')
+  const singleReplace = await call('fs.replace', { root, query: 'needle', replacement: 'pin', target: { path: 'user-write.txt', line: 1, column: 1 } })
+  check('单点替换成功后驻 turns 的路径集合与文件一致',
+    singleReplace.replacedFiles?.[0] === 'user-write.txt'
+    && read('user-write.txt') === 'pin here\n'
+    && notedWrites.length === 1
+    && notedWrites[0].root === root
+    && JSON.stringify(notedWrites[0].paths) === JSON.stringify(['user-write.txt']),
+    JSON.stringify({ result: singleReplace, noted: notedWrites }))
+  const staleTarget = await call('fs.replace', { root, query: 'needle', replacement: 'x', target: { path: 'user-write.txt', line: 1, column: 1 } })
+  check('过期单点替换不登记用户写', staleTarget.stale === true && notedWrites.length === 1, JSON.stringify({ result: staleTarget, noted: notedWrites.length }))
+  env.turns = null
+
   console.log('Windows 保留设备名在 win32 桩下拒绝')
   mkdirSync(join(root, 'reserved'), { recursive: true })
   const reservedCreate = await withPlatform('win32', () => rejectedError(call('fs.create', { root, path: 'reserved/CON.txt' })))

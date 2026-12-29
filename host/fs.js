@@ -1646,7 +1646,7 @@ export function register(router, env) {
         return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
       }
       /* 读-改-写整个落在同一规范路径写锁内：等待期间文件可能被并发 write/replace 改过，必须锁内重读 */
-      return withPathLock(absolute, async () => {
+      const single = await withPathLock(absolute, async () => {
         const info = await stat(absolute).catch(() => undefined)
         if (info === undefined || !info.isFile() || info.size > fileSizeLimit) {
           return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: true }
@@ -1691,6 +1691,9 @@ export function register(router, env) {
         }
         return { replacedFiles: [relativePath(root, absolute)], replacedCount: 1, failed: [], scanned: 1, truncated: false, stale: false }
       })
+      /* 与批量分支同口径：单点替换也是用户亲自改文件，路径锁已释放后再登记，避免撤销覆盖 */
+      await recordUserWrites(env, root, single.replacedFiles)
+      return single
     }
 
     /* 模式 B：批量替换（全部替换 / 单个文件替换）。 */
