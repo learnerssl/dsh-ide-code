@@ -13,7 +13,9 @@ const stageDir = join(root, '.stage')
 const artifact = join(stageDir, 'client.lint.js')
 
 function run(command, args, label) {
-  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' })
+  /* 不走 shell：这里只调 process.execPath，Node 默认安装路径可能含空格，
+     shell 会把路径交给 cmd.exe 并在空格处截断（`'C:\Program' is not recognized`）。 */
+  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit' })
   if (result.error !== undefined || result.status !== 0) {
     if (result.error !== undefined) console.error(`lint: ${label} 启动失败`, result.error)
     process.exit(result.status ?? 1)

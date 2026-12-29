@@ -39,17 +39,31 @@ function write(file, text) {
   console.log(`release: 写入 ${file}`)
 }
 
-/* Windows 上 npm 是 npm.cmd，必须过 shell；其余平台直接 exec 更快 */
-const viaShell = process.platform === 'win32'
+/* Windows 上 npm 是 npm.cmd，只有它必须过 shell。shell 会把整条命令交给 cmd.exe、
+   不再单独加引号，所以 process.execPath（Node 默认装在含空格的 Program Files 下）
+   绝不能走 shell 分支，否则报 `'C:\Program' is not recognized`。 */
+const npmNeedsShell = process.platform === 'win32'
+
+/* cmd.exe 的引号规则：整条命令包一层引号后，内部引号写成两个 */
+function cmdQuote(value) {
+  return /[ \t"]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value
+}
 
 function run(command, commandArgs, label) {
   console.log(`release: ${label}`)
-  execFileSync(command, commandArgs, { cwd: root, stdio: 'inherit', shell: viaShell })
+  if (npmNeedsShell && command === 'npm') {
+    execFileSync([command, ...commandArgs.map(cmdQuote)].join(' '), { cwd: root, stdio: 'inherit', shell: true })
+    return
+  }
+  execFileSync(command, commandArgs, { cwd: root, stdio: 'inherit' })
 }
 
 function capture(command, commandArgs) {
   try {
-    return execFileSync(command, commandArgs, { cwd: root, encoding: 'utf8', shell: viaShell })
+    if (npmNeedsShell && command === 'npm') {
+      return execFileSync([command, ...commandArgs.map(cmdQuote)].join(' '), { cwd: root, encoding: 'utf8', shell: true })
+    }
+    return execFileSync(command, commandArgs, { cwd: root, encoding: 'utf8' })
   } catch (error) {
     console.error(`release: ${commandArgs.join(' ')} 失败`)
     if (typeof error.stdout === 'string') console.error(error.stdout.slice(-800))
@@ -112,12 +126,12 @@ function groupCount() {
 }
 
 /** 用实测计数改写三处会漂移的文档，不让发布依赖手抄。 */
-/** README 的安装命令与懒装起始版本写死当前版本号，发版时必须一起推进 */
+/** README 的安装命令写死当前版本号，发版时必须一起推进。
+    懒装起始版本是历史事实（1.19.9 引入），不随发版推进，故不在此替换。 */
 function refreshReadmeVersion(from, to) {
   const text = read('README.md')
     .replaceAll(`dsh-ide-code@${from}`, `dsh-ide-code@${to}`)
     .replaceAll(`dsh-ide-code-${from}.tgz`, `dsh-ide-code-${to}.tgz`)
-    .replaceAll(`从 ${from} 起`, `从 ${to} 起`)
   write('README.md', text)
 }
 

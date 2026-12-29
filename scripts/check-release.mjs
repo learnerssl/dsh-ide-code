@@ -11,8 +11,11 @@ const tgzPath = new URL(`../${pkg.name}-${pkg.version}.tgz`, import.meta.url)
 
 const localIntegrity = 'sha512-' + createHash('sha512').update(readFileSync(tgzPath)).digest('base64')
 let remoteIntegrity
+/* Windows 上 npm 是 npm.cmd，只能过 shell；整条命令作为一个字符串交给 shell，
+   既不拼参数（Node 24 对 shell+args 报 DEP0190），也不涉及 execPath 空格。 */
+const npmView = `npm view ${pkg.name}@${pkg.version} dist.integrity --registry=https://registry.npmjs.org`
 try {
-  remoteIntegrity = execFileSync('npm', ['view', `${pkg.name}@${pkg.version}`, 'dist.integrity', '--registry=https://registry.npmjs.org'], { encoding: 'utf8' }).trim()
+  remoteIntegrity = execFileSync(npmView, { encoding: 'utf8', shell: true }).trim()
 } catch (error) {
   console.error(`未发布或查询失败：${pkg.name}@${pkg.version}`)
   console.error(error.stderr?.toString() ?? error.message)

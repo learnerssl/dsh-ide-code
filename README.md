@@ -120,7 +120,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 要求：DeepSeek Harness **0.3.0-rc.1** 及以上（本包 `engines.dsh` 已声明）；支持桌面端与浏览器里的 `dsh web`。
 
-从 1.19.11 起，语言服务器（PHP 的 `intelephense`、Python 的 `pyright`）不再随插件预装：它们现在放在 `devDependencies`，安装时只占约 120MB。第一次打开 PHP/Python 文件时，Host 会自动 `npm install` 补装（需联网，约 20–60s）；离线时这次补装会失败：请求返回 `lsp-install-failed`（含失败原因、手动 `npm install --prefix <状态目录> <服务名>` 命令与诊断日志路径），状态栏提示同时列出上次失败原因，联网后重开文件即可。补装与索引缓存在 `~/.dsh/ide-code/`（可用 `IDE_CODE_LSP_HOME` 改路径），升级插件不会清掉它们。改用户配置里 `lsp.php` / `lsp.python` 的 `command` 可直接用系统命令，跳过补装。
+从 1.19.9 起，语言服务器（PHP 的 `intelephense`、Python 的 `pyright`）不再随插件预装：它们现在放在 `devDependencies`，安装时只占约 120MB。第一次打开 PHP/Python 文件时，Host 会自动 `npm install` 补装（需联网，约 20–60s）；离线时这次补装会失败：请求返回 `lsp-install-failed`（含失败原因、手动 `npm install --prefix <状态目录> <服务名>` 命令与诊断日志路径），状态栏提示同时列出上次失败原因，联网后重开文件即可。补装与索引缓存在 `~/.dsh/ide-code/`（可用 `IDE_CODE_LSP_HOME` 改路径），升级插件不会清掉它们。改用户配置里 `lsp.php` / `lsp.python` 的 `command` 可直接用系统命令，跳过补装。
 
 ## 功能
 
