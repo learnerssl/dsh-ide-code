@@ -708,12 +708,13 @@ async function ensurePhpContainer() {
     '--entrypoint', 'sh', PHP_IMAGE, '-c', 'while true; do sleep 3600; done',
   ], 20_000)
   let started = await start()
-  if (started === undefined) {
+  /* runDocker 失败一律 resolve('')，不会返回 undefined：判空串才能识别启动失败。 */
+  if (started === undefined || started === '') {
     /* 同名残留只可能是本实例上一次异常启动留下的：只清自己的名字，再重建一次。 */
     await runDocker(['rm', '-f', PHP_CONTAINER], 5000)
     started = await start()
   }
-  if (started === undefined) {
+  if (started === undefined || started === '') {
     phpContainerState = 'unknown'
     return false
   }

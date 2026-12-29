@@ -116,7 +116,7 @@ check('非中文界面：已知码换成翻译文案',
   translate('path-outside', '路径 /a 不在工作区 /b 内') === zhLookup['api.code.path-outside'])
 check('中文界面：已知码保留 Host 原文（含路径细节）',
   translateZh('path-outside', '路径 /a 不在工作区 /b 内') === '路径 /a 不在工作区 /b 内')
-check('未知码回落到 Host 原文', translate('some-new-code', 'Some host message') === 'Some host message')
+check('未知码走通用文案并带 code，不回落到 Host 中文', translate('some-new-code', 'Some host message') === '操作失败（some-new-code）')
 check('无码回落到 Host 原文', translate(undefined, 'Fallback') === 'Fallback')
 check('无码且无原文不报错', translate('', null) === '')
 check('参数化错误码按 params 渲染', translate('missing-argument', '缺少必要参数：path', { field: 'path' }) === '缺少必要参数：path')

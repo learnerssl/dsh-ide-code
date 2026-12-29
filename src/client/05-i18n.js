@@ -710,6 +710,7 @@ const DICT_ZH = {
   'api.code.path-invalid': '路径无效',
   'api.code.path-readonly': '该路径只读，不能写入',
   'api.code.not-found': '找不到目标',
+  'api.code.generic': '操作失败（{code}）',
   'api.code.exists': '目标已存在',
   'api.code.too-large': '内容过大，已超过上限',
   'api.code.read-failed': '读取失败',
@@ -1452,6 +1453,7 @@ const DICT_EN = {
   'api.code.path-invalid': 'Invalid path',
   'api.code.path-readonly': 'The path is read-only',
   'api.code.not-found': 'Target not found',
+  'api.code.generic': 'The operation failed ({code})',
   'api.code.exists': 'The target already exists',
   'api.code.too-large': 'The content exceeds the size limit',
   'api.code.read-failed': 'Read failed',
@@ -1529,6 +1531,7 @@ G.apiErrorMessage = function apiErrorMessage(code, fallback, params) {
   if (typeof code !== 'string' || code === '') return raw
   if (G.ideUsesChineseUi()) return raw
   const key = `api.code.${code}`
-  if (!(key in DICT_ZH)) return raw
+  /* 未映射的码不能回落 Host 中文原文，否则英文界面冒出中文；改带 code 的通用文案。 */
+  if (!(key in DICT_ZH)) return G.t('api.code.generic', { code })
   return G.t(key, params !== null && typeof params === 'object' ? params : undefined)
 }

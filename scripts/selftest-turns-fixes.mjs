@@ -90,6 +90,22 @@ async function main() {
   turns.register(router, { projects })
 
   try {
+    /* ── 0. 崩溃/关页遗留的回合按 abandon 收尾：不生成 AI 改动，撤销被拒 ── */
+    const abandonRepo = join(temp, 'abandoned turn')
+    mkdirSync(abandonRepo)
+    writeFileSync(join(abandonRepo, 'note.txt'), 'base\n')
+    await projects.open(abandonRepo)
+    const abandonBegin = await call(router, 'ai.turnBegin', { root: abandonRepo, sessionId: 'session-abandon' })
+    check('abandon: turn begins', abandonBegin?.active === true, JSON.stringify(abandonBegin))
+    writeFileSync(join(abandonRepo, 'note.txt'), 'user edit after restart\n')
+    const abandonResult = await call(router, 'ai.turnAbandon', { root: abandonRepo, sessionId: 'session-abandon', turnId: abandonBegin.turn.turnId })
+    check('abandon: active pointer released', abandonResult?.active === false, JSON.stringify(abandonResult))
+    const abandonState = await call(router, 'ai.turnState', { root: abandonRepo })
+    check('abandon: no active turn remains', Array.isArray(abandonState?.active) && abandonState.active.length === 0, JSON.stringify(abandonState?.active))
+    const abandonRestore = await call(router, 'ai.turnRestore', { root: abandonRepo, turnId: abandonBegin.turn.turnId }).then(() => null, (error) => error)
+    check('abandon: restore refused with turn-abandoned', abandonRestore?.code === 'turn-abandoned', errorDetail(abandonRestore))
+    check('abandon: user content untouched', readFileSync(join(abandonRepo, 'note.txt'), 'utf8') === 'user edit after restart\n', readFileSync(join(abandonRepo, 'note.txt'), 'utf8'))
+
     /* ── 1. 不可读文件不阻断快照；未变化时不误报，其他文件可正常撤销 ── */
     const unreadableRepo = join(temp, 'unreadable unchanged')
     mkdirSync(unreadableRepo)

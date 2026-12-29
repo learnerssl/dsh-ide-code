@@ -1253,7 +1253,13 @@ export function register(router, env) {
              lstat：同名悬空软链也视为已占用，否则 cp 会撞 EEXIST 中断整批复制 */
           const outcome = await withPathLocks([source, targetDir, target], async () => {
             if (await lstat(target).then(() => true, () => false)) return { occupied: true }
-            await cp(source, target, { recursive: true, errorOnExist: true, force: false })
+            try {
+              await cp(source, target, { recursive: true, errorOnExist: true, force: false })
+            } catch (error) {
+              /* cp 失败可能留半成品目标：不清理会让下次重试撞名变「副本2」，且不在 userPaths。 */
+              await rm(target, { recursive: true, force: true }).catch(() => undefined)
+              throw error
+            }
             return { occupied: false, target }
           })
           if (outcome.occupied) {
@@ -1312,7 +1318,13 @@ export function register(router, env) {
           /* 与 fs.copy 相同的锁内选名 + lstat：悬空软链占名也不能让 cp 报 EEXIST，并发粘贴不能互相覆盖 */
           const outcome = await withPathLocks([source, targetDir, target], async () => {
             if (await lstat(target).then(() => true, () => false)) return { occupied: true }
-            await cp(source, target, { recursive: true, errorOnExist: true, force: false })
+            try {
+              await cp(source, target, { recursive: true, errorOnExist: true, force: false })
+            } catch (error) {
+              /* cp 失败可能留半成品目标：不清理会让下次重试撞名变「副本2」，且不在 userPaths。 */
+              await rm(target, { recursive: true, force: true }).catch(() => undefined)
+              throw error
+            }
             return { occupied: false, target }
           })
           if (outcome.occupied) {

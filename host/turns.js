@@ -726,6 +726,24 @@ async function beginLocked(root, sessionId) {
   return { active: true, turn: publicSummary(manifest, true) }
 }
 
+/* 崩溃/关页遗留的回合不能按正常收尾：final 快照取「现在」，会把重开 IDE 前的用户改动算成 AI 改动并允许撤销。
+   abandon 只释放 active 指针、标记不可撤销，不生成 final/changed。 */
+async function abandonLocked(root, sessionId, expectedTurnId = '') {
+  const active = await readActive(root, sessionId)
+  if (active === null) {
+    await clearActive(root, sessionId)
+    return { active: false, turn: null }
+  }
+  if (expectedTurnId !== '' && active.turnId !== expectedTurnId) {
+    return { active: true, turn: null, skipped: true }
+  }
+  const abandoned = { ...active, status: 'abandoned', finishedAt: Date.now(), final: null, changed: [] }
+  await writeManifest(root, abandoned)
+  await clearActive(root, sessionId)
+  await prune(root)
+  return { active: false, turn: null }
+}
+
 async function endLocked(root, sessionId, expectedTurnId = '') {
   const active = await readActive(root, sessionId)
   if (active === null) {
@@ -820,6 +838,7 @@ async function restoreLocked(root, turnId, rawPath) {
   const manifest = await readManifest(root, turnId)
   if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
   if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
+  if (manifest.status === 'abandoned') throw new ApiError('turn-abandoned', '这个回合在重开前已中断，不能撤销', 409)
   /* 与其它会话并行时，整工作区快照的 changed 不能代表本会话的改动；
      撤销会把另一个会话的成果一并撤掉，宁可拒绝也不假装可精确回退。 */
   await assertNoActiveTurn(root)
@@ -1084,6 +1103,14 @@ export function register(router, env) {
     return result
   })
 
+  router.method('ai.turnAbandon', async (body) => {
+    const root = projectRoot(body)
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    const turnId = typeof body.turnId === 'string' ? body.turnId : ''
+    if (turnId !== '' && !validTurnId(turnId)) throw badRequest('turnId is invalid')
+    return await withLock(root, () => abandonLocked(root, sessionId, turnId))
+  })
+
   router.method('ai.turnState', async (body) => {
     const root = projectRoot(body)
     const active = await readActivePointers(root)
@@ -1103,6 +1130,7 @@ export function register(router, env) {
     safeJoin(root, path)
     const manifest = await readManifest(root, turnId)
     if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合', 404)
+    if (manifest.status === 'abandoned') throw new ApiError('turn-abandoned', '这个回合在重开前已中断，不能撤销', 409)
     const entry = Array.isArray(manifest.changed) ? manifest.changed.find((item) => item.path === path) : null
     if (entry === undefined || entry === null) throw new ApiError('turn-path-not-found', '这个文件不在该回合的改动里', 404)
     const readSide = async (side) => {
@@ -1156,6 +1184,7 @@ export function register(router, env) {
     const manifest = await readManifest(root, turnId)
     if (manifest === null) throw new ApiError('turn-not-found', '找不到这个 AI 回合的快照', 404)
     if (manifest.status === 'active') throw new ApiError('turn-active', 'AI 仍在修改，等本轮结束后再撤销', 409)
+  if (manifest.status === 'abandoned') throw new ApiError('turn-abandoned', '这个回合在重开前已中断，不能撤销', 409)
     await assertNoActiveTurn(root)
     if (manifest.overlap === true) throw new ApiError('turn-overlap', '这个 AI 回合与另一个会话在时间上重叠，改动无法归属，已禁止撤销；请按文件手工核对后再处理', 409)
     if (manifest.overlap === undefined && await overlapsOtherTurn(root, manifest, Number(manifest.finishedAt) || Date.now())) {

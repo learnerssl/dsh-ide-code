@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ApiError, badRequest, hostLog, HOST_LOG_PATH, missingArgument } from './context.js'
 import { dirsWith, killProcessTree, resolveExecutable, spawnExternal } from './process-utils.js'
 import { IDE_LANGUAGE_CAPABILITIES, IDE_LSP_SERVERS, IDE_LSP_LANGUAGES_LIST } from '../shared/languages.js'
+import { filteredEnvironment } from './terminal-pty.js'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 /**
@@ -224,11 +225,12 @@ async function ensureServer(server, entry = serverEntry(server)) {
           mkdirSync(lspStateRoot(), { recursive: true })
           const child = installHooks.spawn(npm, ['install', server, '--no-save', '--no-package-lock', '--no-audit', '--no-fund', '--prefix', lspStateRoot()], {
             cwd: lspStateRoot(),
-            env: process.env,
+            /* 过滤敏感环境变量：npm postinstall 是任意代码，不该拿到模型 key/token。 */
+            env: filteredEnvironment(process.env),
             stdio: ['ignore', 'ignore', 'pipe'],
           })
           let stderr = ''
-          child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+          child.stderr?.on('data', (chunk) => { stderr = (stderr + String(chunk)).slice(-64 * 1024) })
           const timer = setTimeout(() => {
             killProcessTree(child)
             rejectPromise(new Error(`安装 ${server} 超时（npm install）`))

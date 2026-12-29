@@ -336,9 +336,9 @@ G.IdeApp = function IdeApp(props) {
         settled.delete(key)
         tasks.push(() => G.api('ai.turnBegin', { root: trackedRoot, sessionId }).catch(() => undefined))
       } else if (status !== undefined && status.running !== true && !sessions.has(key) && !settled.has(key)) {
-        /* 空闲会话补一次收尾：清理上次页面关闭/崩溃时遗留的 active 指针。 */
+        /* 空闲会话补一次收尾：遗留指针按 abandon 处理，不把重开前的用户改动算成 AI 改动。 */
         settled.add(key)
-        tasks.push(() => G.api('ai.turnEnd', { root: trackedRoot, sessionId }).catch(() => undefined))
+        tasks.push(() => G.api('ai.turnAbandon', { root: trackedRoot, sessionId }).catch(() => undefined))
       }
     }
     if (tasks.length === 0) return
@@ -379,7 +379,7 @@ G.IdeApp = function IdeApp(props) {
         const knownIdle = status !== undefined && status.running !== true
         const missing = status === undefined && item.sessionId !== currentSessionId && !known.has(item.sessionId)
         if (!knownIdle && !missing) continue
-        const result = await G.api('ai.turnEnd', { root, sessionId: item.sessionId, turnId: item.turnId }).catch(() => undefined)
+        const result = await G.api('ai.turnAbandon', { root, sessionId: item.sessionId, turnId: item.turnId }).catch(() => undefined)
         if (result?.skipped !== true) ended = true
       }
       if (ended) setGitRefreshToken((token) => token + 1)
@@ -1658,8 +1658,21 @@ G.IdeApp = function IdeApp(props) {
     scheduleDraftBackup(path)
   }, [scheduleEditorFlush, scheduleDraftBackup, setEditorBuffer])
 
+  /* 同一路径的保存串行：两次 ⌘S 撞在一起时，第二个看到的是上一次写盘后的 revision，
+     否则第二个带旧 revision 落盘会假报 revision-conflict。普通/合并/对比保存共用一条队列。 */
+  const saveSerializedQueueRef = useRef(new Map())
+  const saveSerialized = useCallback((path, task) => {
+    const queue = saveSerializedQueueRef.current
+    const previous = queue.get(path) ?? Promise.resolve()
+    const run = previous.then(() => task(), () => task())
+    const tail = run.then(() => undefined, () => undefined)
+    queue.set(path, tail)
+    void tail.then(() => { if (queue.get(path) === tail) queue.delete(path) })
+    return run
+  }, [])
+
   /** 合并视图的保存：把右侧合并结果写到最新磁盘版本之上；磁盘再次变化则刷新左侧但保留右侧。 */
-  const saveMergeTab = useCallback(async (path) => {
+  const saveMergeTabDirect = useCallback(async (path) => {
     if (project === null) return false
     const root = project.root
     const generation = sessionGenerationRef.current
@@ -1765,7 +1778,6 @@ G.IdeApp = function IdeApp(props) {
       return false
     }
   }, [project, patchTab, refreshGit, cancelDraftTimer, removeDraft, t])
-  saveMergeTabRef.current = saveMergeTab
 
   /**
    * 只负责写盘（自动保存、批量替换前刷盘、流水线通过后都走这里）。
@@ -1902,18 +1914,10 @@ G.IdeApp = function IdeApp(props) {
     }
   }, [project, patchTab, refreshGit, t, cancelDraftTimer, removeDraft, readEditorBuffer, dropEditorBuffer])
 
-  /* 同一路径的保存串行：两次 ⌘S 撞在一起时，第二个看到的是上一次写盘后的 revision，
-     否则第二个带旧 revision 落盘会假报 revision-conflict 并弹出合并视图。 */
-  const saveFileQueueRef = useRef(new Map())
-  const saveFile = useCallback((path, options) => {
-    const queue = saveFileQueueRef.current
-    const previous = queue.get(path) ?? Promise.resolve()
-    const run = previous.then(() => saveFileDirect(path, options), () => saveFileDirect(path, options))
-    const tail = run.then(() => undefined, () => undefined)
-    queue.set(path, tail)
-    void tail.then(() => { if (queue.get(path) === tail) queue.delete(path) })
-    return run
-  }, [saveFileDirect])
+  const saveMergeTab = useCallback((path) => saveSerialized(path, () => saveMergeTabDirect(path)), [saveSerialized, saveMergeTabDirect])
+  saveMergeTabRef.current = saveMergeTab
+
+  const saveFile = useCallback((path, options) => saveSerialized(path, () => saveFileDirect(path, options)), [saveSerialized, saveFileDirect])
 
   /**
    * 被自检拦下时的出口：仍然保存。
@@ -2183,8 +2187,13 @@ G.IdeApp = function IdeApp(props) {
       window.clearTimeout(timer)
       autoSaveTimersRef.current.delete(key)
     }
+    /* 改名/移动后旧 URI 的 LSP 文档与诊断不会自己消失：逐条 didClose，长会话不积压。 */
     const draftRoot = project?.root ?? ''
     if (typeof draftRoot === 'string' && draftRoot !== '') {
+      for (const [oldPath] of remapped) {
+        if (oldPath.startsWith('~')) continue
+        G.api('lsp.didClose', { root: draftRoot, path: oldPath }).catch(() => undefined)
+      }
       for (const [oldPath, newPath] of remapped) {
         const content = buffers.get(newPath)
         if (typeof content !== 'string') continue
@@ -2824,6 +2833,10 @@ G.IdeApp = function IdeApp(props) {
         /* 用户可能在往返期间重开了同路径普通文件：标签还在时不能清空 activePath，缓冲也归它 */
         const ordinary = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === wsPath && item.kind !== 'diff')
         if (ordinary === undefined) dropEditorBuffer(wsPath)
+        else if (typeof G.projectRoot === 'string' && G.projectRoot !== '') {
+          /* 普通文件标签被 diff 收起，但它登记的 LSP 文档要一起释放。 */
+          G.api('lsp.didClose', { root: G.projectRoot, path: wsPath }).catch(() => undefined)
+        }
         /* 只关这次的 diff 标签：按 path 过滤会连带关掉用户刚重开的同路径普通文件标签 */
         setTabs((current) => current.filter((item) => !(item.path === wsPath && item.kind === 'diff')))
         setActivePath((current) => (current === wsPath ? (ordinary === undefined ? null : wsPath) : current))
@@ -3159,7 +3172,7 @@ G.IdeApp = function IdeApp(props) {
   }, [project, refreshGit, hasEditorBuffer])
 
   /* 两文件对比：左右两侧都可编辑，⌘S / 自动保存时写回两个文件 */
-  const saveCompareTab = useCallback(async (path) => {
+  const saveCompareTabDirect = useCallback(async (path) => {
     if (project === null) return false
     const root = project.root
     const generation = sessionGenerationRef.current
@@ -3213,6 +3226,8 @@ G.IdeApp = function IdeApp(props) {
       return false
     }
   }, [project, patchTab, refreshGit, t])
+
+  const saveCompareTab = useCallback((path) => saveSerialized(path, () => saveCompareTabDirect(path)), [saveSerialized, saveCompareTabDirect])
 
   /* 关闭脏标签的“保存并关闭”：合并/对比/普通文件各走自己的写盘路径，返回是否成功 */
   const saveTabForClose = useCallback(async (path) => {

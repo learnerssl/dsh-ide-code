@@ -611,7 +611,7 @@ const { G } = loadClient(runtime.react)
   check('stageDiffHunk 保存失败即中止，与 discard 对齐',
     normalize(stageCode).includes('const saved = await saveFileRef.current?.(path) if (saved === false) return')
     && normalize(stageCode).includes('} catch { return }'))
-  const compareCode = sliceSource(appSource, 'const saveCompareTab = useCallback', 'const saveTabForClose = useCallback')
+  const compareCode = sliceSource(appSource, 'const saveCompareTabDirect = useCallback', 'const saveCompareTab = useCallback')
   check('saveCompareTab 成功返回 true、中止/失败返回 false',
     compareCode.includes('return true') && compareCode.includes('return false')
     && compareCode.split('return false').length - 1 >= 3)

@@ -589,7 +589,7 @@ function check(name, condition, detail) {
 
 // 9. 合并视图保存：成功将结果写到最新磁盘版本之上；磁盘再次变化刷新左侧并保留右侧草稿
 {
-  const code = extractCallback(appSrc, 'const saveMergeTab = useCallback(');
+  const code = extractCallback(appSrc, 'const saveMergeTabDirect = useCallback(');
   const make = (respond) => {
     const state = {
       tabsRef: { current: [{ path: 'src/a.js', kind: 'diff', diff: { left: 'REMOTE NEW', editable: true, merge: true, mergeBaseRevision: 'r2' }, content: 'MY MERGE', savedContent: 'REMOTE NEW', revision: 'r2', dirty: true, identity: 1 }] },

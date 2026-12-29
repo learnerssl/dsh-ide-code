@@ -455,6 +455,15 @@ const IDE_PLUGIN = {
       /* ignore */
     }
 
+    /* 页面卸载（刷新/关窗）时恢复皮肤效果，避免 suspend 写入的关闭状态永久遗留。 */
+    try {
+      const resumeOnHide = () => { try { G.resumeSkinEffects?.() } catch { /* ignore */ } }
+      window.addEventListener('pagehide', resumeOnHide)
+      ctx.effect(() => () => window.removeEventListener('pagehide', resumeOnHide), 'ide-code: skin effects on pagehide')
+    } catch {
+      /* ignore */
+    }
+
     /* ── 清理「每会话右侧面板布局」里由 dsh-vscode-mode 留下的『文件编辑』标签 ──
      * 官方右侧栏会把每个会话的布局持久化到 localStorage（键 dsh.sidebar-right.v1.<sessionId>），
      * 切换会话时恢复该布局 → 历史上被 vscode-mode 写过标签的会话会「自动展开右侧栏」。

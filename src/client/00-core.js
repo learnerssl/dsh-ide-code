@@ -193,6 +193,13 @@ G.mode = {
         console.error('[ide-code] mode listener failed', error)
       }
     }
+    /* 皮肤粒子/动效在覆盖层下空跑 rAF：进入 IDE 暂停、退出恢复原设置。 */
+    try {
+      if (next) G.suspendSkinEffects?.()
+      else G.resumeSkinEffects?.()
+    } catch (error) {
+      console.error('[ide-code] toggle skin effects failed', error)
+    }
   },
   toggle() {
     G.mode.set(!ideModeVisible)
