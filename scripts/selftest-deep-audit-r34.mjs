@@ -19,7 +19,7 @@ function check(name, cond, detail) {
 }
 
 const lint = readFileSync(join(ROOT, 'host/lint.js'), 'utf8')
-check('legacy 配置按文件目录向上级联探测', lint.includes('function hasLegacyRegexConfig(from) {'))
+check('legacy 配置按文件目录向上级联探测', lint.includes('function hasLegacyRegexConfig(from, root = from) {'))
 check('项目 eslint 候选跳过 v8 继续找 v9', lint.includes("if (ProjectESLint.configType === 'eslintrc') continue"))
 const app = readFileSync(join(ROOT, 'src/client/90-app.js'), 'utf8')
 check('入口与切工作区切根后按同步 G.projectRoot 判活性', app.includes('const entryRoot = G.projectRoot') && app.includes('const targetRoot = G.projectRoot') && app.includes('G.projectRoot !== entryRoot') && app.includes('&& G.projectRoot === targetRoot'))

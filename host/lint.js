@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { inside } from './paths.js'
 
 import { ESLint } from 'eslint'
@@ -345,7 +345,19 @@ function configSignature(root, from = root) {
     const text = content.toString('utf8')
     const specifiers = []
     if (/\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(file)) specifiers.push(...configSpecifiers(text))
-    const legacy = legacyExtendsSpecifiers(text)
+    /* 只有 legacy 配置（及 package.json 的 eslintConfig）才可能出现 extends；
+       对 .eslintignore / package.json scripts / 普通依赖误判会让整个签名退化成 null、缓存永久失效。 */
+    const baseName = basename(file)
+    let legacy = []
+    if (LEGACY_CONFIG_FILES.includes(baseName)) legacy = legacyExtendsSpecifiers(text)
+    else if (baseName === 'package.json') {
+      try {
+        const pkg = JSON.parse(text)
+        if (pkg !== null && typeof pkg === 'object' && pkg.eslintConfig !== undefined) legacy = legacyExtendsSpecifiers(JSON.stringify(pkg.eslintConfig))
+      } catch {
+        return null
+      }
+    }
     if (legacy === null) return null
     specifiers.push(...legacy)
     for (const specifier of specifiers) {
@@ -356,10 +368,12 @@ function configSignature(root, from = root) {
   return parts.join('|')
 }
 
-function hasLegacyRegexConfig(from) {
+function hasLegacyRegexConfig(from, root = from) {
   const home = homedir()
   let level = from
   for (;;) {
+    /* ESLint 8 在 cwd 位于 home 之下时不加载 homedir 个人配置；把它算作 legacy 会抑制 fallback 使规则全失效 */
+    if (level === home && root !== home) break
     for (const name of LEGACY_CONFIG_FILES) {
       if (existsSync(join(level, name))) return true
     }
@@ -460,7 +474,7 @@ async function getEslint(root, signature = configSignature(root), from = root) {
     try {
       /* 内置 ESLint 8 不认 flat config；项目只有 eslint.config.* 时必须用 fallback 规则，
          否则等同于“无配置”，no-undef 与 fix 全部失效。 */
-      const legacy = hasLegacyRegexConfig(from)
+      const legacy = hasLegacyRegexConfig(from, root)
       instance = new ESLint({
         cwd: root,
         useEslintrc: true,
@@ -938,7 +952,7 @@ async function getEslintFixer(root, from = root) {
   let instance = projectFlatEslint(root, flatConfig, configDir, { fix: true })
   if (instance === null) {
     try {
-      const legacy = hasLegacyRegexConfig(from)
+      const legacy = hasLegacyRegexConfig(from, root)
       instance = new ESLint({
         cwd: root,
         useEslintrc: true,
@@ -978,7 +992,9 @@ export async function fix(body, env) {
     throw new ApiError('unsupported-language', 'ESLint 自动修复只支持 JS / JSX', 400)
   }
   const content = typeof body.content === 'string' ? body.content : ''
-  const eslint = await getEslintFixer(root, dirname(realAbsolute ?? absolute))
+  /* 与 eslintDiagnostics 同用文件词法目录：ESLint 按 filePath 目录发现配置，
+     realAbsolute 仅用于真实路径越界围栏。 */
+  const eslint = await getEslintFixer(root, dirname(absolute))
   if (eslint === null || eslint === undefined) throw new ApiError('eslint-unavailable', 'ESLint 不可用', 500)
   let results
   try {

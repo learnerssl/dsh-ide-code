@@ -1114,7 +1114,14 @@ async function readExternal(body, env) {
     throw new ApiError('read-failed', `读取外部定义失败：${String(error?.message ?? error)}`, 500)
   }
   if (buffer.includes(0)) throw new ApiError('external-binary', '外部定义是二进制文件，无法以只读标签打开', 400)
-  return { content: buffer.toString('utf8'), absolutePath: target, name: basename(target), size: buffer.length }
+  /* 与 fs.readExternal 同口径：非 UTF-8 文本不能当有效内容打开，否则用户一保存就写成 U+FFFD */
+  let notUtf8 = false
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    notUtf8 = true
+  }
+  return { content: notUtf8 ? '' : buffer.toString('utf8'), absolutePath: target, name: basename(target), size: buffer.length, notUtf8 }
 }
 
 /** Hover 的 contents 有四种形状：字符串 / {kind,value} / MarkedString / 数组。统一成 markdown 字符串。 */

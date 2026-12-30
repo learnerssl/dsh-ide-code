@@ -424,7 +424,7 @@ function mergePlugins(required, configured) {
   return merged
 }
 
-async function runPrettier(content, parser, absolute, config, root = null) {
+async function runPrettier(content, parser, absolute, config, root = null, options = {}) {
   const eol = detectEol(content)
   try {
     const source = parser === 'php' ? await expandEmbeddedBlocks(content, absolute, config) : content
@@ -433,6 +433,9 @@ async function runPrettier(content, parser, absolute, config, root = null) {
     if (parser === 'svelte') requiredPlugins.push(await loadSveltePlugin())
     const plugins = mergePlugins(requiredPlugins, config.plugins)
     const formatted = await prettierFormat(source, {
+      /* 与 LSP 兜底路径同口径：模型缩进设置作为默认，项目 Prettier/editorconfig 覆盖它 */
+      ...(Number.isInteger(options.tabSize) && options.tabSize > 0 && options.tabSize <= 16 ? { tabWidth: options.tabSize } : {}),
+      ...(typeof options.insertSpaces === 'boolean' ? { useTabs: !options.insertSpaces } : {}),
       ...config,
       parser,
       plugins,
@@ -508,7 +511,7 @@ async function formatDocumentWithFormatter(body, env) {
     return { content: await runExternal(body.content, external, absolute, root), formatter: external.tool }
   }
   const config = await loadConfig(absolute)
-  return { content: await runPrettier(body.content, parser, absolute, config, root), formatter: 'prettier' }
+  return { content: await runPrettier(body.content, parser, absolute, config, root, body), formatter: 'prettier' }
 }
 
 /* ── 选区格式化 ─────────────────────────────────────────────────────── */
@@ -705,7 +708,7 @@ async function formatRangeWithFormatter(body, env) {
     formatted = await runExternal(original, external, absolute, root)
   } else {
     const config = await loadConfig(absolute)
-    formatted = await runPrettier(original, parser, absolute, config, root)
+    formatted = await runPrettier(original, parser, absolute, config, root, body)
   }
   if (formatted === original) return { content: original, changed: false }
   const starts = lineStarts(original)

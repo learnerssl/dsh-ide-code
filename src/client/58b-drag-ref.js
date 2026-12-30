@@ -290,7 +290,7 @@ function install(ctx) {
 				const chevron = row.querySelector(".edrv-tree-chev");
 				const isDir = chevron !== null && (chevron.textContent || "").trim() !== "";
 				event.dataTransfer.effectAllowed = "copy";
-				event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ path, isDir }));
+				event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ path, isDir, root: canonicalRoot(currentRefRoot()) }));
 				event.dataTransfer.setData("text/plain", path);
 			};
 			const onDragOver = (event) => {
@@ -315,6 +315,11 @@ function install(ctx) {
 				event.stopPropagation();
 				const payload = payloadOf(event.dataTransfer);
 				if (payload === null) {
+					return;
+				}
+				/* 拖拽负载已带来源根：跨工作区拖来的相对路径不能按当前根解释 */
+				if (typeof payload.root !== "string" || canonicalRoot(payload.root) === "" || canonicalRoot(payload.root) !== canonicalRoot(currentRefRoot())) {
+					toast(G.t('ref.crossWorkspaceCannotOpen'), "err");
 					return;
 				}
 				const result = insertRef(ctx, { path: payload.path, isDir: payload.isDir === true });

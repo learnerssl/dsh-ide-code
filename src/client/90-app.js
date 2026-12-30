@@ -2033,6 +2033,8 @@ G.IdeApp = function IdeApp(props) {
       }
     }
     if (!stillCurrent()) return
+    /* prepare/dockerHint 在途期间用户可能已修掉报错：用旧快照拦保存会卡住自动保存并跳到旧行号 */
+    if (readEditorBuffer(path, content) !== content) return
     if (prepared.errors.length > 0) {
       const first = prepared.errors[0]
       /* 一次报错往往不止一条（实测 `resource/Channels/index.php` 有 15 条同类），

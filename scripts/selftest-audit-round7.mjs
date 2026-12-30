@@ -62,7 +62,7 @@ try {
   writeFileSync(join(parentDir, 'eslint.config.js'), 'export default [{ rules: { semi: "off" } }]\n')
   const moduleSource = `import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 ${constants}
 ${pieces}
