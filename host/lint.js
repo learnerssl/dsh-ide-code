@@ -417,7 +417,7 @@ function findFlatConfig(root) {
  * 项目本地 flat config 只有 eslint v9+ 才真正读取 eslint.config.*。
  * 本地 v8 / 缺失 / 加载失败都返回 null，交给内置 ESLint 8 回退。
  */
-function projectFlatEslint(root, flatConfig, extraOptions) {
+function projectFlatEslint(root, flatConfig, configDir, extraOptions) {
   if (flatConfig === undefined) return null
   try {
     const projectRequire = createRequire(join(root, 'package.json'))
@@ -429,19 +429,22 @@ function projectFlatEslint(root, flatConfig, extraOptions) {
     /* 真实 v8 暴露 configType === 'eslintrc'；版本号兜底覆盖没有该字段的 v8。 */
     if (ProjectESLint.configType === 'eslintrc') return null
     if (Number.isFinite(major) && major > 0 && major < 9) return null
-    return new ProjectESLint({ cwd: root, errorOnUnmatchedPattern: false, ...extraOptions })
+    /* v9 扁平配置从 cwd 向上发现；cwd 必须是实际配置文件所在目录，monorepo 子包配置才会生效。 */
+    return new ProjectESLint({ cwd: configDir, errorOnUnmatchedPattern: false, ...extraOptions })
   } catch {
     return null
   }
 }
 
 /** 优先用项目自己的 eslint（支持 eslint.config.js / 自定义规则），否则用插件内置 ESLint。 */
-async function getEslint(root, signature = configSignature(root)) {
-  if (signature === null) eslintCache.delete(root)
-  const cached = signature === null ? undefined : eslintCache.get(root)
+async function getEslint(root, signature = configSignature(root), from = root) {
+  const flatConfig = findFlatConfig(from)
+  const configDir = flatConfig === undefined ? root : dirname(flatConfig)
+  const cacheKey = `${root}\0${configDir}`
+  if (signature === null) eslintCache.delete(cacheKey)
+  const cached = signature === null ? undefined : eslintCache.get(cacheKey)
   if (cached !== undefined && cached.signature === signature) return cached.instance
-  const flatConfig = findFlatConfig(root)
-  let instance = projectFlatEslint(root, flatConfig, {})
+  let instance = projectFlatEslint(root, flatConfig, configDir, {})
   if (instance === null) {
     try {
       /* 内置 ESLint 8 不认 flat config；项目只有 eslint.config.* 时必须用 fallback 规则，
@@ -458,7 +461,7 @@ async function getEslint(root, signature = configSignature(root)) {
       instance = null
     }
   }
-  if (signature !== null) rememberEslintInstance(eslintCache, root, { signature, instance })
+  if (signature !== null) rememberEslintInstance(eslintCache, cacheKey, { signature, instance })
   return instance
 }
 
@@ -485,8 +488,9 @@ function rememberEslint(key, diagnostics) {
 }
 
 async function eslintDiagnostics(root, absolute, content) {
-  const signature = configSignature(root, dirname(absolute))
-  const eslint = await getEslint(root, signature)
+  const from = dirname(absolute)
+  const signature = configSignature(root, from)
+  const eslint = await getEslint(root, signature, from)
   if (eslint === null || eslint === undefined) return null
   const cacheKey = signature === null ? null : `${signature}\u0000${absolute}\u0000${createHash('sha1').update(content).digest('hex')}`
   const cached = cacheKey === null ? undefined : eslintResultCache.get(cacheKey)
@@ -914,11 +918,13 @@ const eslintFixCache = new Map()
 
 async function getEslintFixer(root, from = root) {
   const signature = configSignature(root, from)
-  if (signature === null) eslintFixCache.delete(root)
-  const cached = signature === null ? undefined : eslintFixCache.get(root)
+  const flatConfig = findFlatConfig(from)
+  const configDir = flatConfig === undefined ? root : dirname(flatConfig)
+  const cacheKey = `${root}\0${configDir}`
+  if (signature === null) eslintFixCache.delete(cacheKey)
+  const cached = signature === null ? undefined : eslintFixCache.get(cacheKey)
   if (cached !== undefined && cached.signature === signature) return cached.instance
-  const flatConfig = findFlatConfig(root)
-  let instance = projectFlatEslint(root, flatConfig, { fix: true })
+  let instance = projectFlatEslint(root, flatConfig, configDir, { fix: true })
   if (instance === null) {
     try {
       const legacy = hasLegacyRegexConfig(root)
@@ -934,7 +940,7 @@ async function getEslintFixer(root, from = root) {
       instance = null
     }
   }
-  if (signature !== null) rememberEslintInstance(eslintFixCache, root, { signature, instance })
+  if (signature !== null) rememberEslintInstance(eslintFixCache, cacheKey, { signature, instance })
   return instance
 }
 

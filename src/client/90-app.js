@@ -96,6 +96,7 @@ G.IdeApp = function IdeApp(props) {
   const restoringRootRef = useRef(null)
   const restoreTaskRef = useRef(null)
   const sessionGenerationRef = useRef(0)
+  const switchWorkspaceSeqRef = useRef(0)
   const sessionSaveTimerRef = useRef(null)
   /* 标签身份与最新一次「打开文件」请求：异步读盘/写盘返回后据此丢弃过期响应，不能按相对路径误伤同名新标签 */
   const tabIdentityRef = useRef(0)
@@ -3566,9 +3567,13 @@ G.IdeApp = function IdeApp(props) {
         }
         /* 会话属于别的工作区：先对齐项目根（脏文件保存失败会中止），再切右侧 AI 会话，避免左右错乱 */
         if (targetPath !== '') await openProjectPath(targetPath)
+        const entryGeneration = sessionGenerationRef.current
+        const entryRoot = projectRef.current?.root
         try {
           const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
           const value = await G.api('workspaces.sessions', { path: targetPath, currentSessionId: '' })
+          /* 会话清单在途期间用户已切换工作区：不能再把入口工作区的会话切回主视图 */
+          if (sessionGenerationRef.current !== entryGeneration || projectRef.current?.root !== entryRoot) return
           const rows = Array.isArray(value?.sessions) ? value.sessions : []
           if (rows.length > 0 && typeof rows[0].id === 'string' && ui !== undefined && ui !== null && typeof ui.openSession === 'function') ui.openSession(rows[0].id)
           else if (ui !== undefined && ui !== null && typeof ui.openWorkspace === 'function') await ui.openWorkspace(pending.key)
@@ -3914,23 +3919,33 @@ G.IdeApp = function IdeApp(props) {
     if (workspace === null || workspace === undefined) return
     sessionPinnedRef.current = false
     const service = workspaceService()
+    const seq = ++switchWorkspaceSeqRef.current
     try {
       /* 先对齐项目根：脏文件保存失败会中止，此时右侧 AI 会话必须留在原工作区 */
       if (service !== undefined && service !== null && typeof workspace.path === 'string' && workspace.path !== '') {
         await openProjectPath(workspace.path)
       }
+      if (switchWorkspaceSeqRef.current !== seq) return
+      const generation = sessionGenerationRef.current
+      const targetRoot = projectRef.current?.root
+      const stillCurrent = () => switchWorkspaceSeqRef.current === seq
+        && sessionGenerationRef.current === generation
+        && projectRef.current?.root === targetRoot
       if (service !== undefined && service !== null && typeof service.openWorkspace === 'function' && typeof workspace.id === 'string') {
         await service.openWorkspace(workspace.id)
+        if (!stillCurrent()) return
       }
       /* 右侧 AI 要切到新工作区：打开该工作区最近的一个会话；没有会话就开一个新的空会话 */
       if (service !== undefined && service !== null && typeof workspace.path === 'string' && workspace.path !== '') {
         let sessions = []
         try {
           const value = await G.api('workspaces.sessions', { path: workspace.path, currentSessionId: '' })
+          if (!stillCurrent()) return
           sessions = Array.isArray(value?.sessions) ? value.sessions : []
         } catch {
           sessions = []
         }
+        if (!stillCurrent()) return
         try {
           if (sessions.length > 0 && typeof sessions[0].id === 'string' && typeof service.openSession === 'function') {
             service.openSession(sessions[0].id)

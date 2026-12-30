@@ -18,10 +18,11 @@ function check(name, cond, detail) {
 }
 
 const fsHost = read('host/fs.js')
-const savedAt = fsHost.indexOf('saved = await withWriteLock(root, body.path')
-const reRegisterAt = fsHost.indexOf('if (added.length === 0) await env.turns.noteUserWrite(root, notes)')
-check('并发补登在路径写锁外，不与撤销死锁', savedAt > 0 && reRegisterAt > savedAt
-  && !fsHost.includes('const saved = await withWriteLock(root, body.path'))
+const noteAt = fsHost.indexOf('added = await env.turns.noteUserWrite(root, notes)')
+const writeAt = fsHost.indexOf('await withWriteLock(root, body.path, () => writeProjectFile(root, body))')
+const rollbackAt = fsHost.indexOf('await env.turns?.dropUserWrite?.(root, state.added)')
+check('登记在路径写锁前、回滚在锁外按在途合并口径', noteAt > 0 && writeAt > noteAt && rollbackAt > writeAt
+  && !fsHost.includes('if (added.length === 0) await env.turns.noteUserWrite(root, notes)'))
 check('非 Git 搜索文件枚举与候选扫描同口径', fsHost.includes('if (!entry.isFile() || searchDirExcluded(entry.name)) continue'))
 check('单点替换经软链写入时登记真实目标', fsHost.includes('const files = [relativePath(root, absolute)]')
   && fsHost.includes('if (real !== undefined && real !== absolute && withinRoot(root, real)) files.push(relativePath(root, real))')

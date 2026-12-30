@@ -718,7 +718,7 @@ G.editorPrefs = {
       options.tabSize = p.tabSize
       options.insertSpaces = true
       options.detectIndentation = false
-    }
+    } else options.detectIndentation = true
     return options
   },
 }
@@ -898,7 +898,7 @@ G.savePipeline = {
       const raw = localStorage.getItem(IDE_PIPELINE_PREVIEW_KEY)
       if (raw === null || raw === '') return false
       const list = JSON.parse(raw)
-      return Array.isArray(list) && (list.includes(key) || list.includes(target))
+      return Array.isArray(list) && (list.includes(key) || (legacy && list.includes(target)))
     } catch {
       return false
     }

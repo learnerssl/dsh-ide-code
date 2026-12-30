@@ -19,7 +19,8 @@ function check(name, cond, detail) {
 
 const fsHost = read('host/fs.js')
 check('xclip stdin 有 error 监听，EPIPE 不崩 Host', fsHost.includes("child.stdin.on('error', () => {})"))
-check('并发写成功后按 added 补登用户写', fsHost.includes('if (added.length === 0) await env.turns.noteUserWrite(root, notes)'))
+check('并发写合并登记，全部在途写无一成功才回滚', fsHost.includes('const writeTurnNotes = (globalThis.__ideFsWriteTurnNotes ??= new Map())')
+  && fsHost.includes('state.added.push(...added)') && fsHost.includes('if (!state.succeeded && state.added.length > 0)'))
 check('批量替换按真实大小写路径回传并登记', fsHost.includes('capped: cappedInFile, path: relativePath(root, actual)')
   && fsHost.includes('replacedFiles.push(outcome.path)')
   && fsHost.includes('recordUserWrites(env, root, outcome.path)'))

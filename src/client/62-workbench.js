@@ -139,6 +139,20 @@ G.resolveConflictText = function resolveConflictText(text, choice) {
  * 只列已有脚本、不猜命令：npm 走 `npm run x`（pnpm / yarn 项目同样可跑），
  * composer 走 `composer run-script x`（script 为数组时也由 composer 自己展开）。
  */
+/* 任务 id 会原样写进工作区终端执行；脚本名与子包目录来自项目文件，必须按平台引用防 shell 注入。 */
+function ideTaskArg(value, forceQuote) {
+  const text = String(value ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim()
+  if (text === '') return null
+  const win = typeof G.isWindowsPlatform === 'function' && G.isWindowsPlatform() === true
+  /* cmd.exe 双引号内仍展开 %VAR% / !VAR!，且引号无法可靠转义，只放行安全字符 */
+  if (win) {
+    if (!/^[A-Za-z0-9_./:@+ -]+$/.test(text)) return null
+    return forceQuote === true || text.includes(' ') ? `"${text}"` : text
+  }
+  if (/^[A-Za-z0-9_./:@+ -]+$/.test(text)) return forceQuote === true ? `"${text}"` : text
+  return `'${text.replace(/'/g, `'\\''`)}'`
+}
+
 G.taskItemsFromManifests = function taskItemsFromManifests(packageText, composerText) {
   const items = []
   const pushScripts = (scripts, prefix) => {
@@ -147,7 +161,9 @@ G.taskItemsFromManifests = function taskItemsFromManifests(packageText, composer
       const value = scripts[name]
       const runnable = typeof value === 'string' || Array.isArray(value)
       if (!runnable) continue
-      items.push({ id: `${prefix} ${name}`, label: `${prefix === 'npm run' ? 'npm' : 'composer'} · ${name}`, detail: Array.isArray(value) ? value.join(' && ') : String(value) })
+      const arg = ideTaskArg(name, false)
+      if (arg === null) continue
+      items.push({ id: `${prefix} ${arg}`, label: `${prefix === 'npm run' ? 'npm' : 'composer'} · ${name}`, detail: Array.isArray(value) ? value.join(' && ') : String(value) })
     }
   }
   try {
@@ -229,8 +245,11 @@ G.taskItemsFromProject = function taskItemsFromProject(input) {
       const value = scripts[name]
       if (typeof value !== 'string' && !Array.isArray(value)) continue
       const detail = Array.isArray(value) ? value.join(' && ') : String(value)
+      const dirArg = ideTaskArg(dir, true)
+      const nameArg = ideTaskArg(name, true)
+      if (dirArg === null || nameArg === null) continue
       add({
-        id: `npm --prefix "${dir}" run "${name}"`,
+        id: `npm --prefix ${dirArg} run ${nameArg}`,
         label: `${pkgName} · ${name}`,
         detail: detail === '' ? dir : `${dir} · ${detail}`,
       })

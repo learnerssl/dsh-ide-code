@@ -21,6 +21,9 @@ import { isSensitivePath, safeReal } from './paths.js'
 import { consumeExternalTicket } from './terminal.js'
 import { withPathLock, withPathLocks, withWriteLock } from './write-lock.js'
 import { resolveExecutable, runCommand } from './process-utils.js'
+/* 同路径并发保存的用户写登记表（跨热重载共享）：登记只在全部在途写结束且无一成功时回滚，
+   避免先失败的写撤掉后成功的写共用的 userPaths；锁序始终 root→路径。 */
+const writeTurnNotes = (globalThis.__ideFsWriteTurnNotes ??= new Map())
 /**
  * rg 预筛：只回答「哪些文件可能命中」，命中文件仍由 JS 逐行复核。
  * 窗口、列号、matched、非 UTF-8 跳过与截断语义因此不变；未命中文件不再读盘，
@@ -1144,29 +1147,33 @@ export function register(router, env) {
         const real = await realpath(canonical).catch(() => undefined)
         const notes = [noted]
         if (real !== undefined && real !== canonical && withinRoot(root, real)) notes.push(relativePath(root, real))
-        let added = []
+        const noteKey = `${root}\0${canonical}`
+        const state = writeTurnNotes.get(noteKey) ?? { active: 0, added: [], succeeded: false }
+        state.active += 1
+        writeTurnNotes.set(noteKey, state)
         try {
-          added = await env.turns.noteUserWrite(root, notes)
-        } catch {
-          /* 登记失败必须中止保存：否则 AI 回合撤销会把刚写进去的用户内容当 AI 改动覆盖回去 */
-          throw new ApiError('turn-register-failed', '无法登记本次用户改动，保存已中止，请稍后重试', 409)
-        }
-        /* 写盘失败（只读/超限/编码不符/revision 冲突）时回滚登记，否则撤销会因不存在的用户改动误拒 */
-        let saved
-        try {
-          saved = await withWriteLock(root, body.path, () => writeProjectFile(root, body))
-        } catch (error) {
-          /* 只回滚本次真正新增的登记；同路径早先保存成功的登记必须留着，否则撤销会覆盖它。 */
-          if (Array.isArray(added) && added.length > 0) {
-            await env.turns?.dropUserWrite?.(root, added).catch(() => undefined)
+          let added = []
+          try {
+            added = await env.turns.noteUserWrite(root, notes)
+          } catch {
+            /* 登记失败必须中止保存：否则 AI 回合撤销会把刚写进去的用户内容当 AI 改动覆盖回去 */
+            throw new ApiError('turn-register-failed', '无法登记本次用户改动，保存已中止，请稍后重试', 409)
           }
-          throw error
+          state.added.push(...added)
+          const saved = await withWriteLock(root, body.path, () => writeProjectFile(root, body))
+          state.succeeded = true
+          return saved
+        } finally {
+          /* 只在全部在途写结束且无一成功时回滚登记：任一写成功就必须保留 userPaths，
+             不能让先失败的写撤掉它；dropUserWrite 只取 root 锁，仍在路径写锁外。 */
+          state.active -= 1
+          if (state.active === 0) {
+            writeTurnNotes.delete(noteKey)
+            if (!state.succeeded && state.added.length > 0) {
+              await env.turns?.dropUserWrite?.(root, state.added).catch(() => undefined)
+            }
+          }
         }
-        /* 并发同路径写：前一条失败回滚了共用的登记后，后一条（本次未新增登记）成功必须补登，否则撤销覆盖用户保存。
-           必须在路径写锁外补登：noteUserWrite 取 root 锁，撤销是 root→路径锁，锁内取 root 会死锁。
-           shortcut: 补登前与撤销存在极窄竞争窗口，仅在前一条写失败回滚共用登记时触发。 */
-        if (added.length === 0) await env.turns.noteUserWrite(root, notes).catch(() => undefined)
-        return saved
       }
     }
     return await withWriteLock(root, body.path, () => writeProjectFile(root, body))

@@ -2001,9 +2001,11 @@ G.TerminalPane = function TerminalPane(props) {
   const closeSession = useCallback((id) => {
     const targetRoot = rootRef.current
     const target = taskTargetRef.current
+    const generation = bootRef.current
     /* 先删 UI 再关 Host：Host 关闭失败时标签已消失、shell 还在，重开工作区又冒出来。
        先等关闭成功再移除；Host 说会话不存在（已退出/已被回收）时同样移除。 */
     const removeFromUi = () => {
+      if (!aliveRef.current || rootRef.current !== targetRoot || bootRef.current !== generation) return
       selectionTabsRef.current.delete(id)
       if (target !== null && target.channelId === id) {
         taskTargetRef.current = null

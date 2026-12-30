@@ -148,8 +148,9 @@ function createTsEntry(fileName, text, root) {
   return { state, fileName, languageService: ts.createLanguageService(host) }
 }
 
-function tsEntryOf(fileName, text, root) {
-  const key = `${root}\0${fileName}`
+/* 补全/悬停传整篇掩码，诊断传单个 JS 段文本：坐标系不同，缓存键必须分开，否则互相覆盖快照导致偏移错位。 */
+function tsEntryOf(fileName, text, root, scope) {
+  const key = `${root}\0${scope}\0${fileName}`
   const existing = tsCache.get(key)
   if (existing !== undefined) {
     if (existing.state.text !== text) {
@@ -486,7 +487,7 @@ function tsFileNameOf(absolute, lang) {
 
 function tsCompletion(content, segments, offset, fileName, root) {
   const masked = maskOf(content, segments, 'js')
-  const entry = tsEntryOf(fileName, masked, root)
+  const entry = tsEntryOf(fileName, masked, root, 'mask')
   let result = null
   try {
     result = entry.languageService.getCompletionsAtPosition(fileName, offset, {})
@@ -505,7 +506,7 @@ function tsCompletion(content, segments, offset, fileName, root) {
 
 function tsHover(offset, fileName, content, segments, root) {
   const masked = maskOf(content, segments, 'js')
-  const entry = tsEntryOf(fileName, masked, root)
+  const entry = tsEntryOf(fileName, masked, root, 'mask')
   let info = null
   try {
     info = entry.languageService.getQuickInfoAtPosition(fileName, offset)
@@ -623,7 +624,7 @@ function positionOf(lineStarts, offset) {
 
 function tsDiagnostics(fileName, masked, base, root) {
   if (masked.trim() === '') return []
-  const entry = tsEntryOf(fileName, masked, root)
+  const entry = tsEntryOf(fileName, masked, root, 'segment')
   let raw = []
   try {
     raw = entry.languageService.getSyntacticDiagnostics(fileName) ?? []

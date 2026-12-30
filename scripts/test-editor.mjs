@@ -302,7 +302,7 @@ test('编辑器显示偏好换算成 Monaco 选项：换行开、强制 Tab 宽�
   const wrapped = toOptions({ fontSize: 13, wordWrap: true, tabSize: null })
   assert.equal(wrapped.wordWrap, 'on')
   assert.equal(wrapped.lineHeight, 20, '13px 时行距仍是原来的 20')
-  assert.equal(wrapped.detectIndentation, undefined, '自动 Tab 不动探测开关')
+  assert.equal(wrapped.detectIndentation, true, '切回自动必须重开缩进探测')
   const forced = toOptions({ fontSize: 16, wordWrap: false, tabSize: 4 })
   assert.equal(forced.tabSize, 4)
   assert.equal(forced.insertSpaces, true)
@@ -1705,9 +1705,13 @@ test('prepare 大改动首次给预览，标记过就不再给', async () => {
   const first = await G.savePipeline.prepare({ root: '/p', path: 'a.php', language: 'php', content: before })
   assert.notEqual(first.preview, null, '改动超过阈值应要求预览')
   assert.equal(first.preview.total, total + 10)
-  G.savePipeline.markPreviewed('a.php')
+  G.savePipeline.markPreviewed('/p', 'a.php')
   const second = await G.savePipeline.prepare({ root: '/p', path: 'a.php', language: 'php', content: before })
   assert.equal(second.preview, null, '同一文件不再重复询问')
+  /* 旧版 1 参写入的裸相对路径不能跨工作区跳过预览 */
+  G.savePipeline.markPreviewed('a.php')
+  const otherRoot = await G.savePipeline.prepare({ root: '/q', path: 'a.php', language: 'php', content: before })
+  assert.notEqual(otherRoot.preview, null, '遗留裸路径标记不得命中另一个工作区')
 })
 
 test('prepare 小改动不弹预览', async () => {

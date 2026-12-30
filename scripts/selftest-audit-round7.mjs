@@ -86,7 +86,9 @@ export { configSignature }`
   check('祖先扁平配置被实例选择看见', typeof found === 'string' && found.endsWith('packages/eslint.config.js'), String(found))
   rmSync(join(parentDir, 'eslint.config.js'))
   check('没有扁平配置时返回 undefined', flatMod.findFlatConfig(childRoot) === undefined)
-  check('诊断与修复两条路径都走 findFlatConfig', /const flatConfig = findFlatConfig\(root\)/.test(lint) && lint.split('const flatConfig = findFlatConfig(root)').length === 3)
+  check('诊断与修复两条路径都按文件目录走 findFlatConfig', /const flatConfig = findFlatConfig\(from\)/.test(lint)
+    && lint.split('const flatConfig = findFlatConfig(from)').length === 3
+    && lint.includes('new ProjectESLint({ cwd: configDir,'))
 
   /* ── 1c. docker 超时即使 close 不来也必须结算，否则 PHP 诊断 await 永久挂住 ── */
   console.log('runDocker timeout settles')
