@@ -1955,6 +1955,8 @@ G.IdeApp = function IdeApp(props) {
     } catch {
       prepared = null
     }
+    /* prepare 在途继续输入时放弃旧整理快照，避免落盘内容落后于编辑器 */
+    if (readEditorBuffer(path, content) !== content) return
     setBannerAction(null)
     const next = prepared === null ? content : prepared.content
     const ok = await saveFile(path, { content: next, sourceContent: content })
@@ -2377,6 +2379,12 @@ G.IdeApp = function IdeApp(props) {
     if (others.length === 0) return
     if (others.some((tab) => tab.dirty === true) && window.confirm(t('editor.closeOthersConfirm')) !== true) return
     for (const tab of others) {
+      /* 与 closeTab 同口径：撤掉不保存关闭标签的在途自动保存计时器 */
+      const pendingTimer = autoSaveTimersRef.current.get(tab.path)
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer)
+        autoSaveTimersRef.current.delete(tab.path)
+      }
       /* 丢弃缓冲前先把最新内容备份成草稿：与「不保存关闭」保持同一恢复路径。 */
       if (tab.dirty === true) void backupDraftNowRef.current?.(tab.path)
       rememberClosedTab(tab)
@@ -2392,6 +2400,12 @@ G.IdeApp = function IdeApp(props) {
     if (tabs.length === 0) return
     if (tabs.some((tab) => tab.dirty === true) && window.confirm(t('editor.closeAllConfirm')) !== true) return
     for (const tab of tabs) {
+      /* 同上：不保存关闭全部也要撤掉在途自动保存计时器 */
+      const pendingTimer = autoSaveTimersRef.current.get(tab.path)
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer)
+        autoSaveTimersRef.current.delete(tab.path)
+      }
       /* 同上：关闭全部也不能把未保存内容直接丢掉。 */
       if (tab.dirty === true) void backupDraftNowRef.current?.(tab.path)
       rememberClosedTab(tab)

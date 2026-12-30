@@ -62,8 +62,13 @@ try {
   writeFileSync(join(parentDir, 'eslint.config.js'), 'export default [{ rules: { semi: "off" } }]\n')
   const moduleSource = `import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
+/* host/paths.js 的 inside：切片后的 configSignature 用它与 homedir 判断个人配置 */
+function inside(root, target) {
+  const rel = relative(root, target)
+  return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel))
+}
 ${constants}
 ${pieces}
 export { configSignature }`

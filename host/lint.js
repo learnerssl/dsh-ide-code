@@ -365,6 +365,14 @@ function configSignature(root, from = root) {
       if (dependency !== null) queue.push(dependency)
     }
   }
+  /* ESLint 8 只对 home 之外的 cwd 加载 ~/.eslintrc.*；项目在 home 之外时祖先链不会经过 home，
+     必须补进签名，否则个人配置变更不触发实例和结果缓存失效。 */
+  if (!inside(home, root)) {
+    for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, '.eslintignore', 'package.json']) {
+      const file = resolve(home, name)
+      if (existsSync(file)) queue.push(file)
+    }
+  }
   return parts.join('|')
 }
 
@@ -385,6 +393,19 @@ function hasLegacyRegexConfig(from, root = from) {
     }
     if (level === home || level === dirname(level)) break
     level = dirname(level)
+  }
+  /* 项目位于 home 之外时 ESLint 8 会读 ~/.eslintrc.* / package.json#eslintConfig 作为个人配置；
+     不认成 legacy 就会用 fallback overrideConfig 盖掉它，误报 no-undef 或改写一个不存在的风格。 */
+  if (!inside(home, root)) {
+    for (const name of LEGACY_CONFIG_FILES) {
+      if (existsSync(join(home, name))) return true
+    }
+    try {
+      const pkg = JSON.parse(readFileSync(join(home, 'package.json'), 'utf8'))
+      if (pkg !== null && typeof pkg === 'object' && pkg.eslintConfig !== undefined) return true
+    } catch {
+      /* 无个人配置或损坏：继续用 fallback */
+    }
   }
   return false
 }
@@ -765,7 +786,6 @@ async function ensurePhpContainerOnce() {
 
 /** Host 退出时收掉本实例的常驻容器（`--rm` 只管容器自己退出，不管 Host 进程）。 */
 export function stopPhpContainer() {
-  if (phpContainerState !== 'ready' && phpContainerState !== 'starting' && phpContainerStartedAt === 0) return
   phpContainerState = 'unknown'
   try {
     spawnSyncExternal(dockerBin(), ['rm', '-f', PHP_CONTAINER], { timeout: 5000 })

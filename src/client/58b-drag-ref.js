@@ -385,6 +385,11 @@ const onPaste = (event) => {
 			const onReferenceClick = (event) => {
 				const target = event.target;
 				if (!(target instanceof Element)) return;
+				/* 与插入/点击官方 mention 同一围栏：会话属于别的工作区时相对路径不能按当前根打开 */
+				if (G.ideRefWorkspaceMismatch === true) {
+					toast(G.t('ref.workspaceMismatch'), "err");
+					return;
+				}
 				let info = null;
 
 				/* 1) chip carrying a title (`@path L12-34` or `@path`, quoted paths JSON-escaped). */

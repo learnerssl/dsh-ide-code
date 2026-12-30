@@ -7,6 +7,7 @@
  * 在「大小写不敏感」与「大小写敏感」两种宿主契约下检查同一入口的行为。
  * 不依赖运行机真实文件系统的大小写敏感性，也不需要 npm test/build。
  */
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, isAbsolute as pathIsAbsolute, relative as pathRelative, resolve as pathResolve, sep as pathSep } from 'node:path'
 
@@ -68,9 +69,9 @@ function embeddedHost(useCaseSensitiveFileNames) {
   const insideFn = new Function('relative', 'sep', 'isAbsolute', `${inside}\nreturn inside`)(
     pathRelative, pathSep, pathIsAbsolute,
   )
-  const createTsEntry = new Function('ts', 'resolve', 'dirname', 'tsOptions', 'safeReal', 'inside',
+  const createTsEntry = new Function('ts', 'resolve', 'dirname', 'tsOptions', 'safeReal', 'inside', 'createHash',
     `${source}\nreturn createTsEntry`)(
-    ts, pathResolve, dirname, () => ({}), (p) => p, insideFn,
+    ts, pathResolve, dirname, () => ({}), (p) => p, insideFn, createHash,
   )
   return createTsEntry(LOWER, BUFFER, '/proj').languageService.host
 }
@@ -116,8 +117,9 @@ console.log('2. embedded.js 虚拟 TS Host（大小写敏感：不得过度折�
   const host = embeddedHost(true)
   check('getCanonicalFileName 保留原大小写', host.getCanonicalFileName(MIXED) === MIXED,
     JSON.stringify(host.getCanonicalFileName(MIXED)))
-  check('不同大小写视为不同文件，版本为 0',
-    host.getScriptVersion(MIXED) === '0' && host.getScriptVersion(LOWER) === '1',
+  /* 桩的 read 在大小写敏感模式下仍回退小写键，MIXED 读到 DISK_STALE */
+  check('不同大小写视为不同文件，非虚拟文件按磁盘内容算版本',
+    host.getScriptVersion(MIXED) === createHash('sha1').update(DISK_STALE).digest('hex') && host.getScriptVersion(LOWER) === '1',
     JSON.stringify({ mixed: host.getScriptVersion(MIXED), lower: host.getScriptVersion(LOWER) }))
 }
 

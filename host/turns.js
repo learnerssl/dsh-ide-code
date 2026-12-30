@@ -1076,6 +1076,8 @@ export async function hasActiveTurn(root) {
   if (typeof root !== 'string' || root === '') return false
   let active = false
   await withLock(root, async () => {
+    /* 崩溃残留的 active 清单没有指针也会让本函数持续返回 true，挡住所有 Git 工作树操作 */
+    await sweepOrphanActiveManifests(root)
     const manifests = await listManifests(root)
     active = manifests.some((manifest) => manifest.status === 'active')
   })

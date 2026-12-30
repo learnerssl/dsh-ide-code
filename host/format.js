@@ -427,16 +427,19 @@ function mergePlugins(required, configured) {
 async function runPrettier(content, parser, absolute, config, root = null, options = {}) {
   const eol = detectEol(content)
   try {
-    const source = parser === 'php' ? await expandEmbeddedBlocks(content, absolute, config) : content
-    /* svelte 不在 Prettier 内置 parser 表里，必须显式挂插件 */
-    const requiredPlugins = [PHP_PLUGIN]
-    if (parser === 'svelte') requiredPlugins.push(await loadSveltePlugin())
-    const plugins = mergePlugins(requiredPlugins, config.plugins)
-    const formatted = await prettierFormat(source, {
-      /* 与 LSP 兜底路径同口径：模型缩进设置作为默认，项目 Prettier/editorconfig 覆盖它 */
+    /* 模型缩进作为默认值先合进 config：内嵌块也要同口径，项目配置仍覆盖它。 */
+    const effective = {
       ...(Number.isInteger(options.tabSize) && options.tabSize > 0 && options.tabSize <= 16 ? { tabWidth: options.tabSize } : {}),
       ...(typeof options.insertSpaces === 'boolean' ? { useTabs: !options.insertSpaces } : {}),
       ...config,
+    }
+    const source = parser === 'php' ? await expandEmbeddedBlocks(content, absolute, effective) : content
+    /* svelte 不在 Prettier 内置 parser 表里，必须显式挂插件 */
+    const requiredPlugins = [PHP_PLUGIN]
+    if (parser === 'svelte') requiredPlugins.push(await loadSveltePlugin())
+    const plugins = mergePlugins(requiredPlugins, effective.plugins)
+    const formatted = await prettierFormat(source, {
+      ...effective,
       parser,
       plugins,
       /* filepath 让 Prettier 的 overrides / 特定语言默认值按真实文件名生效 */

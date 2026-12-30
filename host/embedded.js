@@ -108,7 +108,15 @@ function createTsEntry(fileName, text, root) {
   const key = canonical(fileName)
   const host = {
     getScriptFileNames: () => [fileName],
-    getScriptVersion: (file) => (canonical(file) === key ? String(state.version) : '0'),
+    /* 非虚拟依赖按磁盘内容算版本：TS LanguageService 只在版本变化时重读，
+       固定 '0' 会让 import 的模块改动后补全/悬停一直用旧符号。 */
+    getScriptVersion: (file) => {
+      if (canonical(file) === key) return String(state.version)
+      const target = allowed(file)
+      if (target === undefined) return '0'
+      const raw = ts.sys.readFile(target)
+      return raw === undefined ? '0' : createHash('sha1').update(raw).digest('hex')
+    },
     getScriptSnapshot: (file) => {
       if (canonical(file) === key) return ts.ScriptSnapshot.fromString(state.text)
       const target = allowed(file)
