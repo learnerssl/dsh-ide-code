@@ -550,6 +550,15 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
           const actions = service.__ideCommandActions
           const mapped = actions === null || actions === undefined ? undefined : actions[id]
           if (typeof mapped === 'string' && G.ideShortcutsBlocked(mapped) !== true) {
+            /* 与 DOM 桥同口径：终端读线输入交给 xterm，编辑动作只认 Monaco，避免改派吞键或误关标签 */
+            const region = ideFocusRegion()
+            if (ideShortcutRegionsAllow(mapped, region) !== true) return originalResolve.call(this, context)
+            if (mapped === 'deleteLine' || mapped === 'commentLine') {
+              const active = document.activeElement
+              const inMonaco = active !== null && active !== undefined && typeof active.closest === 'function'
+                && active.closest('.monaco-editor') !== null
+              if (!inMonaco) return originalResolve.call(this, context)
+            }
             return {
               status: 'handled',
               run: () => {
@@ -673,8 +682,7 @@ G.installShortcutIntegration = function installShortcutIntegration(service) {
                 }
               }
               if (plainPrimary && gesture?.code === 'KeyK' && G.ideShortcutsBlocked('clearTerminal') !== true) {
-                const active = document.activeElement
-                if (active !== null && active !== undefined && typeof active.closest === 'function' && active.closest('.monaco-editor') !== null) {
+                if (ideFocusRegion() === 'editable') {
                   return { status: 'pass' }
                 }
                 try {

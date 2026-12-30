@@ -459,6 +459,9 @@ function lspFallbackLanguage(body, error) {
   if (!(error instanceof ApiError)) return ''
   if (error.code !== 'format-tool-missing' && error.code !== 'unsupported-language') return ''
   const language = typeof body.path === 'string' ? languageOf(body.path) : ''
+  /* 有独立外部格式器的语言不借 LSP 兜底：pyright 等并无 documentFormattingProvider，
+     不仅会白等 20s，还会为了未配置的外部工具误触发 LSP 安装。 */
+  if ((IDE_LANGUAGE_CAPABILITIES[language]?.format ?? '') !== '') return ''
   const server = IDE_LANGUAGE_CAPABILITIES[language]?.lsp ?? ''
   return server !== '' && server !== 'ts' ? language : ''
 }

@@ -27,21 +27,25 @@ const SKIP_DIRS = new Set([
   '.git', 'node_modules', 'dist', 'build', 'out', 'target', '.next', '.turbo', '.cache', 'coverage',
   '.venv', 'venv', '__pycache__', 'Pods', 'DerivedData', '.gradle', '.mvn', 'vendor', '.idea', '.vscode',
 ])
-const locks = new Map()
-/* 快照写块、撤销读块与跨根 GC 共享这一把全局锁：只锁单个根挡不住别的根触发 GC。 */
-let blobLock = Promise.resolve()
+/* 热重载会重新 import turns.js：锁与快照缓存挂 globalThis，避免新旧代对同一工作区各持一把锁 */
+const turnsState = (globalThis.__ideTurnsState ??= {
+  locks: new Map(),
+  /* 快照写块、撤销读块与跨根 GC 共享这一把全局锁：只锁单个根挡不住别的根触发 GC。 */
+  blobLock: Promise.resolve(),
+  snapshotMeta: new Map(),
+})
+const { locks, snapshotMeta } = turnsState
 
 /* 快照复用缓存：按根记「上一次快照的 (mtimeMs,size,mode) → hash」。
    同一回合里基线快照与终局快照之间有大量文件没动，命中就跳过整文件读盘与 SHA-256。
    ponytail: 只信任 2 秒以上未变的 mtime（mtime 粒度约 1 秒，刚写过的文件仍按老路全文重读），
    根数上限 8，超出按插入顺序淘汰。 */
-const snapshotMeta = new Map()
 const SNAPSHOT_META_ROOTS = 8
 const SNAPSHOT_META_STABLE_MS = 2000
 
 function withBlobLock(fn) {
-  const result = blobLock.catch(() => undefined).then(fn)
-  blobLock = result.catch(() => undefined)
+  const result = turnsState.blobLock.catch(() => undefined).then(fn)
+  turnsState.blobLock = result.catch(() => undefined)
   return result
 }
 

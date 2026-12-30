@@ -1946,16 +1946,16 @@ G.TerminalPane = function TerminalPane(props) {
       const task = detail !== null && typeof detail === 'object' && detail.task !== null && typeof detail.task === 'object' && typeof detail.task.id === 'string' && detail.task.id.trim() !== ''
         ? { id: detail.task.id, label: typeof detail.task.label === 'string' && detail.task.label !== '' ? detail.task.label : detail.task.id }
         : null
-      if (task !== null) {
+      /* 命令携带发起工作区 root 时用它标记，切换工作区后 drainPending 会丢弃不属于自己的命令。 */
+      const originRoot = detail !== null && typeof detail === 'object' && typeof detail.root === 'string' && detail.root !== ''
+        ? detail.root : rootRef.current
+      if (task !== null && rootRef.current === originRoot) {
         setLastTask(task)
         const activeId = activeRef.current
         const activeSession = activeId === null ? undefined : sessionsRef.current.find((item) => item.id === activeId)
         const activeAlive = activeSession !== undefined && activeSession.exited !== true
         taskTargetRef.current = { task, channelId: activeAlive ? activeId : null, exited: false, exitCode: null }
       }
-      /* 命令携带发起工作区 root 时用它标记，切换工作区后 drainPending 会丢弃不属于自己的命令。 */
-      const originRoot = detail !== null && typeof detail === 'object' && typeof detail.root === 'string' && detail.root !== ''
-        ? detail.root : rootRef.current
       pendingInputRef.current.push({ text, root: originRoot, generation: bootRef.current })
       drainPending()
       const activeCreation = creatingRef.current

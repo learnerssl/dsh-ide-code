@@ -2444,8 +2444,8 @@ G.IdeApp = function IdeApp(props) {
       ])
       if (G.projectRoot !== root || sessionGenerationRef.current !== generation) return
       for (const side of [leftResult, rightResult]) {
-        if (side?.binary === true || side?.tooLarge === true) {
-          setBanner(G.translate(side.tooLarge === true ? 'graph.fileVersionTooLarge' : 'graph.fileVersionBinary'))
+        if (side?.binary === true || side?.tooLarge === true || side?.notUtf8 === true) {
+          setBanner(G.translate(side.tooLarge === true ? 'graph.fileVersionTooLarge' : side.notUtf8 === true ? 'diff.notUtf8' : 'graph.fileVersionBinary'))
           return
         }
       }

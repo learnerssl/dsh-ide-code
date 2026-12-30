@@ -621,6 +621,7 @@ const PHP_CONTAINER_LABEL = 'ide=php-lint'
 let phpContainerState = 'unknown' // unknown | starting | ready
 let phpContainerStartedAt = 0
 let sweptOrphans = false
+let phpContainerPromise = null
 
 /**
  * 清掉已退出 Host 留下的孤儿 lint 容器：只回收带本工具 label、且记录的所有者 PID 已不存在的容器，
@@ -666,9 +667,10 @@ async function runDocker(args, timeout) {
       const child = spawnExternal(dockerBin(), args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
       const chunks = []
       const timer = setTimeout(() => {
-        try { child.kill('SIGKILL') } catch { /* 已退出 */ }
+        /* Windows .cmd 垫片要连子树一起杀，否则 docker.exe 残留并和后续容器名冲突 */
+        killProcessTree(child)
         /* SIGKILL 对 D 状态进程 / Windows .cmd 包装可能不生效，close 永远不来：
-           直接按超时结算，不让 ensurePhpContainer 的 await 永久挂住整个 PHP 诊断 */
+            直接按超时结算，不让 ensurePhpContainer 的 await 永久挂住整个 PHP 诊断 */
         finish('')
       }, timeout)
       child.stdout?.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
@@ -690,6 +692,13 @@ async function containerRunning() {
 
 /** 起常驻容器（已在跑就复用）。异步起 + 短暂等就绪，避免第一次保存时 exec 打空。 */
 async function ensurePhpContainer() {
+  /* 并发冷启动单飞：否则两次 sweep/run 竞态会让后一次 rm -f 掉前一次刚起的容器 */
+  if (phpContainerPromise !== null) return phpContainerPromise
+  phpContainerPromise = ensurePhpContainerOnce()
+  try { return await phpContainerPromise } finally { phpContainerPromise = null }
+}
+
+async function ensurePhpContainerOnce() {
   if (phpContainerState === 'ready') return true
   if (sweptOrphans !== true) {
     sweptOrphans = true

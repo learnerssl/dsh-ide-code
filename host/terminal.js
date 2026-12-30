@@ -939,7 +939,8 @@ export function register(router, env) {
    * 桌面壳的页面源是 dsh-app://app，直接连 ws://127.0.0.1:PORT 时 Host/Origin 围栏
    * 会拒绝（Origin 不是 http 同源）。这里注册一条独立升级路由，用「已鉴权 HTTP API
    * 签发的短期票据」认证；没有票据时仍回退到 Harness 的标准鉴权。 */
-  const tickets = new Map()
+  /* 热重载会重新执行本模块，票据表挂在 globalThis 上避免已签发的桌面壳票据失效 */
+  const tickets = (globalThis.__ideTerminalWsTickets ??= new Map())
   /* 票据绑定目标（root 归一化 + 终端 id）且单次使用：SSE 请求里只带票据，若票被
    * 多接一次或串到别的项目/终端，就等于把终端输出（env、token、ssh 输出）交给
    * 任何拿到 URL 的一方。root 用同口径 resolve+小写，桌面壳传变体路径仍可用。 */

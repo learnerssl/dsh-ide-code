@@ -147,7 +147,6 @@ function activeSessionId() {
 					reason = G.t("ref.reason.insertException", { detail: String(error && error.message || error) });
 				}
 			}
-			if (info.text && typeIntoComposer(info.text)) return { ok: true, via: "composer-text" };
 			if (typeIntoComposer(mention + " ")) return { ok: true, via: "composer" };
 			return { ok: false, reason: reason || G.t("ref.reason.noInput") };
 		}
@@ -398,10 +397,20 @@ const onPaste = (event) => {
 							info = { path: info.path, startLine: Number(range[1]), endLine: range[2] === void 0 ? Number(range[1]) : Number(range[2]) };
 						}
 					}
-					if (info !== null && info.startLine !== void 0 && info.endLine !== void 0) {
+					if (info !== null) {
 						const lines = refLines(info.startLine, info.endLine);
-						const stored = recordAt(info.path, lines.startLine, lines.endLine);
-						info = stored || { path: refPath(info.path), startLine: lines.startLine, endLine: lines.endLine };
+						const path = refPath(info.path);
+						/* 先按当前根查；跨根找不到时再按路径+行范围找旧工作区的引用，
+						   让下面的跨工作区围栏拦住「同名相对路径打开错文件」。 */
+						let stored = recordAt(path, lines.startLine, lines.endLine);
+						if (stored === null) {
+							for (const record of insertedRefs.values()) {
+								if (record.path !== path || (record.startLine ?? null) !== (lines.startLine ?? null) || (record.endLine ?? null) !== (lines.endLine ?? null)) continue;
+								stored = record;
+								break;
+							}
+						}
+						info = stored ? Object.assign({}, stored) : { path, startLine: lines.startLine, endLine: lines.endLine };
 					}
 				} else {
 					/* 2) Lexical decorator chip inside the composer (no title attribute). */
@@ -425,7 +434,6 @@ const onPaste = (event) => {
 				}
 
 				if (info === null || info.path === void 0 || info.path === "") return;
-				if (info.startLine === void 0 || info.endLine === void 0) return;
 				/* 与粘贴同一策略：引用根缺失或不等于当前工作区时，不按同名相对路径猜目标，避免打开错文件/选错模型。 */
 				const infoRoot = typeof info.root === "string" && info.root !== "" ? info.root : currentRefRoot();
 				if (canonicalRoot(infoRoot) === "" || canonicalRoot(infoRoot) !== canonicalRoot(currentRefRoot())) {

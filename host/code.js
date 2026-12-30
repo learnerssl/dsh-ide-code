@@ -426,6 +426,7 @@ export async function definition(body, env) {
     if (findDefinitionsInText(text, relPath, word, patterns, results, current) === true) scanTruncated = true
     /* 2) 项目其它文件 */
     const candidates = await listCandidates(root, null)
+    if (candidates.length >= MAX_SCANNED) scanTruncated = true
     for (const candidate of candidates) {
       if (candidate === relPath) continue
       if (results.length >= MAX_MATCHES) { scanTruncated = true; break }

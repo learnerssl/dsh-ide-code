@@ -40,8 +40,9 @@ check('Git 改工作树守卫按项目根检查回合', (git.match(/assertNoActi
 const fsHost = read('host/fs.js')
 check('保存新内容同样受文本上限约束', fsHost.includes("Buffer.byteLength(body.content, 'utf8') > TEXT_LIMIT"))
 check('软链保存同时登记真实目标', fsHost.includes('real !== canonical && withinRoot(root, real)'))
-check('批量替换/复制/粘贴/上传逐项登记用户写', (fsHost.match(/recordUserWrites\(env, root, rel\)/g) ?? []).length >= 3
-  && fsHost.includes('recordUserWrites(env, root, writtenPath)'))
+check('批量替换/复制/粘贴/上传逐项登记用户写', (fsHost.match(/recordUserWrites\(env, root, rel\)/g) ?? []).length >= 2
+  && fsHost.includes('recordUserWrites(env, root, writtenPath)')
+  && fsHost.includes('recordUserWrites(env, root, outcome.path)'))
 check('批量收尾不再一次性登记', !fsHost.includes('await recordUserWrites(env, root, replacedFiles)')
   && !fsHost.includes('await recordUserWrites(env, root, copied.map((item) => item.to))')
   && !fsHost.includes('await recordUserWrites(env, root, written.map((item) => item.path))'))

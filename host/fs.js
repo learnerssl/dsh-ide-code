@@ -34,9 +34,10 @@ async function rgMatchedFiles(root, query, { caseSensitive, regex }, timeout) {
   /* 末尾显式给 `.`：execFile 的 stdin 是管道，不给路径时 rg 会去搜空的 stdin 而不是项目。
      --follow 与 JS 复核一致（项目内软链按其真实目标读取，越界的由 resolveRealInside 丢掉）；
      --crlf 让 `$` 在 CRLF 换行前匹配，与 JS 行视图一致，否则 CRLF 文件的 `;$` 预筛会漏。
-     已知边界：被 .gitignore 强制跟踪的极少数文件 rg 会跳过而漏检；那是病态配置，
-     不为它加 --no-ignore 让整库的 node_modules 也上盘。 */
-  const args = ['--files-with-matches', '--null', '--no-config', '--no-messages', '--hidden', '--follow', '--crlf', '--max-filesize', '2M']
+      --text 让含 NUL 的二进制/UTF-16 文件也进 JS 复核，保住 skippedBinary 计数口径。
+      已知边界：被 .gitignore 强制跟踪的极少数文件 rg 会跳过而漏检；那是病态配置，
+      不为它加 --no-ignore 让整库的 node_modules 也上盘。 */
+  const args = ['--files-with-matches', '--null', '--no-config', '--no-messages', '--hidden', '--follow', '--crlf', '--text', '--max-filesize', '2M']
   args.push(caseSensitive === true ? '--case-sensitive' : '--ignore-case')
   if (regex === true) args.push('--max-count', '50', '--regexp', query)
   /* 整词、大小写展开全交给 JS 复核；这里只保证「可能命中」的超集。 */
@@ -291,6 +292,8 @@ async function writeClipboardFilePaths(paths) {
       const child = spawn('xclip', ['-selection', 'clipboard', '-t', 'text/uri-list', '-i'], { stdio: ['pipe', 'ignore', 'ignore'] })
       child.once('error', reject)
       child.once('exit', (code) => (code === 0 ? resolvePromise() : reject(new Error(`xclip exit ${code}`))))
+      /* xclip 未安装或提前退出时 stdin 会 EPIPE；不监听会以未捕获 error 崩掉 Host */
+      child.stdin.on('error', () => {})
       child.stdin.end(uriList)
     })
     return true
@@ -796,10 +799,20 @@ export { withWriteLock }
 export function register(router, env) {
   /* Python 语言服务（LSP/pyright）：/lsp/definition API；Cmd+点击与悬停由客户端调用 */
   registerLsp(router, env)
-  /* 插件卸载/宿主重启时把语言服务一起收掉，否则进程会一直挂着 */
-  router.onDispose(() => {
-    dropAllSessions()
-  })
+  /* 只在插件真卸载/宿主重启时收掉语言服务：router.onDispose 每次热重载也会跑，
+     不该把用户正在用的 Pyright/Intelephense 进程全杀掉并触发全量重建索引。 */
+  const lspTeardown = (globalThis.__ideLspTeardown ??= {})
+  if (typeof env.ctx?.effect === 'function') {
+    if (lspTeardown.registered !== true) {
+      lspTeardown.registered = true
+      env.ctx.effect(() => () => {
+        lspTeardown.registered = false
+        dropAllSessions()
+      }, 'dsh-ide-code: lsp teardown')
+    }
+  } else {
+    router.onDispose(() => { dropAllSessions() })
+  }
 
   /* 懒加载 host 子模块：Host 热重载只按 host/*.js 的 mtime 触发，子模块改动靠 query 里的
      mtime 版本号生效。每个请求都 stat 一次没必要（连续请求的模块文件秒级内不会变），
@@ -1140,7 +1153,10 @@ export function register(router, env) {
         }
         /* 写盘失败（只读/超限/编码不符/revision 冲突）时回滚登记，否则撤销会因不存在的用户改动误拒 */
         try {
-          return await withWriteLock(root, body.path, () => writeProjectFile(root, body))
+          const saved = await withWriteLock(root, body.path, () => writeProjectFile(root, body))
+          /* 并发同路径写：前一条失败回滚了共用的登记后，后一条（本次未新增登记）成功必须补登，否则撤销覆盖用户保存 */
+          if (added.length === 0) await env.turns.noteUserWrite(root, notes).catch(() => undefined)
+          return saved
         } catch (error) {
           /* 只回滚本次真正新增的登记；同路径早先保存成功的登记必须留着，否则撤销会覆盖它。 */
           if (Array.isArray(added) && added.length > 0) {
@@ -1756,7 +1772,19 @@ export function register(router, env) {
     /* 模式 B：批量替换（全部替换 / 单个文件替换）。 */
     /* 确认框里的匹配来自搜索那一刻；文件在确认前后被外部工具改过，行列会漂移、甚至改到别的词。
        revisions 是搜索时按内容+ mtime 算的指纹，对不上就整文件跳过，宁可少改不可错改。 */
-    const revisions = body.revisions !== null && typeof body.revisions === 'object' && !Array.isArray(body.revisions) ? body.revisions : null
+    const revisions = body.revisions !== null && typeof body.revisions === 'object' && !Array.isArray(body.revisions)
+      ? { ...body.revisions } : null
+    /* revisions 同样按真实大小写建键：Git 索引大小写与磁盘不一致时，批量分支会把路径
+       归一成真实大小写，若指纹还挂在索引大小写上，stale 校验会被静默跳过。 */
+    if (revisions !== null) {
+      for (const [key, value] of Object.entries(revisions)) {
+        if (typeof value !== 'string' || value === '') continue
+        try {
+          const canonical = relativePath(realRootForDismiss, await realpath(resolve(root, key)))
+          if (canonical !== key) revisions[canonical] = value
+        } catch { /* 路径已不存在：保留原键，由后续 stale 分支处理 */ }
+      }
+    }
     const pathsFilter = Array.isArray(body.paths)
       ? body.paths.filter((item) => typeof item === 'string' && item !== '').slice(0, 200)
       : null
@@ -1843,7 +1871,7 @@ export function register(router, env) {
         if (updated === text) return { kind: 'skip' }
         try {
           await writeTextAtomic(root, absolute, updated)
-          return { kind: 'replaced', count: replacedInFile, capped: cappedInFile }
+          return { kind: 'replaced', count: replacedInFile, capped: cappedInFile, path: relativePath(root, actual) }
         } catch {
           return { kind: 'failed' }
         }
@@ -1856,10 +1884,10 @@ export function register(router, env) {
       if (outcome.kind === 'stale') staleFiles.push(rel)
       if (outcome.kind === 'replaced') {
         if (outcome.capped === true) truncated = true
-        replacedFiles.push(rel)
+        replacedFiles.push(outcome.path)
         replacedCount += outcome.count
         /* 每写成功一个立刻登记：整批结束再一次性登记，会和回合 finalize 竞态，已完成的 manifest 收不到 userPaths。 */
-        await recordUserWrites(env, root, rel)
+        await recordUserWrites(env, root, outcome.path)
       }
     }
     return { replacedFiles, replacedCount, failed, scanned: candidates.length, truncated, stale: staleFiles.length > 0 }

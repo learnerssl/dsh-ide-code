@@ -94,7 +94,8 @@ export { configSignature }`
   const dockerMod = await import('data:text/javascript,' + encodeURIComponent(
     'import { EventEmitter } from "node:events"\n'
     + 'const spawnExternal = () => { const child = new EventEmitter(); child.stdout = new EventEmitter(); child.kill = () => {}; return child }\n'
-    + 'const dockerBin = () => "docker"\n' + dockerSrc + 'export { runDocker }'))
+    + 'const dockerBin = () => "docker"\n'
+    + 'const killProcessTree = (child) => { child.kill("SIGKILL") }\n' + dockerSrc + 'export { runDocker }'))
   const settled = await dockerMod.runDocker(['ps'], 30)
   check('超时回调结算为空串', settled === '')
 
