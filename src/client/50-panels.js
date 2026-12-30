@@ -480,6 +480,9 @@ G.Explorer = function Explorer(props) {
 
   /** 把系统剪贴板 / Finder 拖入的文件写入目标目录。@returns 是否接管了这次事件 */
   const uploadFiles = async (fileList, dir) => {
+    const requestedRoot = root
+    const generation = rootGenerationRef.current
+    const isCurrent = () => mountedRef.current && rootRef.current === requestedRoot && rootGenerationRef.current === generation
     const files = Array.from(fileList ?? []).filter((file) => file !== null && typeof file === 'object' && typeof file.size === 'number')
     if (files.length === 0) return false
     const total = files.reduce((sum, file) => sum + (file.size || 0), 0)
@@ -500,8 +503,11 @@ G.Explorer = function Explorer(props) {
       const payload = []
       for (const file of files) {
         payload.push({ name: file.name !== '' ? file.name : 'file', data: await readFileBase64(file) })
+        if (!isCurrent()) return true
       }
-      const result = await G.api('fs.upload', { root, dir: targetDir, files: payload })
+      if (!isCurrent()) return true
+      const result = await G.api('fs.upload', { root: requestedRoot, dir: targetDir, files: payload })
+      if (!isCurrent()) return true
       const written = Array.isArray(result?.written) ? result.written : []
       const failed = Array.isArray(result?.failed) ? result.failed : []
       await loadDir(targetDir)

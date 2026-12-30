@@ -934,7 +934,7 @@ export function register(router, env) {
         const inHead = await git(ctx.root, ['cat-file', '-e', `HEAD:${gitPath}`]).then(() => true, () => false)
         return inHead === false
       })()
-      if (intentToAdd === true) await git(ctx.root, ['reset', '-q', '--', literal(gitPath)].catch(() => undefined))
+      if (intentToAdd === true) await git(ctx.root, ['reset', '-q', '--', literal(gitPath)]).catch(() => undefined)
       const isTracked = listed !== '' && intentToAdd !== true
       if (isTracked) {
         tracked.push(gitPath)

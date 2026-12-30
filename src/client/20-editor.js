@@ -206,8 +206,10 @@
   }
 
   function ideRestoreNodeGlobals(saved) {
+    /* 只删「仍然为空」的全局：加载期间别的插件若新建了 module/exports，恢复时不能把它删掉。 */
+    const stillAbsent = (name) => !Object.prototype.hasOwnProperty.call(globalThis, name) || globalThis[name] === undefined
     if (saved.hasModule) globalThis.module = saved.module
-    else {
+    else if (stillAbsent('module')) {
       try {
         delete globalThis.module
       } catch (error) {
@@ -215,7 +217,7 @@
       }
     }
     if (saved.hasExports) globalThis.exports = saved.exports
-    else {
+    else if (stillAbsent('exports')) {
       try {
         delete globalThis.exports
       } catch (error) {
@@ -345,11 +347,28 @@
     if (ideMonacoFailure !== null) return Promise.reject(ideMonacoFailure)
 
     ideMonacoPromise = new Promise((resolve, reject) => {
+      /* loader.js 或 AMD 模块请求可能永久挂起；等待期隐藏了全局 module/exports，必须有上限。 */
+      const LOAD_TIMEOUT_MS = 15000
       let settled = false
+      let restoreGlobals = null
+      let pendingScript = null
+      const restore = () => {
+        if (restoreGlobals === null) return
+        const fn = restoreGlobals
+        restoreGlobals = null
+        fn()
+      }
+      const timer = setTimeout(() => {
+        fail(new Error(G.t('monaco.loaderFailed', { hint: ' (timeout)', src: G.asset('monaco/loader.js') })))
+      }, LOAD_TIMEOUT_MS)
 
       const fail = (error) => {
         if (settled) return
         settled = true
+        clearTimeout(timer)
+        restore()
+        pendingScript?.remove()
+        pendingScript = null
         const failure = error instanceof Error ? error : new Error(String(error))
         ideMonacoPromise = null
         ideMonacoFailure = failure
@@ -357,6 +376,8 @@
       }
 
       const succeed = () => {
+        clearTimeout(timer)
+        restore()
         const monaco = ideReadyMonaco()
         if (monaco === null) {
           fail(new Error(G.t('monaco.initFailed')))
@@ -399,20 +420,20 @@
       const stale = document.querySelector(`script[${LOADER_SCRIPT_ATTR}]`)
       if (stale !== null) stale.remove()
       const savedGlobals = ideHideNodeGlobals()
+      restoreGlobals = () => ideRestoreNodeGlobals(savedGlobals)
       const script = document.createElement('script')
       script.src = G.asset('monaco/loader.js')
       script.async = true
       script.setAttribute(LOADER_SCRIPT_ATTR, '1')
       script.onload = () => {
-        ideRestoreNodeGlobals(savedGlobals)
+        restore()
         boot()
       }
       script.onerror = (event) => {
-        ideRestoreNodeGlobals(savedGlobals)
-        script.remove()
         const hint = event !== null && event !== undefined && typeof event.type === 'string' ? ` (${event.type})` : ''
         fail(new Error(G.t('monaco.loaderFailed', { hint, src: G.asset('monaco/loader.js') })))
       }
+      pendingScript = script
       document.head.append(script)
     })
 

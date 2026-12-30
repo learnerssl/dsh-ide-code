@@ -542,14 +542,36 @@ G.suspendSkinEffects = function suspendSkinEffects() {
 G.resumeSkinEffects = function resumeSkinEffects() {
   try {
     if (ideSkinEffectsSaved === null) return
-    const raw = ideSkinEffectsSaved
+    const savedRaw = ideSkinEffectsSaved
     ideSkinEffectsSaved = null
-    localStorage.setItem(SKIN_SETTINGS_KEY, raw)
+    const currentRaw = localStorage.getItem(SKIN_SETTINGS_KEY)
+    let nextRaw = savedRaw
+    /* 挂起期间用户可能通过官方设置弹窗改了皮肤偏好：只补回临时关掉的两项动效，
+       其余保留当前记录，避免整键还原吞掉会话内的修改。 */
+    if (currentRaw !== null && currentRaw !== '' && currentRaw !== savedRaw) {
+      try {
+        const current = JSON.parse(currentRaw)
+        const saved = JSON.parse(savedRaw)
+        if (current?.values && typeof current.values === 'object' && saved?.values && typeof saved.values === 'object') {
+          nextRaw = JSON.stringify({
+            ...current,
+            values: {
+              ...current.values,
+              particlesEnabled: saved.values.particlesEnabled,
+              motionEnabled: saved.values.motionEnabled,
+            },
+          })
+        }
+      } catch {
+        nextRaw = savedRaw
+      }
+    }
+    localStorage.setItem(SKIN_SETTINGS_KEY, nextRaw)
     try {
       window.dispatchEvent(new StorageEvent('storage', {
         key: SKIN_SETTINGS_KEY,
-        oldValue: null,
-        newValue: raw,
+        oldValue: currentRaw,
+        newValue: nextRaw,
         storageArea: localStorage,
       }))
     } catch {
