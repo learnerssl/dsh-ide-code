@@ -97,7 +97,7 @@ function openerScript() {
     '    do shell script "mkdir -p " & quoted form of dirPath',
     '    set fh to open for access (POSIX file outPath) with write permission',
     '    repeat with f in theFiles',
-    '      write ((POSIX path of f) & linefeed) to fh as «class utf8»',
+    '      write ((POSIX path of f) & linefeed) to fh as «class utf8» starting at eof',
     '    end repeat',
     '    close access fh',
     '  end try',

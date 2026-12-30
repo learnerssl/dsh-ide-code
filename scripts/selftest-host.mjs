@@ -1079,23 +1079,15 @@ try {
   writeFileSync(discardVictim, 'keep me\n')
   const discardOutsideLink = join(root, 'discard-outside-link')
   symlinkSync(discardOutsideDir, discardOutsideLink, process.platform === 'win32' ? 'junction' : 'dir')
-  let discardOutsideRejected = false
-  try {
-    await call(router, 'git.discard', { root, paths: ['discard-outside-link/victim.txt'] })
-  } catch (error) {
-    discardOutsideRejected = error.code === 'invalid-argument'
-  }
-  check('git.discard 拒绝经外部目录软链触达的未跟踪文件且不移走外部文件', discardOutsideRejected && readFileSync(discardVictim, 'utf8') === 'keep me\n', JSON.stringify({ rejected: discardOutsideRejected, exists: existsSync(discardVictim) }))
-  /* 批量校验必须在动磁盘前完成：合法项不能因后一项越界而被提前移走 */
+  /* 越界项改为「跳过并上报」：单条不再 400，外部真实文件保持不动 */
+  const discardOutside = await call(router, 'git.discard', { root, paths: ['discard-outside-link/victim.txt'] })
+  const outsideSkipped = Array.isArray(discardOutside.skipped) && discardOutside.skipped.includes('discard-outside-link/victim.txt')
+  check('git.discard 跳过经外部目录软链触达的未跟踪文件且不移走外部文件', outsideSkipped && readFileSync(discardVictim, 'utf8') === 'keep me\n', JSON.stringify({ skipped: outsideSkipped, exists: existsSync(discardVictim) }))
+  /* 合法项照常还原/移走，越界项只记进 skipped，不整批失败 */
   const discardBatchKeep = join(root, 'src', 'discard-batch-keep.txt')
   writeFileSync(discardBatchKeep, 'keep me\n')
-  let discardBatchRejected = false
-  try {
-    await call(router, 'git.discard', { root, paths: ['src/discard-batch-keep.txt', 'discard-outside-link/victim.txt'] })
-  } catch (error) {
-    discardBatchRejected = error.code === 'invalid-argument'
-  }
-  check('git.discard 批量越界时前面合法文件未被提前移走', discardBatchRejected && existsSync(discardBatchKeep), JSON.stringify({ rejected: discardBatchRejected, kept: existsSync(discardBatchKeep) }))
+  const discardBatch = await call(router, 'git.discard', { root, paths: ['src/discard-batch-keep.txt', 'discard-outside-link/victim.txt'] })
+  check('git.discard 批量遇到越界项只跳过并处理合法项', Array.isArray(discardBatch.removed) && discardBatch.removed.includes('src/discard-batch-keep.txt') && Array.isArray(discardBatch.skipped) && discardBatch.skipped.includes('discard-outside-link/victim.txt') && readFileSync(discardVictim, 'utf8') === 'keep me\n', JSON.stringify(discardBatch))
   rmSync(discardBatchKeep, { force: true })
   rmSync(discardOutsideLink, { force: true })
   rmSync(discardOutsideDir, { recursive: true, force: true })

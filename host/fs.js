@@ -1126,7 +1126,12 @@ export function register(router, env) {
         const real = await realpath(canonical).catch(() => undefined)
         const notes = [noted]
         if (real !== undefined && real !== canonical && withinRoot(root, real)) notes.push(relativePath(root, real))
-        await env.turns.noteUserWrite(root, notes).catch(() => undefined)
+        try {
+          await env.turns.noteUserWrite(root, notes)
+        } catch {
+          /* 登记失败必须中止保存：否则 AI 回合撤销会把刚写进去的用户内容当 AI 改动覆盖回去 */
+          throw new ApiError('turn-register-failed', '无法登记本次用户改动，保存已中止，请稍后重试', 409)
+        }
         /* 写盘失败（只读/超限/编码不符/revision 冲突）时回滚登记，否则撤销会因不存在的用户改动误拒 */
         try {
           return await withWriteLock(root, body.path, () => writeProjectFile(root, body))

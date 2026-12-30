@@ -595,8 +595,8 @@ export function maskNonCode(content) {
   return chars.join('')
 }
 
-function wrapNewParensActions(absolute, content) {
-  const version = detectPhpVersion(absolute)
+function wrapNewParensActions(absolute, content, root) {
+  const version = detectPhpVersion(absolute, root)
   const major = Number(version.split('.')[0])
   const minor = Number(version.split('.')[1])
   /* 8.4 起 `new X()->m()` 合法，更低版本必须写成 `(new X())->m()` */
@@ -644,7 +644,7 @@ export async function actions(body, env) {
   const list = [
     ...removeUnusedUseActions(content),
     ...(await addMissingUseActions({ ...body, __project: project }, content)),
-    ...wrapNewParensActions(absolute, content),
+    ...wrapNewParensActions(absolute, content, project.root),
   ]
   return { actions: list }
 }

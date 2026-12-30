@@ -119,9 +119,16 @@ const PHP_VERSION_CACHE = new Map()
  * 并且改文件后 mtime 变、缓存自动失效。不要缓存「这个目录没有 composer.json」这种否定结果——
  * 新建 composer.json（或测试里先无后有）会拿到过期的默认值。
  */
-export function detectPhpVersion(absolute) {
+export function detectPhpVersion(absolute, root = null) {
+  /* 只向上走到工作区根：工作区外的 composer.json 不是本项目的运行事实，
+     顺着它取版本会把父目录的 8.4 约束写进 8.2 子项目 */
+  const stopAt = typeof root === 'string' && root !== '' ? resolve(root) : null
   let directory = dirname(absolute)
   for (;;) {
+    if (stopAt !== null) {
+      const rel = relative(stopAt, directory)
+      if (rel !== '' && (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`))) return DEFAULT_PHP_VERSION
+    }
     const composerPath = join(directory, 'composer.json')
     let stat = null
     try {
@@ -136,6 +143,7 @@ export function detectPhpVersion(absolute) {
       PHP_VERSION_CACHE.set(composerPath, { mtimeMs: stat.mtimeMs, version })
       return version
     }
+    if (stopAt !== null && directory === stopAt) return DEFAULT_PHP_VERSION
     const parent = dirname(directory)
     if (parent === directory) return DEFAULT_PHP_VERSION
     directory = parent
@@ -416,7 +424,7 @@ function mergePlugins(required, configured) {
   return merged
 }
 
-async function runPrettier(content, parser, absolute, config) {
+async function runPrettier(content, parser, absolute, config, root = null) {
   const eol = detectEol(content)
   try {
     const source = parser === 'php' ? await expandEmbeddedBlocks(content, absolute, config) : content
@@ -432,7 +440,7 @@ async function runPrettier(content, parser, absolute, config) {
       filepath: absolute,
       /* php 插件默认 'auto' 会按 process.cwd() 找 composer.json，在 Host 里必然落空并
          回落到最新版（8.5），从而写出 8.4+ 才合法的语法。必须按文件真实路径探测。 */
-      ...(parser === 'php' ? { phpVersion: detectPhpVersion(absolute) } : {}),
+      ...(parser === 'php' ? { phpVersion: detectPhpVersion(absolute, root) } : {}),
     })
     return applyEol(formatted, eol)
   } catch (error) {
@@ -497,7 +505,7 @@ async function formatDocumentWithFormatter(body, env) {
     return { content: await runExternal(body.content, external, absolute, root), formatter: external.tool }
   }
   const config = await loadConfig(absolute)
-  return { content: await runPrettier(body.content, parser, absolute, config), formatter: 'prettier' }
+  return { content: await runPrettier(body.content, parser, absolute, config, root), formatter: 'prettier' }
 }
 
 /* ── 选区格式化 ─────────────────────────────────────────────────────── */
@@ -694,7 +702,7 @@ async function formatRangeWithFormatter(body, env) {
     formatted = await runExternal(original, external, absolute, root)
   } else {
     const config = await loadConfig(absolute)
-    formatted = await runPrettier(original, parser, absolute, config)
+    formatted = await runPrettier(original, parser, absolute, config, root)
   }
   if (formatted === original) return { content: original, changed: false }
   const starts = lineStarts(original)

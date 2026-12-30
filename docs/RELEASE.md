@@ -10,7 +10,7 @@
 
 仓库有 `.github/workflows/test.yml`：CI 仅跑测试、不发版（push / pull_request 在 macOS + Windows 上跑 `npm test` 与 `npm pack --dry-run` 包清单校验）；没有 trusted publishing / OIDC，GitHub 上建 Release 不会触发发布，npm 包由维护者在本机直接发布。
 
-1. **写未发布小节**：在 `CHANGELOG.md` 顶部加 `## 未发布`，把本次改动写进去（中文正文）。README 安装命令、懒装起始版本与 tarball 文件名里的版本号由 release 脚本一起推进，不用手改。
+1. **写未发布小节**：在 `CHANGELOG.md` 顶部加 `## 未发布`，把本次改动写进去（中文正文）。README 安装命令、懒装起始版本与 tarball 文件名里的版本号由 release 脚本一起推进，不用手改；README「更新日志」列表与 `docs/market-submission.md` 的「最新 <版本>」「如 `dsh-ide-code@<版本>`」是手写内容，发布前要一起改到目标版本（脚本不刷新这两处）。
 2. **一条命令做本地部分**：
    ```sh
    node scripts/release.mjs patch      # 纯修复 patch；新功能 minor；也可直接写 X.Y.Z

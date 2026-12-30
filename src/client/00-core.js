@@ -1005,10 +1005,10 @@ G.savePipeline = {
         try {
           const result = await G.api('lint.javascript', { root, path, language, content: text })
           if (language === 'php') {
-            /* Docker 不可用时 `lint.javascript` 会静默返回空诊断，看起来和「php -l 通过」一模一样。
-               必须问一次 docker 状态，否则会把 intelephense 报的真语法错当噪声放行。 */
+            /* Docker 不可用或 php -l 没跑完时 `lint.javascript` 会静默返回空诊断，看起来和「php -l 通过」
+               一模一样。既问 docker 状态，也认宿主回报的 complete，否则会把 intelephense 报的真语法错当噪声放行。 */
             const missing = await this.dockerHint()
-            phpLintOk = missing === null
+            phpLintOk = missing === null && result?.complete === true
             phpLintErrors = Array.isArray(result?.diagnostics) ? result.diagnostics.filter((item) => Number(item?.severity) === 1).length : 0
           }
           severityErrors(result?.diagnostics, 'php-lint')

@@ -4134,7 +4134,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
               if (lintCaps.local) {
                 try {
                   result = await G.api('lint.javascript', { root, path, language, content })
-                  localOk = true
+                  /* PHP 的 php -l 没跑完时返回空诊断，不能据此把 intelephense 语法错当噪声 */
+                  localOk = language === 'php' ? result?.complete === true : true
                 } catch {
                   result = { diagnostics: [] }
                 }

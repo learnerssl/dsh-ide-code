@@ -563,7 +563,8 @@ function IdeTerminalTab(props) {
       /* 与编辑器标签同款漫游 tabindex：只有活动标签进 Tab 序列。 */
       tabIndex: props.active ? 0 : -1,
       title: session.title,
-      onClick: props.onSelect,
+      /* 传 session.id，不能把 React 事件对象当 id：否则 activeId 变事件、所有会话都不 active，终端整块消失 */
+      onClick: () => props.onSelect(session.id),
       onKeyDown: (event) => {
         if (event.target !== event.currentTarget) return
         if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {

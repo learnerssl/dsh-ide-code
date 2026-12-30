@@ -885,7 +885,7 @@ export function dropSessions(root) {
  * 不通知 didClose 时文档与诊断常驻：长会话反复开关文件内存持续上涨，
  * 重开同一文件还可能拿到关闭前那一版诊断。
  */
-function closeDocument(body, env) {
+async function closeDocument(body, env) {
   if (typeof body?.root !== 'string' || body.root === '') throw missingArgument('root')
   /* 与 open 同口径解析根（符号链接路径要和会话的 root 对上）；测试环境没有 project 表时按原值。 */
   const root = env?.projects?.ensure !== undefined ? env.projects.ensure(body.root).root : body.root
@@ -897,12 +897,18 @@ function closeDocument(body, env) {
   let closed = 0
   for (const session of sessions.values()) {
     if (session.root !== root) continue
-    if (session.documents.delete(uri) !== true) continue
-    closed += 1
-    session.rpc.documentVersions.delete(uri)
-    session.rpc.diagnostics.delete(uri)
-    session.rpc.provisionalDiagnostics.delete(uri)
-    session.rpc.notify('textDocument/didClose', { textDocument: { uri } })
+    /* 关闭也走每 URI 排队：close 与排队的 change/open 交错时，先删登记再看队列会留下幽灵文档 */
+    const release = await lockDocument(session.rpc, uri)
+    try {
+      if (session.documents.delete(uri) !== true) continue
+      closed += 1
+      /* 版本号不随关闭清零：重开后叫回旧版本，迟到发布的旧代诊断会被 receiveDiagnostics 当成当前 */
+      session.rpc.diagnostics.delete(uri)
+      session.rpc.provisionalDiagnostics.delete(uri)
+      session.rpc.notify('textDocument/didClose', { textDocument: { uri } })
+    } finally {
+      release()
+    }
   }
   return { closed }
 }
@@ -923,13 +929,14 @@ function syncDocument(session, absolutePath, content, languageId, force = false)
   const uri = pathToFileURL(absolutePath).href
   const existing = session.documents.get(uri)
   if (existing === undefined) {
-    const document = { uri, version: 1, content }
+    const version = (session.rpc.documentVersions.get(uri) ?? 0) + 1
+    const document = { uri, version, content }
     session.documents.set(uri, document)
-    session.rpc.documentVersions.set(uri, 1)
+    session.rpc.documentVersions.set(uri, version)
     session.rpc.diagnostics.delete(uri)
     session.rpc.provisionalDiagnostics.delete(uri)
     session.rpc.notify('textDocument/didOpen', {
-      textDocument: { uri, languageId, version: 1, text: content },
+      textDocument: { uri, languageId, version, text: content },
     })
     return true
   }

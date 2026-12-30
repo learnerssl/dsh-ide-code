@@ -436,7 +436,7 @@ G.MoreMenuEntry = function MoreMenuEntry(props) {
         G.enterIde()
       },
     },
-    h(G.Icon, { name: 'seal', size: 16 }),
+    h(G.Icon, { name: 'layout', size: 16 }),
     h('span', { className: 'ide-more-entry-label' }, G.t('panel.label')),
   )
 }

@@ -80,7 +80,9 @@ try {
     else failed += 1
     console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ` — ${detail}`}`)
   }
-  check('假 docker 下 lint 正常完成', run.status === 0 && run.stdout === '{"diagnostics":[]}', JSON.stringify({ status: run.status, stdout: run.stdout, stderr: run.stderr }))
+  /* 结果多带一个 complete：客户端要靠它区分「php -l 通过」与「php -l 没跑完」 */
+  const lintResult = run.status === 0 ? JSON.parse(run.stdout) : null
+  check('假 docker 下 lint 正常完成', lintResult !== null && Array.isArray(lintResult.diagnostics) && lintResult.diagnostics.length === 0 && lintResult.complete === true, JSON.stringify({ status: run.status, stdout: run.stdout, stderr: run.stderr }))
   check('扫描按 label 列出候选容器', lines.includes('ps'))
   check('所有者 PID 已退出的容器被回收', lines.includes('rm\t-f dead123'), JSON.stringify(lines))
   check('并行 Host 的容器与归属不明容器不回收', !lines.some((line) => line.includes('alive123') || line.includes('unlabeled123')), JSON.stringify(lines))

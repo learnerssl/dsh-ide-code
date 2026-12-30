@@ -832,7 +832,8 @@ async function runPhpLint(content) {
 async function phpDiagnostics(absolute, content) {
   const key = createHash('sha1').update(content).digest('hex')
   const cached = phpCache.get(key)
-  if (cached !== undefined) return cached
+  /* 只缓存完整跑完的结果，命中时同样回报 complete */
+  if (cached !== undefined) return { diagnostics: cached, complete: true }
   const pending = phpInFlight.get(absolute)
   if (pending !== undefined) await pending.catch(() => undefined)
   const job = runPhpLint(content)
@@ -840,7 +841,7 @@ async function phpDiagnostics(absolute, content) {
   try {
     const result = await job
     if (result.complete) rememberPhpDiagnostics(key, result.diagnostics)
-    return result.diagnostics
+    return result
   } finally {
     phpInFlight.delete(absolute)
   }
@@ -874,8 +875,8 @@ export async function diagnose(body, env) {
   /* PHP 只做语法检查（php -l），没有语义层（未定义变量/方法查不出）：
      语义诊断要等 phpactor 一类的 LSP，属于 P2 的事。 */
   if (PHP_EXTENSIONS.includes(extension)) {
-    if (content.trim() === '') return { diagnostics: [] }
-    return { diagnostics: await phpDiagnostics(absolute, content) }
+    if (content.trim() === '') return { diagnostics: [], complete: true }
+    return await phpDiagnostics(absolute, content)
   }
   /* JS/JSX 用 ESLint（尊重项目 .eslintrc / eslint.config.js 的 globals、rules、插件）；
      TS/TSX 仍用 TypeScript 编译器（ESLint 默认 parser 不解析 TS 语法）。 */

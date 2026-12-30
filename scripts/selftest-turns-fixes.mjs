@@ -15,7 +15,7 @@ import {
 } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import { ProjectRegistry } from '../host/context.js'
 import * as turns from '../host/turns.js'
@@ -102,6 +102,13 @@ async function main() {
     check('abandon: active pointer released', abandonResult?.active === false, JSON.stringify(abandonResult))
     const abandonState = await call(router, 'ai.turnState', { root: abandonRepo })
     check('abandon: no active turn remains', Array.isArray(abandonState?.active) && abandonState.active.length === 0, JSON.stringify(abandonState?.active))
+    /* 收尾写完非 active 清单后进程被杀：active 指针指向一个已完成回合，sweep 必须清掉它 */
+    const ghostActiveDir = join(dirname(manifestPath(fakeHome, abandonRepo, abandonBegin.turn.turnId)), 'active')
+    mkdirSync(ghostActiveDir, { recursive: true })
+    const ghostPointer = join(ghostActiveDir, `${createHash('sha256').update('session-abandon').digest('hex').slice(0, 24)}.json`)
+    writeFileSync(ghostPointer, JSON.stringify({ turnId: abandonBegin.turn.turnId, sessionId: 'session-abandon', startedAt: Date.now(), at: Date.now() }))
+    const ghostState = await call(router, 'ai.turnState', { root: abandonRepo })
+    check('ghost pointer to finished turn is swept', Array.isArray(ghostState?.active) && ghostState.active.length === 0 && !existsSync(ghostPointer), JSON.stringify({ active: ghostState?.active, pointerExists: existsSync(ghostPointer) }))
     const abandonRestore = await call(router, 'ai.turnRestore', { root: abandonRepo, turnId: abandonBegin.turn.turnId }).then(() => null, (error) => error)
     check('abandon: restore refused with turn-abandoned', abandonRestore?.code === 'turn-abandoned', errorDetail(abandonRestore))
     check('abandon: user content untouched', readFileSync(join(abandonRepo, 'note.txt'), 'utf8') === 'user edit after restart\n', readFileSync(join(abandonRepo, 'note.txt'), 'utf8'))

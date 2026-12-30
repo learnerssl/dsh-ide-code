@@ -442,7 +442,6 @@ test('终端：关闭任务终端后不回退活动终端，任务按钮禁用�
     assert.equal(env.contexts.length, 1)
     assert.match(env.contexts[0], /A-output-OK/)
     assert.match(env.contexts[0], /任务一/)
-
     const beforeCreate = env.createCalls.length
     iconButton(root, 'plus').props.onClick()
     await tick(root, env)

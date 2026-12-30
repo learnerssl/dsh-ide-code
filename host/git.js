@@ -916,6 +916,7 @@ export function register(router, env) {
     const tracked = []
     const stagedDeleted = []
     const toTrash = []
+    const skipped = []
     const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
     for (const { gitPath, path } of requested) {
       /* 用不带 --error-unmatch 的陈列：未跟踪路径只返回空输出（成功），
@@ -935,19 +936,23 @@ export function register(router, env) {
       /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进系统回收站而不是直接删除，
          误点「还原」以后还能从系统回收站找回 */
       const target = resolve(ctx.apiBase, path)
-      if (target === ctx.apiBase || !within(ctx.apiBase, target)) throw invalidArgument('path')
+      if (target === ctx.apiBase || !within(ctx.apiBase, target)) {
+        skipped.push(path)
+        continue
+      }
       /* 纯词法检查拦不住「项目内指向项目外的目录软链」：移入回收站前校验解析软链后的真实目标，
          外部真实文件绝不能被移走 */
       const realTarget = await realpath(target).catch(() => undefined)
-      if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) throw invalidArgument('path')
+      /* 悬空软链/指向项目外：跳过并上报，不能整批 400 让其它文件也没被还原成 */
+      if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) {
+        skipped.push(path)
+        continue
+      }
       await assertNotUntrackedDirectory(target, path)
       toTrash.push({ target, path })
     }
-    /* 所有路径校验通过后才动磁盘，避免前几项已进回收站、后一项才报 400。 */
-    for (const { target, path } of toTrash) {
-      await moveToTrash(target)
-      removed.push(path)
-    }
+    /* 所有路径校验通过后才动磁盘。先还原已跟踪文件：还原失败时未跟踪文件还在原地，
+       错误不会被「文件已进回收站」的副作用掩盖。 */
     if (tracked.length > 0) {
       try {
         await git(ctx.root, ['restore', '--worktree', '--', ...tracked.map(literal)], 60_000)
@@ -958,7 +963,11 @@ export function register(router, env) {
     if (stagedDeleted.length > 0) {
       await git(ctx.root, ['restore', '--staged', '--worktree', '--', ...stagedDeleted.map(literal)], 60_000)
     }
-    return { ok: true, removed }
+    for (const { target, path } of toTrash) {
+      await moveToTrash(target)
+      removed.push(path)
+    }
+    return { ok: true, removed, skipped }
   })
 
   /** 撤回上一次提交，改动保留在暂存区（等价 git reset --soft HEAD~1；首个提交用 update-ref）。 */
@@ -1008,6 +1017,7 @@ export function register(router, env) {
     }
     const removed = []
     const skipped = []
+    const toTrash = []
     /* 同上：清单读不到就不能删文件，否则「没有未跟踪文件」的假象会掩盖真实失败 */
     const untracked = (await git(ctx.root, ['ls-files', '--others', '--exclude-standard', '-z', '--', scope])).split('\u0000')
     const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
@@ -1018,7 +1028,10 @@ export function register(router, env) {
       if (target === ctx.apiBase || !within(ctx.apiBase, target)) continue
       /* 与 git.discard 同一道软链检查：项目内指向外部目录的软链不能被移进回收站 */
       const realTarget = await realpath(target).catch(() => undefined)
-      if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) continue
+      if (realTarget === undefined || realTarget === realRoot || !within(realRoot, realTarget)) {
+        skipped.push(path)
+        continue
+      }
       /* 目录项（内嵌仓库）不进回收站：整目录 trash 会连同其 .git 一起移走，留给用户手动处理并上报。 */
       let info
       try {
@@ -1038,13 +1051,17 @@ export function register(router, env) {
           continue
         }
       }
-      await moveToTrash(target)
-      removed.push(path)
+      toTrash.push({ target, path })
     }
+    /* 先还原已跟踪文件再移未跟踪文件：还原失败时未跟踪文件仍是可见的，不会静默消失 */
     if (hasHead) {
       await git(ctx.root, ['restore', '--worktree', '--', scope], 60_000).catch(async () => {
         await git(ctx.root, ['checkout', '--', scope], 60_000)
       })
+    }
+    for (const { target, path } of toTrash) {
+      await moveToTrash(target)
+      removed.push(path)
     }
     return { ok: true, removed, skipped }
   })

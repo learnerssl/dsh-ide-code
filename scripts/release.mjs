@@ -207,7 +207,8 @@ run('npm', ['run', 'build:client'], '重建 client.js')
 run(process.execPath, ['scripts/build-client.mjs', '--check'], '产物校验')
 run(process.execPath, ['scripts/lint.mjs'], 'lint')
 
-/* 时间戳代表真实打包时点：测试/构建耗时后才写，避免市场 24h 门按过早的旧时间提前开启 */
+/* 时间戳代表真实打包时点（市场按它展示、排同版本日期；24h 等待期读 npm 发布时间，不读这里）。
+   等测试/构建跑完再写，避免把它写成旧时间、与 tarball 实际打包时点不符。 */
 index.plugins[0].versions.at(-1).publishTimestamp = Math.floor(Date.now() / 1000)
 write('index.json', `${JSON.stringify(index, null, 2)}\n`)
 

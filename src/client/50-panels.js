@@ -2067,7 +2067,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     }
     setDiscardArmed(false)
     void act(async () => {
-      await G.api('git.discardAll', { root, repo: repoParam })
+      const result = await G.api('git.discardAll', { root, repo: repoParam })
+      const skipped = Array.isArray(result?.skipped) ? result.skipped : []
+      if (skipped.length > 0) setError(t('git.discardSkipped', { paths: skipped.join(', ') }))
     })
   }
 
@@ -2182,10 +2184,15 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   }
 
   const copyText = (text) => {
+    const failed = () => setError(t('git.copyFailed'))
     try {
-      void navigator.clipboard?.writeText(text)
+      if (navigator.clipboard === undefined || typeof navigator.clipboard.writeText !== 'function') {
+        failed()
+        return
+      }
+      navigator.clipboard.writeText(text).catch(failed)
     } catch {
-      /* ignore */
+      failed()
     }
   }
 
@@ -2437,7 +2444,11 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                     onRevert: change.conflict === true ? undefined : () => {
                       if (change.untracked === true
                         && window.confirm(t('git.deleteUntrackedConfirm').replace('{path}', change.path)) !== true) return
-                      void act(async () => G.api('git.discard', { root, repo: repoParam, paths: [change.path] }))
+                      void act(async () => {
+                        const result = await G.api('git.discard', { root, repo: repoParam, paths: [change.path] })
+                        const skipped = Array.isArray(result?.skipped) ? result.skipped : []
+                        if (skipped.length > 0) setError(t('git.discardSkipped', { paths: skipped.join(', ') }))
+                      })
                     },
                     revertLabel: change.untracked === true ? t('git.deleteUntrackedFile') : t('git.discardFile'),
                     onAction: change.conflict === true ? undefined : () => void act(async () => G.api('git.stage', { root, repo: repoParam, paths: [change.path] })),
@@ -2511,7 +2522,11 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                 danger: true,
                 onClick: menuAction(() => {
                   if (window.confirm(t('git.discardAllConfirm')) !== true) return
-                  void act(async () => { await G.api('git.discardAll', { root, repo: repoParam }) })
+                  void act(async () => {
+                    const result = await G.api('git.discardAll', { root, repo: repoParam })
+                    const skipped = Array.isArray(result?.skipped) ? result.skipped : []
+                    if (skipped.length > 0) setError(t('git.discardSkipped', { paths: skipped.join(', ') }))
+                  })
                 }),
               })
             : null,
@@ -2569,7 +2584,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
               })
             : rowMenu.change.conflict === true
               ? h(G.MenuItem, {
-                  icon: 'merge',
+                icon: 'warn',
                   label: t('git.resolveConflict'),
                   onClick: menuAction(() => setConflict(changeWithRepo(rowMenu.change))),
                 })
@@ -2588,7 +2603,11 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                   /* 已跟踪文件也是 restore --worktree 一键抹掉全部未提交改动，必须与 diff 工具栏的「还原」同样确认 */
                   const text = change.untracked === true ? t('git.deleteUntrackedConfirm') : t('git.discardFileConfirm')
                   if (window.confirm(text.replace('{path}', change.path)) !== true) return
-                  void act(async () => { await G.api('git.discard', { root, repo: repoParam, paths: [change.path] }) })
+                  void act(async () => {
+                    const result = await G.api('git.discard', { root, repo: repoParam, paths: [change.path] })
+                    const skipped = Array.isArray(result?.skipped) ? result.skipped : []
+                    if (skipped.length > 0) setError(t('git.discardSkipped', { paths: skipped.join(', ') }))
+                  })
                 }),
               })
             : null,

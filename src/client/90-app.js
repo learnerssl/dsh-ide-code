@@ -819,6 +819,8 @@ G.IdeApp = function IdeApp(props) {
     const kept = current.filter((tab) => {
       if (tab === null || tab === undefined || tab.kind !== 'diff') return true
       if (tab.diff === null || tab.diff === undefined || tab.diff.compare === true) return true
+      /* 右栏可编辑的 diff 在写盘期间又变脏：状态刷新不能把它连同输入一起关掉 */
+      if (tab.dirty === true) return true
       if (tab.diff.staged === true) return stagedPaths.has(tab.path)
       return unstagedPaths.has(tab.path)
     })
@@ -2385,8 +2387,17 @@ G.IdeApp = function IdeApp(props) {
   }, [project])
 
   const copyText = useCallback((text) => {
-    try { void navigator.clipboard?.writeText(String(text)) } catch { /* ignore */ }
-  }, [])
+    const failed = () => setBanner(t('editor.copyFailed'))
+    try {
+      if (navigator.clipboard === undefined || typeof navigator.clipboard.writeText !== 'function') {
+        failed()
+        return
+      }
+      navigator.clipboard.writeText(String(text)).catch(failed)
+    } catch {
+      failed()
+    }
+  }, [t])
 
   /* ── Git Graph（提交图标签页） ─────────────────────────────────────── */
   const openGitGraph = useCallback((repo) => {
@@ -3676,6 +3687,9 @@ G.IdeApp = function IdeApp(props) {
         afterTreeChange()
       } else if (modal.type === 'closeTab') {
         if ((await saveTabForClose(modal.path)) !== true) throw new Error(t('editor.saveFailed'))
+        /* 写盘往返期间又敲了新字：保存成功的是旧内容，此时关标签会静默丢掉新输入 */
+        const leftover = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === modal.path)
+        if (leftover !== undefined && leftover.dirty === true) throw new Error(t('editor.saveRace'))
         closeTab(modal.path)
       } else if (modal.type === 'pipelineLimits') {
         const lines = Number(modal.lines)
@@ -3932,6 +3946,8 @@ G.IdeApp = function IdeApp(props) {
       if (typeof directory !== 'string' || directory === '') return
       const view = await registry.create({ path: directory })
       const id = typeof view?.id === 'string' ? view.id : typeof view?.workspace?.id === 'string' ? view.workspace.id : ''
+      /* 先切项目根：与新工作区隔离工作区同序，项目根失败时不会留下会话已切走、IDE 仍停旧根的分裂状态 */
+      await openProjectPath(directory)
       if (id !== '' && typeof ui.openWorkspace === 'function') await ui.openWorkspace(id)
       if (id !== '' && typeof ui.startSession === 'function') {
         try {
@@ -3940,7 +3956,6 @@ G.IdeApp = function IdeApp(props) {
           /* 新会话失败不影响工作区创建 */
         }
       }
-      await openProjectPath(directory)
       closeWorkspaceDialog()
     } catch (error) {
       setBanner(G.errorText(error))
@@ -3994,7 +4009,11 @@ G.IdeApp = function IdeApp(props) {
     lastSessionCwdRef.current = sessionCwd
     if (previous === null || G.sameWorkspacePath(previous, sessionCwd)) return
     if (project !== null && G.sameWorkspacePath(project.root, sessionCwd)) return
-    void openProjectPath(sessionCwd).catch((error) => setBanner(G.errorText(error)))
+    void openProjectPath(sessionCwd).catch((error) => {
+      /* 打开失败要回退记录点，否则 user 之后修好存盘也不会再跟随这个 cwd */
+      if (lastSessionCwdRef.current === sessionCwd) lastSessionCwdRef.current = previous
+      setBanner(G.errorText(error))
+    })
   }, [sessionCwd, project, openProjectPath])
 
   /* 记录最近成为「当前会话」的 id：新建空白会话后，列表也要保留上一个对话 */

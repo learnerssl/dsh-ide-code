@@ -465,9 +465,19 @@ async function listManifests(root) {
  * 撤销永久 409；后者只会挡住其它会话。这里在根锁内回收这两类孤儿。
  */
 async function sweepOrphanActiveManifests(root) {
-  const pointed = new Set((await readActivePointers(root)).map((item) => item.turnId))
+  const pointers = await readActivePointers(root)
+  const pointed = new Set(pointers.map((item) => item.turnId))
+  const manifests = await listManifests(root)
+  const byId = new Map(manifests.map((item) => [item.turnId, item]))
+  /* 崩溃窗口：finalize 写完 done 清单、还没清指针就被杀。指针指向的清单已非 active，
+     只按 active 清单扫永远扫不到，ai.turnState 会永久显示回合进行中。 */
+  for (const pointer of pointers) {
+    const manifest = byId.get(pointer.turnId)
+    if (manifest !== undefined && manifest.status === 'active') continue
+    if (pointer.sessionId !== '') await clearActive(root, pointer.sessionId)
+  }
   const staleBefore = Date.now() - STALE_ACTIVE_MS
-  for (const manifest of await listManifests(root)) {
+  for (const manifest of manifests) {
     if (manifest.status !== 'active') continue
     if (pointed.has(manifest.turnId) && (Number(manifest.startedAt) || 0) > staleBefore) continue
     await rm(manifestPath(root, manifest.turnId), { force: true })
@@ -1113,6 +1123,8 @@ export function register(router, env) {
 
   router.method('ai.turnState', async (body) => {
     const root = projectRoot(body)
+    /* 状态轮询就是清理点：指针指向非 active 清单时（收尾后崩溃），这里扫掉才不会永久显示进行中 */
+    await withLock(root, () => sweepOrphanActiveManifests(root))
     const active = await readActivePointers(root)
     const history = await readHistory(root)
     return {
