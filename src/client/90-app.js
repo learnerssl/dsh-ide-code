@@ -1991,6 +1991,9 @@ G.IdeApp = function IdeApp(props) {
       void saveFile(path)
       return
     }
+    const saveRoot = project.root
+    const saveGeneration = sessionGenerationRef.current
+    const stillCurrent = () => G.projectRoot === saveRoot && sessionGenerationRef.current === saveGeneration
     /* 显式重试：先解除上一轮的拦截，这一轮重新自检决定结果 */
     pipelineBlockedRef.current.delete(path)
     /* 撤掉这个文件待触发的自动保存：流水线中会先整理再写盘，若 700ms 计时器中途触发，
@@ -2007,11 +2010,13 @@ G.IdeApp = function IdeApp(props) {
       /* baseline 传上次落盘的文本：缓冲里已经包含这次改动，用缓冲当基线等于自己跟自己比 */
       prepared = await G.savePipeline.prepare({ root: project.root, path, language, content, baseline: tab.savedContent })
     } catch (error) {
+      if (!stillCurrent()) return
       /* 流水线自身出错绝不拦保存：宁可漏检，也不能让用户的 ⌘S 失效 */
       setBanner(G.errorText(error))
       void saveFile(path)
       return
     }
+    if (!stillCurrent()) return
     if (prepared === null) {
       void saveFile(path)
       return
@@ -2027,6 +2032,7 @@ G.IdeApp = function IdeApp(props) {
         /* ignore */
       }
     }
+    if (!stillCurrent()) return
     if (prepared.errors.length > 0) {
       const first = prepared.errors[0]
       /* 一次报错往往不止一条（实测 `resource/Channels/index.php` 有 15 条同类），
@@ -2085,6 +2091,7 @@ G.IdeApp = function IdeApp(props) {
     /* prepare 期间用户继续输入：旧快照整理结果已过期，不能拿它写盘/盖掉新输入 */
     if (readEditorBuffer(path, content) !== content) return
     const ok = await saveFile(path, { content: prepared.content, sourceContent: content })
+    if (!stillCurrent()) return
     if (ok === true) setBannerAction(null)
     /* 整理改了文本：磁盘写成功后再把同一份文本回灌编辑器，否则 model 与 tabs 不一致，
        下一次按键会把未整理的旧文本又写回去。
@@ -3568,12 +3575,13 @@ G.IdeApp = function IdeApp(props) {
         /* 会话属于别的工作区：先对齐项目根（脏文件保存失败会中止），再切右侧 AI 会话，避免左右错乱 */
         if (targetPath !== '') await openProjectPath(targetPath)
         const entryGeneration = sessionGenerationRef.current
-        const entryRoot = projectRef.current?.root
+        /* projectRef 只在重渲染时更新，openProjectPath 已同步写入 G.projectRoot；读旧 ref 会把刚切好的根判成过期 */
+        const entryRoot = G.projectRoot
         try {
           const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
           const value = await G.api('workspaces.sessions', { path: targetPath, currentSessionId: '' })
           /* 会话清单在途期间用户已切换工作区：不能再把入口工作区的会话切回主视图 */
-          if (sessionGenerationRef.current !== entryGeneration || projectRef.current?.root !== entryRoot) return
+          if (sessionGenerationRef.current !== entryGeneration || G.projectRoot !== entryRoot) return
           const rows = Array.isArray(value?.sessions) ? value.sessions : []
           if (rows.length > 0 && typeof rows[0].id === 'string' && ui !== undefined && ui !== null && typeof ui.openSession === 'function') ui.openSession(rows[0].id)
           else if (ui !== undefined && ui !== null && typeof ui.openWorkspace === 'function') await ui.openWorkspace(pending.key)
@@ -3708,6 +3716,7 @@ G.IdeApp = function IdeApp(props) {
         afterTreeChange()
       } else if (modal.type === 'closeTab') {
         if ((await saveTabForClose(modal.path)) !== true) throw new Error(t('editor.saveFailed'))
+        if (isStale()) return
         /* 写盘往返期间又敲了新字：保存成功的是旧内容，此时关标签会静默丢掉新输入 */
         const leftover = (tabsRef.current ?? []).find((item) => item !== null && item !== undefined && item.path === modal.path)
         if (leftover !== undefined && leftover.dirty === true) throw new Error(t('editor.saveRace'))
@@ -3731,6 +3740,7 @@ G.IdeApp = function IdeApp(props) {
       }
       setModal(null)
     } catch (error) {
+      if (isStale()) return
       setModalError(G.errorText(error))
     } finally {
       setModalPending(false)
@@ -3927,10 +3937,10 @@ G.IdeApp = function IdeApp(props) {
       }
       if (switchWorkspaceSeqRef.current !== seq) return
       const generation = sessionGenerationRef.current
-      const targetRoot = projectRef.current?.root
+      const targetRoot = G.projectRoot
       const stillCurrent = () => switchWorkspaceSeqRef.current === seq
         && sessionGenerationRef.current === generation
-        && projectRef.current?.root === targetRoot
+        && G.projectRoot === targetRoot
       if (service !== undefined && service !== null && typeof service.openWorkspace === 'function' && typeof workspace.id === 'string') {
         await service.openWorkspace(workspace.id)
         if (!stillCurrent()) return

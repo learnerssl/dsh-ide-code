@@ -356,16 +356,23 @@ function configSignature(root, from = root) {
   return parts.join('|')
 }
 
-function hasLegacyRegexConfig(root) {
-  for (const name of LEGACY_CONFIG_FILES) {
-    if (existsSync(join(root, name))) return true
+function hasLegacyRegexConfig(from) {
+  const home = homedir()
+  let level = from
+  for (;;) {
+    for (const name of LEGACY_CONFIG_FILES) {
+      if (existsSync(join(level, name))) return true
+    }
+    try {
+      const pkg = JSON.parse(readFileSync(join(level, 'package.json'), 'utf8'))
+      if (pkg !== null && typeof pkg === 'object' && pkg.eslintConfig !== undefined) return true
+    } catch {
+      /* 无 package.json 或内容损坏：继续向上找 */
+    }
+    if (level === home || level === dirname(level)) break
+    level = dirname(level)
   }
-  try {
-    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-    return pkg !== null && typeof pkg === 'object' && pkg.eslintConfig !== undefined
-  } catch {
-    return false
-  }
+  return false
 }
 
 /* 无项目配置时 ESLint 默认不开任何规则，`--fix` 就永远修不出东西。
@@ -419,34 +426,25 @@ function findFlatConfig(root) {
  */
 function projectFlatEslint(root, flatConfig, configDir, extraOptions) {
   if (flatConfig === undefined) return null
-  try {
-    /* 非提升工作区（如 pnpm）eslint 装在子包而不是根：先按 flat config 所在目录解析，
-       找不到再回落根，避免拿内置 ESLint 8 回退规则误报 no-undef 或错改代码风格。 */
-    let projectRequire
-    for (const dir of [configDir, root]) {
-      try {
-        const candidate = createRequire(join(dir, 'package.json'))
-        candidate('eslint/package.json')
-        projectRequire = candidate
-        break
-      } catch {
-        /* 换下一个候选目录 */
-      }
+  /* 非提升工作区（如 pnpm）eslint 装在子包而不是根：先按 flat config 所在目录解析，
+     找不到 v9 再回落根；早期 v8 不能中断候选，否则子包的 v9 永远没机会生效。 */
+  for (const dir of [configDir, root]) {
+    try {
+      const candidate = createRequire(join(dir, 'package.json'))
+      const version = candidate('eslint/package.json')?.version
+      const major = Number.parseInt(String(version), 10)
+      const ProjectESLint = candidate('eslint')?.ESLint
+      if (typeof ProjectESLint !== 'function') continue
+      /* 真实 v8 暴露 configType === 'eslintrc'；版本号兜底覆盖没有该字段的 v8。 */
+      if (ProjectESLint.configType === 'eslintrc') continue
+      if (Number.isFinite(major) && major > 0 && major < 9) continue
+      /* v9 扁平配置从 cwd 向上发现；cwd 必须是实际配置文件所在目录，monorepo 子包配置才会生效。 */
+      return new ProjectESLint({ cwd: configDir, errorOnUnmatchedPattern: false, ...extraOptions })
+    } catch {
+      /* 换下一个候选目录 */
     }
-    if (projectRequire === undefined) return null
-    const version = projectRequire('eslint/package.json')?.version
-    const major = Number.parseInt(String(version), 10)
-    const projectModule = projectRequire('eslint')
-    const ProjectESLint = projectModule?.ESLint
-    if (typeof ProjectESLint !== 'function') return null
-    /* 真实 v8 暴露 configType === 'eslintrc'；版本号兜底覆盖没有该字段的 v8。 */
-    if (ProjectESLint.configType === 'eslintrc') return null
-    if (Number.isFinite(major) && major > 0 && major < 9) return null
-    /* v9 扁平配置从 cwd 向上发现；cwd 必须是实际配置文件所在目录，monorepo 子包配置才会生效。 */
-    return new ProjectESLint({ cwd: configDir, errorOnUnmatchedPattern: false, ...extraOptions })
-  } catch {
-    return null
   }
+  return null
 }
 
 /** 优先用项目自己的 eslint（支持 eslint.config.js / 自定义规则），否则用插件内置 ESLint。 */
@@ -462,7 +460,7 @@ async function getEslint(root, signature = configSignature(root), from = root) {
     try {
       /* 内置 ESLint 8 不认 flat config；项目只有 eslint.config.* 时必须用 fallback 规则，
          否则等同于“无配置”，no-undef 与 fix 全部失效。 */
-      const legacy = hasLegacyRegexConfig(root)
+      const legacy = hasLegacyRegexConfig(from)
       instance = new ESLint({
         cwd: root,
         useEslintrc: true,
@@ -940,7 +938,7 @@ async function getEslintFixer(root, from = root) {
   let instance = projectFlatEslint(root, flatConfig, configDir, { fix: true })
   if (instance === null) {
     try {
-      const legacy = hasLegacyRegexConfig(root)
+      const legacy = hasLegacyRegexConfig(from)
       instance = new ESLint({
         cwd: root,
         useEslintrc: true,

@@ -1920,7 +1920,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       for (const model of monaco.editor.getModels()) {
         try {
           if (prefs.tabSize !== null) model.updateOptions({ tabSize: prefs.tabSize, insertSpaces: true })
-          else if (typeof G.indentForLanguage === 'function') model.updateOptions(G.indentForLanguage(typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''))
+          else if (typeof G.indentForLanguage === 'function' && typeof model.detectIndentation === 'function') {
+            /* 自动模式：语言默认只是探测兜底，直接用 updateOptions 会撤销 Monaco 已按文件内容探测的缩进 */
+            const defaults = G.indentForLanguage(typeof model.getLanguageId === 'function' ? model.getLanguageId() : '')
+            model.detectIndentation(defaults.insertSpaces !== false, defaults.tabSize)
+          }
         } catch {
           /* 语言未知时保持原缩进 */
         }

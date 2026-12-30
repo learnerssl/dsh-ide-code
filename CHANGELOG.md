@@ -98,6 +98,12 @@
 
 - **非提升工作区 ESLint v9**：项目本地 eslint 从 flat config 所在目录优先解析、找不到再回落根，避免 pnpm 式子包规范生效却被内置 ESLint 8 回退规则误报 `no-undef` 或按错误风格自动改写代码。
 
+### 修复（第34轮补发）
+
+- **祖先 legacy 配置与 v9 候选回落**：内置 ESLint 8 回退判定按文件目录向上级联到 homedir，尊重 monorepo 祖先 `.eslintrc*` / `package.json#eslintConfig`，不再用 fallback 规则覆盖并错改代码；项目 eslint 候选遇到 v8 时继续向下一个目录找 v9，不再提前中断。
+- **入口与工作区切换活性判定**：`openProjectPath` 已同步写入 `G.projectRoot`，入口会话同步与工作区切换改用它判定根，避免 React 异步重渲染前读到旧 `projectRef.current.root` 致误判过期、跳过切会话或残留切换弹窗。
+- **自动缩进与切根保存守卫**：Tab 宽度切回「自动」改用 `model.detectIndentation` 以保留文件自身缩进；「保存并关闭」与保存流水线在异步往返后检查项目根与会话代次，避免跨工作区关错同名标签或挂错拦截提示。
+
 ## 1.19.13（2026-12-29）
 
 ### 修复

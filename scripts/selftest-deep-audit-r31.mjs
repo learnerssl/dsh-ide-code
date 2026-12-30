@@ -36,7 +36,8 @@ const terminal = read('src/client/30-terminal.js')
 check('终端关闭错误带根与代次守卫', terminal.includes('if (aliveRef.current && rootRef.current === targetRoot && bootRef.current === generation) setError(G.errorText(closeError))'))
 
 const app = read('src/client/90-app.js')
-check('入口工作区同步在对齐项目根后捕获代次', app.includes("if (targetPath !== '') await openProjectPath(targetPath)\n        const entryGeneration = sessionGenerationRef.current\n        const entryRoot = projectRef.current?.root"))
+check('入口工作区同步在对齐项目根后捕获代次', app.includes("if (targetPath !== '') await openProjectPath(targetPath)\n        const entryGeneration = sessionGenerationRef.current")
+  && app.includes('        const entryRoot = G.projectRoot'))
 
 console.log(`selftest-deep-audit-r31: ${passed} passed, ${failed} failed`)
 if (failed > 0) process.exitCode = 1

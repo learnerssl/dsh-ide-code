@@ -42,7 +42,7 @@ const app = read('src/client/90-app.js')
 check('工作区切换丢弃过期续体', app.includes('const switchWorkspaceSeqRef = useRef(0)')
   && app.includes('const stillCurrent = () => switchWorkspaceSeqRef.current === seq'))
 check('入口工作区同步在会话查询后核代次', app.includes('const entryGeneration = sessionGenerationRef.current')
-  && app.includes('if (sessionGenerationRef.current !== entryGeneration || projectRef.current?.root !== entryRoot) return'))
+  && app.includes('if (sessionGenerationRef.current !== entryGeneration || G.projectRoot !== entryRoot) return'))
 
 const terminal = read('src/client/30-terminal.js')
 check('终端关闭的 UI 移除带根与代次守卫', terminal.includes('const generation = bootRef.current')
