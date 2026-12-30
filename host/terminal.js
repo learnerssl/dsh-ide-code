@@ -511,7 +511,9 @@ export function register(router, env) {
     const group = groups.get(session.root)
     if (group !== undefined) {
       group.delete(session.id)
-      if (group.size === 0) groups.delete(session.root)
+      /* 空 group 必须留着：terminal.create 在 spawn await 后靠 `!groups.has(root)` 识别
+         「项目已忘记」，提前删掉会把并发创建的新 PTY 当成孤立进程终止并报 409。
+         真正忘记项目走 disposeTerminalsForRoot，那里显式删组。 */
     }
   }
 
@@ -703,7 +705,8 @@ export function register(router, env) {
       try {
         /* 写探针也不能无限悬挂：PTY 不响应时 5 秒后继续清理 */
         const wrote = await Promise.race([
-          handle.write('echo IDE_PROBE_WRITE_OK\r').then(() => true),
+          /* provider 可能同步返回 void：直接 .then 会抛 TypeError，探针误报写失败 */
+          Promise.resolve(handle.write('echo IDE_PROBE_WRITE_OK\r')).then(() => true),
           new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
         ])
         /* 超时 resolves false：不能把「没写成功」记成 writeOk，探针结果要能真实反映失败 */

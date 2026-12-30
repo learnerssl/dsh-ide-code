@@ -918,19 +918,38 @@ export function register(router, env) {
     const toTrash = []
     const skipped = []
     const realRoot = await realpath(ctx.apiBase).catch(() => ctx.apiBase)
+    const EMPTY_BLOB = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
     for (const { gitPath, path } of requested) {
       /* 用不带 --error-unmatch 的陈列：未跟踪路径只返回空输出（成功），
          而索引损坏、超时等真实 git 失败会抛出，不能把它们都当成「未跟踪」移进回收站。 */
       const listed = await git(ctx.root, ['ls-files', '-z', '--', literal(gitPath)])
-      const isTracked = listed !== ''
+      /* 同一路径同时带未跟踪内容：`git rm` 后又重建时 ls-files 为空但 --others 有它，
+         此时 restore 会用 HEAD 覆盖新建内容。先识别出来，走未跟踪回收站。 */
+      const untracked = await git(ctx.root, ['ls-files', '--others', '--exclude-standard', '-z', '--', literal(gitPath)])
+      /* intent-to-add（git add -N）：索引里是空 blob、HEAD 没有该对象；
+         按 tracked 走 restore --worktree 会把文件清成 0 字节。清掉索引后按未跟踪回收。 */
+      const intentToAdd = listed !== '' && await (async () => {
+        const staged = (await git(ctx.root, ['ls-files', '-s', '-z', '--', literal(gitPath)]).catch(() => '')).split('\0').find((item) => item !== '')
+        if (typeof staged !== 'string' || !staged.includes(EMPTY_BLOB)) return false
+        const inHead = await git(ctx.root, ['cat-file', '-e', `HEAD:${gitPath}`]).then(() => true, () => false)
+        return inHead === false
+      })()
+      if (intentToAdd === true) await git(ctx.root, ['reset', '-q', '--', literal(gitPath)].catch(() => undefined))
+      const isTracked = listed !== '' && intentToAdd !== true
       if (isTracked) {
         tracked.push(gitPath)
         continue
       }
       /* 已暂存的删除（git rm）：文件已从索引移除，ls-files 同样返回空。它不是「未跟踪新文件」，
          别移进回收站（realpath 已失败会直接 400），要把索引和工作区一起恢复。 */
-      if (await git(ctx.root, ['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', literal(gitPath)]) !== '') {
+      if (untracked === '' && await git(ctx.root, ['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', literal(gitPath)]) !== '') {
         stagedDeleted.push(gitPath)
+        continue
+      }
+      /* 已暂存删除 + 原位又出现未跟踪内容：两种「还原」语义都会覆盖或丢弃其中之一，
+         直接跳过并上报，交了给用户自行决定。 */
+      if (untracked !== '' && await git(ctx.root, ['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', literal(gitPath)]) !== '') {
+        skipped.push(path)
         continue
       }
       /* 未跟踪文件：git restore/checkout 都会报 pathspec did not match，移进系统回收站而不是直接删除，

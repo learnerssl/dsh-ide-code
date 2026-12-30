@@ -127,7 +127,8 @@ attempt('applyEol 双向归一', () => {
 }
 /* 11) fs.list 目录软链 */
 {
-  const body = seg(fs, "router.method('fs.list'", 0, 1100)
+  /* 窗口随 fs.list 增长（新增先排序再截断），断言仍只看开头这段 */
+  const body = seg(fs, "router.method('fs.list'", 0, 1600)
   check('fs.list 对软链 stat 目标判 dir', /isSymbolicLink\?\.\(\)/.test(body) && /target\?\.isDirectory\(\)/.test(body), body)
 }
 /* 12) lineHistory 不 trim */

@@ -929,6 +929,11 @@ export function register(router, env) {
     if (listInfo === undefined) throw new ApiError('not-found', '目录不存在', 404)
     if (!listInfo.isDirectory()) throw new ApiError('not-dir', '不是目录', 400)
     const values = (await readdir(absolute, { withFileTypes: true })).filter((item) => item.name !== '.git')
+    /* 先排序再截断：readdir 顺序不可靠，先 slice 会把排序靠后的子目录整批截掉，树看起来缺一块。 */
+    values.sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
+      return a.name.localeCompare(b.name, undefined, { numeric: true })
+    })
     const rows = await mapBounded(values.slice(0, LIST_LIMIT), 16, async (item) => {
       const full = join(absolute, item.name)
       /* Dirent 对软链 isDirectory() 恒为 false；指向目录的软链要按目标判定，否则单击当文件打开报 not-file */
@@ -1126,8 +1131,9 @@ export function register(router, env) {
         const real = await realpath(canonical).catch(() => undefined)
         const notes = [noted]
         if (real !== undefined && real !== canonical && withinRoot(root, real)) notes.push(relativePath(root, real))
+        let added = []
         try {
-          await env.turns.noteUserWrite(root, notes)
+          added = await env.turns.noteUserWrite(root, notes)
         } catch {
           /* 登记失败必须中止保存：否则 AI 回合撤销会把刚写进去的用户内容当 AI 改动覆盖回去 */
           throw new ApiError('turn-register-failed', '无法登记本次用户改动，保存已中止，请稍后重试', 409)
@@ -1136,7 +1142,10 @@ export function register(router, env) {
         try {
           return await withWriteLock(root, body.path, () => writeProjectFile(root, body))
         } catch (error) {
-          for (const item of notes) await env.turns?.dropUserWrite?.(root, item).catch(() => undefined)
+          /* 只回滚本次真正新增的登记；同路径早先保存成功的登记必须留着，否则撤销会覆盖它。 */
+          if (Array.isArray(added) && added.length > 0) {
+            await env.turns?.dropUserWrite?.(root, added).catch(() => undefined)
+          }
           throw error
         }
       }
@@ -1506,7 +1515,9 @@ export function register(router, env) {
           break
         }
         const rel = rels[index]
-        scanned += 1
+        /* rg 预筛未命中的候选没读盘，不占 maxScanned 配额：否则大仓库按索引序扫满后，
+           后面 rg 已命中的文件一个都读不到，搜索漏报。 */
+        if (results[index].prefiltered !== true) scanned += 1
         skippedLarge += results[index].skippedLarge
         skippedBinary += results[index].skippedBinary
         if (!pathFilter(rel) || results[index].matches.length === 0) continue
@@ -1555,7 +1566,7 @@ export function register(router, env) {
         const batch = candidates.slice(offset, offset + SEARCH_BATCH)
         const results = await mapBounded(batch, 8, (rel) => (
           SEARCH_SKIP_EXT.has(searchExtensionOf(rel)) || (rgMatched !== null && !rgMatched.has(rel))
-            ? { matches: [], skippedLarge: 0, skippedBinary: 0, real: '', revision: '', capped: false }
+            ? { matches: [], skippedLarge: 0, skippedBinary: 0, real: '', revision: '', capped: false, prefiltered: true }
             : searchFile(rel)
         ))
         acceptResults(batch, results)
@@ -1916,7 +1927,9 @@ export function register(router, env) {
         if (!entry.isFile()) continue
         scanned += 1
         const list = byName.get(entry.name) ?? []
-        if (list.length < 200) list.push(childRel)
+        /* 不再按同名候选截断 200：目标文件排在同名候选之后时会被判「项目里没有」，
+           客户端据此引导重复上传。哈希前会先按 size 过滤，成本可控。 */
+        list.push(childRel)
         byName.set(entry.name, list)
       }
     }

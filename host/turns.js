@@ -1033,7 +1033,7 @@ function manifestPathCovers(list, path) {
  * 而撤销的顺序是 root 锁 → 路径写锁，持路径锁再取 root 锁会形成锁顺序反转。
  */
 export async function noteUserWrite(root, path) {
-  if (typeof root !== 'string' || root === '') return
+  if (typeof root !== 'string' || root === '') return []
   /* 允许一次记一批：复制/粘贴/上传一批文件时逐个调用会反复抢 root 锁。
      任何一个路径非法都只跳过它，不影响其余路径。 */
   const paths = Array.isArray(path) ? path : [path]
@@ -1047,7 +1047,10 @@ export async function noteUserWrite(root, path) {
     }
     valid.push(item)
   }
-  if (valid.length === 0) return
+  if (valid.length === 0) return []
+  /* 返回「本次真正新增」的 (回合, 路径) 对：保存失败时只能撤掉这些，不能按路径把早先
+     成功登记的条目也删掉（那会让撤销覆盖用户已经保存的内容）。 */
+  const added = []
   await withLock(root, async () => {
     const active = (await listManifests(root)).filter((manifest) => manifest.status === 'active')
     for (const manifest of active) {
@@ -1055,10 +1058,13 @@ export async function noteUserWrite(root, path) {
       const canonical = valid.map((item) => toManifestPath(item))
       /* 统一路径形态（./、Win 反斜杠）后再比对，避免 noteUserWrite 记为另一个 key 导致撤销覆盖用户保存。 */
       if (canonical.every((item) => userPaths.some((kept) => typeof kept === 'string' && toManifestPath(kept) === item))) continue
-      manifest.userPaths = [...userPaths, ...canonical.filter((item) => !userPaths.some((kept) => typeof kept === 'string' && toManifestPath(kept) === item))]
+      const fresh = canonical.filter((item) => !userPaths.some((kept) => typeof kept === 'string' && toManifestPath(kept) === item))
+      manifest.userPaths = [...userPaths, ...fresh]
+      for (const item of fresh) added.push({ turnId: manifest.turnId, path: item })
       await writeManifest(root, manifest)
     }
   })
+  return added
 }
 
 /** 该仓库是否有进行中的 AI 回合；改工作树前的 Git 操作据此拒绝，避免把用户操作记成 AI 改动后被撤销覆盖。 */
@@ -1077,13 +1083,21 @@ export async function hasActiveTurn(root) {
  * 否则撤销会因为一条并不存在的「用户改动」错误拒绝。只删精确路径，目录级登记不动。
  */
 export async function dropUserWrite(root, path) {
-  if (typeof root !== 'string' || root === '' || typeof path !== 'string' || path === '') return
-  const canonical = toManifestPath(path)
+  if (typeof root !== 'string' || root === '') return
+  /* 兼容两种调用：单个路径（旧调用方语义：删所有回合里的该路径），
+     以及 noteUserWrite 返回的 { turnId, path } 条目（只删该回合里本次新增的登记）。 */
+  const entries = (Array.isArray(path) ? path : [path])
+    .map((item) => (typeof item === 'string' ? { turnId: null, path: item } : item))
+    .filter((item) => item !== null && typeof item === 'object' && typeof item.path === 'string' && item.path !== '')
+  if (entries.length === 0) return
   await withLock(root, async () => {
     const active = (await listManifests(root)).filter((manifest) => manifest.status === 'active')
     for (const manifest of active) {
+      const scoped = entries.filter((item) => item.turnId === null || item.turnId === manifest.turnId)
+      const canonical = new Set(scoped.map((item) => toManifestPath(item.path)))
+      if (canonical.size === 0) continue
       const userPaths = Array.isArray(manifest.userPaths) ? manifest.userPaths : []
-      const next = userPaths.filter((kept) => typeof kept === 'string' && toManifestPath(kept) !== canonical)
+      const next = userPaths.filter((kept) => typeof kept === 'string' && !canonical.has(toManifestPath(kept)))
       if (next.length === userPaths.length) continue
       manifest.userPaths = next
       await writeManifest(root, manifest)

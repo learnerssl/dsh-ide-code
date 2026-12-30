@@ -58,6 +58,10 @@ G.shortcutAction = function shortcutAction(event) {
   if (event === null || event === undefined) return null
   const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
   const code = typeof event.code === 'string' ? event.code : ''
+  /* 非拉丁布局（俄/希腊/阿拉伯）event.key 是当地字符，event.code 仍是物理 KeyS：
+     字母快捷键必须按 code 匹配，否则 ⌘S/⌘P 在那些布局下整体失效。 */
+  const physicalKey = /^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase() : ''
+  const letter = (ch) => key === ch || physicalKey === ch
   /* F8 / ⇧F8 走「问题面板」跳转：必须在 altKey 早退之前判，功能键本身不带修饰键判断的问题 */
   if (key === 'f8' || code === 'F8') {
     if (event.metaKey === true || event.ctrlKey === true || event.altKey === true) return null
@@ -103,31 +107,31 @@ G.shortcutAction = function shortcutAction(event) {
   if (event.shiftKey === true) {
     if (taskKey === true) return 'reopenClosedTab'
     const slashKey = key === '/' || key === '?' || code === 'Slash'
-    if (key === 'k') return 'deleteLine'
-    if (key === 'e') return 'panelExplorer'
-    if (key === 'f') return 'panelSearch'
-    if (key === 'g') return 'panelGit'
-    if (key === 'h' || key === 'u') return 'panelSsh'
-    if (key === 'o') return 'quickOutline'
-    if (key === 'p') return 'commands'
-    if (key === 'm') return 'panelProblems'
-    if (key === 'b') return 'toggleSidebar'
-    if (key === 'w') return 'closeTab'
-    if (key === 'l') return 'selectAllOccurrences'
+    if (letter('k')) return 'deleteLine'
+    if (letter('e')) return 'panelExplorer'
+    if (letter('f')) return 'panelSearch'
+    if (letter('g')) return 'panelGit'
+    if (letter('h') || letter('u')) return 'panelSsh'
+    if (letter('o')) return 'quickOutline'
+    if (letter('p')) return 'commands'
+    if (letter('m')) return 'panelProblems'
+    if (letter('b')) return 'toggleSidebar'
+    if (letter('w')) return 'closeTab'
+    if (letter('l')) return 'selectAllOccurrences'
     /* macOS 上 ⌘⇧` 属系统「反向切换窗口」，IDE 不能抢占；新终端按文档用 ⌃⇧`。 */
     if (isBackquote) return mac === true ? null : 'newTerminal'
     if (slashKey) return 'shortcuts'
     if (key === 'enter' || code === 'Enter' || code === 'NumpadEnter') return 'commit'
     return null
   }
-  if (key === 's') return 'save'
-  if (key === 't' || code === 'KeyT') return 'workspaceSymbol'
-  if (key === 'k') return 'clearTerminal'
-  if (key === 'p') return 'quickOpen'
-  if (key === 'j' || isBackquote) return 'toggleTerminal'
-  if (key === 'b') return 'toggleSidebar'
-  if (key === 'w') return 'closeTab'
-  if (key === 'e' || key === 'g' || key === 'u') return null
+  if (letter('s')) return 'save'
+  if (letter('t') || code === 'KeyT') return 'workspaceSymbol'
+  if (letter('k')) return 'clearTerminal'
+  if (letter('p')) return 'quickOpen'
+  if (letter('j') || isBackquote) return 'toggleTerminal'
+  if (letter('b')) return 'toggleSidebar'
+  if (letter('w')) return 'closeTab'
+  if (letter('e') || letter('g') || letter('u')) return null
   if (key === '/' || code === 'Slash') return 'commentLine'
   if (key === '?') return 'shortcuts'
   return null

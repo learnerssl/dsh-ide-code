@@ -497,9 +497,11 @@ const searchTree = (tree, query) => ({ files: query === 'foo'
   check('SearchPanel 四个内嵌操作均有 role=button 与 tabIndex=0',
     keys.every((k) => found[k]?.props?.role === 'button' && found[k]?.props?.tabIndex === 0),
     JSON.stringify(keys.map((k) => [k, found[k]?.props?.role, found[k]?.props?.tabIndex])));
-  check('SearchPanel 父行不是 role=button，内嵌按钮可被读屏暴露',
+  /* 需求变化：匹配行自身可激活（Enter/Space 打开），必须声明为 button 才能被读屏识别；
+     文件头仍为 group 容器，其内是真实按钮。 */
+  check('SearchPanel 文件头为 group 容器，匹配行为可激活 button 且都有 aria-label',
     found.fileHead?.props?.role === 'group' && typeof found.fileHead?.props?.['aria-label'] === 'string'
-    && found.match?.props?.role === 'group' && typeof found.match?.props?.['aria-label'] === 'string',
+    && found.match?.props?.role === 'button' && typeof found.match?.props?.['aria-label'] === 'string',
     JSON.stringify({ fileHead: found.fileHead?.props?.role, match: found.match?.props?.role }));
   {
     const toggle = find(found.fileHead, (n) => n.props?.className === 'ide-search-file-toggle');

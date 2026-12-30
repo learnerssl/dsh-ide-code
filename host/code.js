@@ -331,7 +331,7 @@ async function resolveInsideProject(root, raw) {
 
 /** 在一段文本里找 word 的所有声明位置。 */
 function findDefinitionsInText(text, relPath, word, patterns, results, current) {
-  if (results.length >= MAX_MATCHES) return
+  if (results.length >= MAX_MATCHES) return true
   const lines = String(text).split(/\r?\n/)
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
@@ -358,9 +358,10 @@ function findDefinitionsInText(text, relPath, word, patterns, results, current) 
       })
       break
     }
-    if (results.length >= MAX_MATCHES) return
+    if (results.length >= MAX_MATCHES) return true
   }
   void current
+  return false
 }
 
 export async function definition(body, env) {
@@ -419,14 +420,16 @@ export async function definition(body, env) {
       /* PHP 解析失败不影响其它语言 */
     }
     const results = []
+    /* 命中上限/时间预算提前退出时 truncated 也必须为真，否则前端分不清「没找到」与「没扫完」 */
+    let scanTruncated = false
     /* 1) 当前文件（用编辑器传来的内容，能命中未保存的改动） */
-    findDefinitionsInText(text, relPath, word, patterns, results, current)
+    if (findDefinitionsInText(text, relPath, word, patterns, results, current) === true) scanTruncated = true
     /* 2) 项目其它文件 */
     const candidates = await listCandidates(root, null)
     for (const candidate of candidates) {
       if (candidate === relPath) continue
-      if (results.length >= MAX_MATCHES) break
-      if (Date.now() - startedAt > TIME_BUDGET) break
+      if (results.length >= MAX_MATCHES) { scanTruncated = true; break }
+      if (Date.now() - startedAt > TIME_BUDGET) { scanTruncated = true; break }
       const candidateAbs = join(root, candidate)
       /* git 跟踪的 symlink 可能是根外文件：候选读取同样按 realpath 围栏过滤 */
       const actual = await realpath(candidateAbs).catch(() => undefined)
@@ -443,7 +446,7 @@ export async function definition(body, env) {
       const candidateText = buffer.toString('utf8')
       if (!candidateText.includes(word)) continue
       if (isMinifiedText(candidateText)) continue
-      findDefinitionsInText(candidateText, candidate, word, patterns, results, current)
+      if (findDefinitionsInText(candidateText, candidate, word, patterns, results, current) === true) scanTruncated = true
     }
     /* 去重 + 打分 + 排序 */
     const seen = new Set()
@@ -467,7 +470,7 @@ export async function definition(body, env) {
       word,
       matches: matches.slice(0, MAX_MATCHES),
       current: { path: relPath, line, column },
-      truncated: matches.length > MAX_MATCHES,
+      truncated: scanTruncated || matches.length > MAX_MATCHES,
     }
 }
 

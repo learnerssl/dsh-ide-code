@@ -352,6 +352,36 @@ try {
   check('hunk revert refuses a file the user saved mid-turn', userHunkError?.code === 'turn-user-edited' && readFileSync(join(userRepo, 'shared.txt'), 'utf8') === 'base\nmy edit mid-turn\n', JSON.stringify(userHunkError))
   const userWhole = await call(wired, 'ai.turnRestore', { root: userRepo, turnId: userEnd.turn.turnId })
   check('whole-turn restore skips the user-saved file and restores the rest', userWhole.ok === true && userWhole.restored.join(',') === 'other.txt' && Array.isArray(userWhole.userEdited) && userWhole.userEdited.includes('shared.txt') && readFileSync(join(userRepo, 'shared.txt'), 'utf8') === 'base\nmy edit mid-turn\n' && readFileSync(join(userRepo, 'other.txt'), 'utf8') === 'other base\n', JSON.stringify(userWhole))
+
+  /* 回归：同一回合同一路径第二次保存失败，不能把第一次成功登记的 userPaths 一起删掉 */
+  const retryRepo = join(temp, 'user retry save')
+  mkdirSync(retryRepo)
+  await projects.open(retryRepo)
+  writeFileSync(join(retryRepo, 'retry.txt'), 'base\n')
+  await call(wired, 'ai.turnBegin', { root: retryRepo, sessionId: 'session-retry' })
+  await call(wired, 'fs.write', { root: retryRepo, path: 'retry.txt', content: 'base\nfirst save\n' })
+  let retrySaveError = null
+  try {
+    await call(wired, 'fs.write', { root: retryRepo, path: 'retry.txt', content: 'base\nsecond save\n', expectedRevision: 'stale-revision' })
+  } catch (error) {
+    retrySaveError = error
+  }
+  check('second save with stale revision is rejected', retrySaveError?.code === 'revision-conflict', JSON.stringify(retrySaveError))
+  const retryEnd = await call(wired, 'ai.turnEnd', { root: retryRepo, sessionId: 'session-retry' })
+  const retryRootKey = createHash('sha256').update(retryRepo).digest('hex').slice(0, 24)
+  const retryManifest = JSON.parse(readFileSync(join(fakeHome, '.dsh', 'ide-code', 'turns', 'roots', retryRootKey, `${retryEnd.turn.turnId}.json`), 'utf8'))
+  let retryRestoreError = null
+  try {
+    await call(wired, 'ai.turnRestore', { root: retryRepo, turnId: retryEnd.turn.turnId, path: 'retry.txt' })
+  } catch (error) {
+    retryRestoreError = error
+  }
+  check('failed retry keeps the earlier user-write registration and restore refuses to overwrite it',
+    Array.isArray(retryManifest.userPaths) && retryManifest.userPaths.includes('retry.txt')
+      && retryRestoreError?.code === 'turn-user-edited'
+      && readFileSync(join(retryRepo, 'retry.txt'), 'utf8') === 'base\nfirst save\n',
+    JSON.stringify({ userPaths: retryManifest.userPaths, error: retryRestoreError?.code }))
+
   const appSource = readFileSync(new URL('../src/client/89-app-helpers.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/client/90-app.js', import.meta.url), 'utf8')
   check('client turn watch skips a session whose cwd differs from the IDE project root', appSource.includes("const trackedRoot = root === '' || cwd === '' || G.sameWorkspacePath(cwd, root) === true ? root : ''") && appSource.includes("G.api('ai.turnBegin', { root: trackedRoot, sessionId })") && appSource.includes("G.api('ai.turnAbandon', { root: trackedRoot, sessionId })") && appSource.includes("G.api('ai.turnEnd', { root: entry.root, sessionId: entry.sessionId })"))
 

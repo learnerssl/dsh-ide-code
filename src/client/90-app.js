@@ -2108,14 +2108,21 @@ G.IdeApp = function IdeApp(props) {
   /* 流水线预览确认：记下这个文件已看过，之后直接按流水线保存 */
   const confirmPipelinePreview = useCallback(async () => {
     const pending = modal
-    setModal(null)
     setModalError('')
     if (pending === null || pending === undefined || pending.type !== 'pipelinePreview') return
     const tab = tabsRef.current.find((item) => item !== null && item.path === pending.path)
-    if (tab === undefined || tab === null) return
-    if (project === null || G.projectRoot !== project.root) return
+    if (tab === undefined || tab === null || project === null || G.projectRoot !== project.root) {
+      setModal(null)
+      return
+    }
     const before = readEditorBuffer(pending.path, typeof tab.content === 'string' ? tab.content : '')
-    if (typeof pending.source === 'string' && before !== pending.source) return
+    /* 先校验再关弹窗：预览期间缓冲被自动保存/外部重载改过时，直接关掉会静默丢弃，
+       用户以为已经保存。留在弹窗里说明原因，让用户重新预览。 */
+    if (typeof pending.source === 'string' && before !== pending.source) {
+      setModalError(t('editor.pipelinePreviewStale'))
+      return
+    }
+    setModal(null)
     pipelineBlockedRef.current.delete(pending.path)
     const ok = await saveFile(pending.path, { content: pending.content, sourceContent: pending.source })
     /* 写盘成功后才标记已看过：失败时下次保存仍需重新预览，不能跳过直接写大 diff。 */
@@ -2339,6 +2346,15 @@ G.IdeApp = function IdeApp(props) {
   const closeTabWithConfirm = useCallback((path) => {
     const tab = tabs.find((item) => item.path === path)
     if (tab !== undefined && tab.dirty === true) {
+      /* 只读/暂存/对比 diff 与外部文件没有写盘路径：弹「保存并关闭」只会报保存失败，
+         用户被迫丢改动。这类标签直接备份草稿后关闭。 */
+      const writable = tab.external !== true
+        && (tab.kind !== 'diff' || (tab.diff?.merge !== true && tab.diff?.compare !== true && tab.diff?.editable === true))
+      if (writable !== true) {
+        void backupDraftNowRef.current?.(path)
+        closeTab(path)
+        return
+      }
       setModal({ type: 'closeTab', path })
       return
     }
@@ -3968,6 +3984,9 @@ G.IdeApp = function IdeApp(props) {
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.key !== 'Escape') return
+      /* 输入法取消候选的 Esc 不能当成关闭：组字中的弹窗/输入框会丢内容。
+         这里不用 G.isImeEnter：上层 Esc 监听被 shell-audit 单独提取执行，没有 G 可依赖。 */
+      if (event.isComposing === true || event.keyCode === 229) return
       if (shortcutsOpen === true || aiTurnsOpen === true || lspGuide !== null) return
       const close = () => {
         event.preventDefault()
@@ -5059,7 +5078,14 @@ G.IdeApp = function IdeApp(props) {
                 onContextMenu: (event) => {
                   event.preventDefault()
                   event.stopPropagation()
-                  setTabMenu({ x: event.clientX, y: event.clientY, path: tab.path })
+                  /* 菜单 fixed 且 minWidth 190：不夹视口时靠右/下边缘会溢出，末几项点不到 */
+                  const w = 190
+                  const hgt = 32 * 5 + 16
+                  setTabMenu({
+                    x: Math.max(8, Math.min(event.clientX, window.innerWidth - w - 8)),
+                    y: Math.max(8, Math.min(event.clientY, window.innerHeight - hgt - 8)),
+                    path: tab.path,
+                  })
                 },
                 onAuxClick: (event) => { if (event.button === 1) closeTabWithConfirm(tab.path) },
               },
@@ -5680,7 +5706,8 @@ G.IdeApp = function IdeApp(props) {
               style: {
                 position: 'fixed',
                 left: `${Math.max(8, Math.min(definitionPicker.x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 380))}px`,
-                top: `${Math.max(8, Math.min(definitionPicker.y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 60))}px`,
+                /* 菜单最高 420px：按 60px 夹会让文件底部的候选只露出一行，其余必须靠滚轮 */
+                top: `${Math.max(8, Math.min(definitionPicker.y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 420 - 8))}px`,
                 minWidth: '340px',
                 maxWidth: '520px',
                 maxHeight: '420px',
@@ -5896,6 +5923,7 @@ G.IdeApp = function IdeApp(props) {
                                 onChange: (event) => setBranchRename({ from: branch.name, value: event.target.value }),
                                 onKeyDown: (event) => {
                                   if (event.key === 'Escape') {
+                                    if (event.isComposing === true || G.isImeEnter(event)) return
                                     event.preventDefault()
                                     event.stopPropagation()
                                     setBranchRename(null)

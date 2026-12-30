@@ -1605,6 +1605,7 @@ function IdeTerminalView(props) {
             onChange: (event) => setFindQuery(event.target.value),
             onKeyDown: (event) => {
               if (event.key === 'Escape') {
+                if (event.isComposing === true || G.isImeEnter(event)) return
                 event.preventDefault()
                 event.stopPropagation()
                 closeFind()

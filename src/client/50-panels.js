@@ -1460,13 +1460,14 @@ G.SearchPanel = function SearchPanel(props) {
                   {
                     key: `${file.path}:${match.line}:${match.column}:${index}`,
                     className: 'ide-search-match',
-                    role: 'group',
+                    /* 整行可激活：role=button 才能被读屏识别，空格与 Enter 都要能打开 */
+                    role: 'button',
                     tabIndex: 0,
                     title: `${file.path}:${match.line}:${match.column}`,
                     'aria-label': `${file.path}:${match.line}:${match.column}`,
                     onClick: () => props.onOpenFile?.(file.path, match.line, match.column),
                     onKeyDown: (event) => {
-                      if (event.key !== 'Enter') return
+                      if (event.key !== 'Enter' && event.key !== ' ') return
                       event.preventDefault()
                       props.onOpenFile?.(file.path, match.line, match.column)
                     },
@@ -2019,6 +2020,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     if (conflict === null || conflict === undefined) return undefined
     const onKeyDown = (event) => {
       if (event.key !== 'Escape') return
+      if (event.isComposing === true || G.isImeEnter(event)) return
       event.preventDefault()
       event.stopPropagation()
       setConflict(null)
@@ -2031,6 +2033,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
     if (!stashOpen) return undefined
     const onKeyDown = (event) => {
       if (event.key !== 'Escape' || stashBusy) return
+      if (event.isComposing === true || G.isImeEnter(event)) return
       event.preventDefault()
       event.stopPropagation()
       setStashOpen(false)
@@ -3195,7 +3198,7 @@ G.ProblemsPanel = function ProblemsPanel(props) {
                       title: `${group.path}:${item.line}:${item.column}`,
                       onClick: () => openAt(group.path, item),
                       onKeyDown: (event) => {
-                        if (event.key !== 'Enter') return
+                        if (event.key !== 'Enter' && event.key !== ' ') return
                         event.preventDefault()
                         openAt(group.path, item)
                       },

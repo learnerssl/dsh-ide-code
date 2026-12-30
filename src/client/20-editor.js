@@ -4845,7 +4845,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
       const node = rootRef.current
       if (node === null) return undefined
       const onKeyDown = (event) => {
-        if (event.key !== 's' && event.key !== 'S') return
+        /* 非拉丁布局 event.key 不是 s/S，物理键位仍稳定 */
+        if (event.key !== 's' && event.key !== 'S' && event.code !== 'KeyS') return
         /* Shift+Cmd/Ctrl+S 是「另存为」语义，不该触发普通保存 */
         if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
         const handledByOuterListener = event.defaultPrevented

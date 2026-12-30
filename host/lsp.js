@@ -877,6 +877,9 @@ export function dropSessions(root) {
   if (typeof root !== 'string' || root === '') return 0
   workspaceSymbolsCache.delete(root)
   externalDefinitionFiles.delete(root)
+  for (const key of recentDiagnosticsRetire.keys()) {
+    if (key.startsWith(`${root}\0`)) recentDiagnosticsRetire.delete(key)
+  }
   return dropSessionsWhere((sessionRoot) => sessionRoot === root)
 }
 
@@ -2110,6 +2113,10 @@ function dropAnnotationNoise(diagnostics, content) {
 
 /** 空诊断的稳定窗口：短于此值就当作「还在分析」，先等下一次推送再下结论。 */
 const DIAGNOSTIC_SETTLE_MS = 1500
+/* 无 version 推送的服务在首诊超时时会重建会话隔离旧推送；整库索引服务重连一次就可能再超时，
+   两分钟内只允许重建一次，之后按 checked=false 如实返回，避免 spawn/索引循环。 */
+const DIAGNOSTIC_RETIRE_COOLDOWN_MS = 120000
+const recentDiagnosticsRetire = new Map()
 
 /** 同一会话同一 URI 的同步与诊断等待共享一把异步锁：从 didOpen/didChange 前拿到操作结束（诊断要拿到结果）。
  *  不依赖 publishDiagnostics 的 version（intelephense 不返回，无法区分迟到推送属于哪一代）；
@@ -2208,9 +2215,16 @@ async function diagnostics(body, env) {
         throw new ApiError('lsp-indexing', '语言服务索引尚未完成或诊断仍在分析，请稍后重试', 503)
       }
     }
-    /* 无版本服务首轮超时：旧推送仍在途且无法按 version 过滤，直接重建会话隔离旧代。 */
+    /* 无版本服务首轮超时：旧推送仍在途且无法按 version 过滤，直接重建会话隔离旧代。
+       但重建本身要限流：gopls 等首次整库索引常超过 4s，每次请求都 retire 会陷入
+       「spawn → 超时 → 再 spawn」循环，CPU/IO 被反复全量索引用满。 */
     if (context.changed === true && currentSeq <= priorSeq && rpc.versionedDiagnostics !== true) {
-      retireDiagnosticsSession(context.session)
+      const retireKey = `${context.root}\0${context.server}`
+      const lastRetire = recentDiagnosticsRetire.get(retireKey) ?? 0
+      if (Date.now() - lastRetire > DIAGNOSTIC_RETIRE_COOLDOWN_MS) {
+        recentDiagnosticsRetire.set(retireKey, Date.now())
+        retireDiagnosticsSession(context.session)
+      }
     }
     const diagnostics = dropAnnotationNoise(diagnosticsOf(context.root, raw), context.content)
     /* 零诊断也可能只是「没等到针对当前内容的推送」——trusted 只在新推送为空且过稳定窗时成立。
