@@ -49,7 +49,7 @@ check('终端关闭的 UI 移除带根与代次守卫', terminal.includes('const
   && terminal.includes('if (!aliveRef.current || rootRef.current !== targetRoot || bootRef.current !== generation) return'))
 
 const editor = read('src/client/20-editor.js')
-check('重命名计划写盘前核对工作区根', (editor.match(/if \(G\.projectRoot !== info\.root\) throw new Error\(G\.t\('problems\.renameStale'\)\)/g) ?? []).length === 2)
+check('重命名计划写盘前核对工作区根', (editor.match(/if \(ideProjectRoot\(\) !== info\.root\) throw new Error\(G\.t\('problems\.renameStale'\)\)/g) ?? []).length === 2)
 
 const core = read('src/client/00-core.js')
 check('保存预览已读标记仅遗留 1 参调用匹配裸路径', core.includes('list.includes(key) || (legacy && list.includes(target))'))

@@ -2029,7 +2029,7 @@ G.TerminalPane = function TerminalPane(props) {
           removeFromUi()
           return
         }
-        if (aliveRef.current) setError(G.errorText(closeError))
+        if (aliveRef.current && rootRef.current === targetRoot && bootRef.current === generation) setError(G.errorText(closeError))
       })
   }, [])
 

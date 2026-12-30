@@ -38,9 +38,10 @@ async function rgMatchedFiles(root, query, { caseSensitive, regex }, timeout) {
      --follow 与 JS 复核一致（项目内软链按其真实目标读取，越界的由 resolveRealInside 丢掉）；
      --crlf 让 `$` 在 CRLF 换行前匹配，与 JS 行视图一致，否则 CRLF 文件的 `;$` 预筛会漏。
       --text 让含 NUL 的二进制/UTF-16 文件也进 JS 复核，保住 skippedBinary 计数口径。
-      已知边界：被 .gitignore 强制跟踪的极少数文件 rg 会跳过而漏检；那是病态配置，
-      不为它加 --no-ignore 让整库的 node_modules 也上盘。 */
-  const args = ['--files-with-matches', '--null', '--no-config', '--no-messages', '--hidden', '--follow', '--crlf', '--text', '--max-filesize', '2M']
+      --no-ignore 让预筛忽略口径与 git ls-files 候选集一致（.ignore 不该造成漏检）；
+      候选集本身已排除 node_modules，显式排除 .git 目录避免扫描对象库。
+      不设 --max-filesize：2 MB 以上文件交给 searchFile 统一跳过并计入 skippedLarge。 */
+  const args = ['--files-with-matches', '--null', '--no-config', '--no-ignore', '--glob', '!.git/**', '--no-messages', '--hidden', '--follow', '--crlf', '--text']
   args.push(caseSensitive === true ? '--case-sensitive' : '--ignore-case')
   if (regex === true) args.push('--max-count', '50', '--regexp', query)
   /* 整词、大小写展开全交给 JS 复核；这里只保证「可能命中」的超集。 */
@@ -397,7 +398,12 @@ async function recordUserWrites(env, root, paths) {
   if (turns === null || typeof turns !== 'object' || typeof turns.noteUserWrite !== 'function') return
   const list = (Array.isArray(paths) ? paths : [paths]).filter((item) => typeof item === 'string' && item !== '')
   if (list.length === 0) return
-  await turns.noteUserWrite(root, await expandTreePaths(root, list)).catch(() => undefined)
+  try {
+    await turns.noteUserWrite(root, await expandTreePaths(root, list))
+  } catch {
+    /* 操作已落盘但没登记进 userPaths，回合撤销会按 AI 改动删掉用户文件；必须报错而非静默放过 */
+    throw new ApiError('turn-register-failed', '无法登记本次用户改动，请稍后重试后再撤销 AI 回合', 409)
+  }
 }
 
 /**
@@ -1147,7 +1153,9 @@ export function register(router, env) {
         const real = await realpath(canonical).catch(() => undefined)
         const notes = [noted]
         if (real !== undefined && real !== canonical && withinRoot(root, real)) notes.push(relativePath(root, real))
-        const noteKey = `${root}\0${canonical}`
+        /* 并发分组键按真实目标归并，和 canonicalLockKeyOf 一致：经软链与直接写同一目标
+           共用状态，先失败的一路不能撤掉另一路成功保存的 userPaths 保护。 */
+        const noteKey = `${root}\0${real !== undefined && withinRoot(root, real) ? real : canonical}`
         const state = writeTurnNotes.get(noteKey) ?? { active: 0, added: [], succeeded: false }
         state.active += 1
         writeTurnNotes.set(noteKey, state)

@@ -2283,7 +2283,8 @@ async function status(body, env) {
       kind = 'bundled'
     } else {
       command = spec.command
-      available = resolveExecutable(command, root) !== ''
+      /* 与自动启动同口径：不把仓库 node_modules/.bin 当成系统服务可用 */
+      available = resolveExecutable(command, '') !== ''
     }
     servers.push({ language, server, label: spec.label ?? server, command, available, kind, hint: available ? '' : missingServerHint(language, spec.label ?? server, kind, configPath) })
   }

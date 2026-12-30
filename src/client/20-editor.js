@@ -2715,8 +2715,9 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     }
   }
 
-  /** 写未打开文件；任一失败或 checkOpen 抛出时，按写入后的 revision 回滚已落盘内容。 */
-  async function ideWriteRenameFiles(planned, checkOpen, write) {
+  /** 写未打开文件；任一失败或 checkOpen 抛出时，按写入后的 revision 回滚已落盘内容。
+      回滚写不带活性守卫：切工作区后仍须把旧根已落盘的部分改回原文。 */
+  async function ideWriteRenameFiles(planned, checkOpen, write, rollbackWrite = write) {
     const written = []
     let failure = null
     try {
@@ -2733,7 +2734,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
     let rollbackFailed = false
     for (const entry of written.reverse()) {
       try {
-        await write(entry.item.path, entry.item.original, entry.revision !== '' ? entry.revision : undefined)
+        await rollbackWrite(entry.item.path, entry.item.original, entry.revision !== '' ? entry.revision : undefined)
       } catch {
         rollbackFailed = true
       }
@@ -3140,7 +3141,7 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         if (planned.length === 0) throw new Error(G.t('problems.renameNone'))
         const checkOpen = () => {
           /* 重命名对话框打开期间切工作区：禁止继续往旧根写盘或改模型 */
-          if (G.projectRoot !== info.root) throw new Error(G.t('problems.renameStale'))
+          if (ideProjectRoot() !== info.root) throw new Error(G.t('problems.renameStale'))
           for (const item of planned) {
             if (item.openModel === null || item.openModel === undefined) continue
             if (modelsRef.current.get(item.path) !== item.openModel
@@ -3153,14 +3154,19 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
         /* 先写未打开文件（Host 的 expectedRevision 会拒绝并发外部修改）；再同步改打开的模型，
            避免编辑与 await 交错导致前一个文件已改、后一个文件悄悄放弃。 */
         await ideWriteRenameFiles(planned, checkOpen, (path, content, expectedRevision) => {
-          if (G.projectRoot !== info.root) throw new Error(G.t('problems.renameStale'))
+          if (ideProjectRoot() !== info.root) throw new Error(G.t('problems.renameStale'))
           return G.api('fs.write', {
             root: info.root,
             path,
             content,
             ...(typeof expectedRevision === 'string' && expectedRevision !== '' ? { expectedRevision } : {}),
           })
-        })
+        }, (path, content, expectedRevision) => G.api('fs.write', {
+          root: info.root,
+          path,
+          content,
+          ...(typeof expectedRevision === 'string' && expectedRevision !== '' ? { expectedRevision } : {}),
+        }))
         let total = 0
         let touched = 0
         const activeModel = editorRef.current?.getModel?.() ?? null

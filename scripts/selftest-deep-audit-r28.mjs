@@ -18,7 +18,7 @@ function check(name, cond, detail) {
 }
 
 const fsHost = read('host/fs.js')
-check('rg 预筛保留 skippedBinary 计数口径', fsHost.includes("'--crlf', '--text', '--max-filesize', '2M'"))
+check('rg 预筛保留 skippedBinary 计数口径', fsHost.includes("'--crlf', '--text']"))
 check('LSP 收尾不随热重载触发', fsHost.includes("env.ctx.effect(() => () => {\n        lspTeardown.registered = false\n        dropAllSessions()")
   && !fsHost.includes('router.onDispose(() => {\n    dropAllSessions()\n  })'))
 check('批量替换 revisions 按真实大小写归一', fsHost.includes('? { ...body.revisions } : null')
