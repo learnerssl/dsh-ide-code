@@ -21,7 +21,7 @@ const lsp = read('host/lsp.js')
 check('lsp.status 系统探测不搜索项目本地二进制', lsp.includes("available = resolveExecutable(command, '') !== ''"))
 
 const fsHost = read('host/fs.js')
-check('rg 预筛忽略口径与候选集一致且保留大文件计数', fsHost.includes("'--no-ignore', '--glob', '!.git/**'")
+check('rg 预筛不扫忽略目录且保留大文件计数', !fsHost.includes("'--no-ignore'")
   && fsHost.includes("'--crlf', '--text']") && !fsHost.includes("'--max-filesize', '2M'"))
 check('用户文件操作登记失败明确报错', fsHost.includes("throw new ApiError('turn-register-failed', '无法登记本次用户改动，请稍后重试后再撤销 AI 回合', 409)")
   && !fsHost.includes('await expandTreePaths(root, list)).catch(() => undefined)'))
@@ -36,7 +36,7 @@ const terminal = read('src/client/30-terminal.js')
 check('终端关闭错误带根与代次守卫', terminal.includes('if (aliveRef.current && rootRef.current === targetRoot && bootRef.current === generation) setError(G.errorText(closeError))'))
 
 const app = read('src/client/90-app.js')
-check('入口工作区同步在对齐项目根前捕获代次', app.includes('const entryGeneration = sessionGenerationRef.current\n        if (targetPath !== \'\') await openProjectPath(targetPath)\n        if (sessionGenerationRef.current !== entryGeneration) return'))
+check('入口工作区同步在对齐项目根后捕获代次', app.includes("if (targetPath !== '') await openProjectPath(targetPath)\n        const entryGeneration = sessionGenerationRef.current\n        const entryRoot = projectRef.current?.root"))
 
 console.log(`selftest-deep-audit-r31: ${passed} passed, ${failed} failed`)
 if (failed > 0) process.exitCode = 1

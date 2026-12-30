@@ -38,10 +38,10 @@ async function rgMatchedFiles(root, query, { caseSensitive, regex }, timeout) {
      --follow 与 JS 复核一致（项目内软链按其真实目标读取，越界的由 resolveRealInside 丢掉）；
      --crlf 让 `$` 在 CRLF 换行前匹配，与 JS 行视图一致，否则 CRLF 文件的 `;$` 预筛会漏。
       --text 让含 NUL 的二进制/UTF-16 文件也进 JS 复核，保住 skippedBinary 计数口径。
-      --no-ignore 让预筛忽略口径与 git ls-files 候选集一致（.ignore 不该造成漏检）；
-      候选集本身已排除 node_modules，显式排除 .git 目录避免扫描对象库。
-      不设 --max-filesize：2 MB 以上文件交给 searchFile 统一跳过并计入 skippedLarge。 */
-  const args = ['--files-with-matches', '--null', '--no-config', '--no-ignore', '--glob', '!.git/**', '--no-messages', '--hidden', '--follow', '--crlf', '--text']
+      已知边界：被 .gitignore/.ignore 强制跟踪的极少数文件 rg 会跳过而漏检；
+      不为它加 --no-ignore，否则 node_modules 等忽略目录全上盘会拖爆 12s 预算并造成搜索截断。
+      不设 --max-filesize：2 MB 以上候选交给 searchFile 统一跳过并计入 skippedLarge。 */
+  const args = ['--files-with-matches', '--null', '--no-config', '--no-messages', '--hidden', '--follow', '--crlf', '--text']
   args.push(caseSensitive === true ? '--case-sensitive' : '--ignore-case')
   if (regex === true) args.push('--max-count', '50', '--regexp', query)
   /* 整词、大小写展开全交给 JS 复核；这里只保证「可能命中」的超集。 */

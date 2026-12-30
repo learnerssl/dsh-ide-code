@@ -3566,9 +3566,8 @@ G.IdeApp = function IdeApp(props) {
           return
         }
         /* 会话属于别的工作区：先对齐项目根（脏文件保存失败会中止），再切右侧 AI 会话，避免左右错乱 */
-        const entryGeneration = sessionGenerationRef.current
         if (targetPath !== '') await openProjectPath(targetPath)
-        if (sessionGenerationRef.current !== entryGeneration) return
+        const entryGeneration = sessionGenerationRef.current
         const entryRoot = projectRef.current?.root
         try {
           const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
