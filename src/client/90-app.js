@@ -503,6 +503,11 @@ G.IdeApp = function IdeApp(props) {
           return false
         }
       }
+      /* 写盘往返期间用户还在输入：saveFile 留了 pending 内容、标签仍是脏的，
+         此时清空标签与缓冲会丢掉这批输入，按「保住未保存内容」的约定同样中止切换 */
+      const stillDirty = (tabsRef.current ?? []).some((tab) => tab !== null && tab !== undefined && tab.dirty === true
+        && !(tab.kind === 'diff' && tab.diff?.merge === true))
+      if (stillDirty) return false
     }
     draftPromptRef.current = null
     setModal(null)
@@ -853,6 +858,9 @@ G.IdeApp = function IdeApp(props) {
         } catch {
           return false
         }
+        /* 写盘往返期间右侧又有了新输入：标签仍脏时不能收掉，否则输入随缓冲一起消失 */
+        const stillDirty = (tabsRef.current ?? []).some((tab) => tab !== null && tab !== undefined && isSamePathDiff(tab, path) && tab.dirty === true)
+        if (stillDirty) return false
       }
       dropEditorBuffer(diffTab.path)
     }
@@ -1615,7 +1623,7 @@ G.IdeApp = function IdeApp(props) {
     if (typeof readContent === 'function') editorPendingReadersRef.current.set(path, readContent)
     const tab = tabsRef.current.find((item) => item !== null && item.path === path)
     if (tab !== undefined && (tab.dirty !== true || tab.preview === true)) {
-      setTabs((current) => {
+    setTabs((current) => {
         let changed = false
         const next = current.map((item) => {
           if (item === null || item.path !== path) return item
@@ -2714,6 +2722,11 @@ G.IdeApp = function IdeApp(props) {
       for (const tab of tabsRef.current ?? []) {
         if (tab !== null && tab !== undefined && (tab.path === removedPath || tab.path.startsWith(`${removedPath}/`))) releaseLspDocument(tab)
       }
+      /* 丢弃缓冲前把未保存内容备份成草稿：删除是用户意图，但输入不能因此不可恢复 */
+      for (const tab of tabsRef.current ?? []) {
+        if (tab !== null && tab !== undefined && tab.dirty === true
+          && (tab.path === removedPath || tab.path.startsWith(`${removedPath}/`))) void backupDraftNowRef.current?.(tab.path)
+      }
       for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, removedPath)) dropEditorBuffer(bufferPath)
       setTabs((current) => current.filter((tab) => tab !== null && tab.path !== removedPath && !tab.path.startsWith(`${removedPath}/`)))
       setActivePath((current) => {
@@ -3571,8 +3584,9 @@ G.IdeApp = function IdeApp(props) {
     if (G.projectRoot !== requestedRoot || sessionGenerationRef.current !== generation) return
     if (missing.length === 0) return
     const isMissingTab = (tab) => tab !== null && tab !== undefined && missing.some((item) => item.path === tab.path && item.identity === tab.identity)
-    setTabs((current) => {
-      const next = current.filter((tab) => !isMissingTab(tab))
+      setTabs((current) => {
+      /* stat 往返期间刚改脏的标签必须留下：外部已删也要先让用户看到并备份，不能静默销毁输入 */
+      const next = current.filter((tab) => !isMissingTab(tab) || tab.dirty === true)
       tabsRef.current = next
       const remainingPaths = new Set(next.map((tab) => tab.path))
       /* 文件消失时缓冲区一起作废；按最新状态里的标签 identity 判断，别伤到同路径新标签。 */
@@ -3652,6 +3666,10 @@ G.IdeApp = function IdeApp(props) {
         await G.api('fs.delete', { root: requestRoot, path: modal.path })
         if (isStale()) return
         /* 目录删除：连带清掉子孙标签、缓冲与 activePath，避免标签指向不存在路径。 */
+        for (const tab of tabsRef.current ?? []) {
+          if (tab !== null && tab !== undefined && tab.dirty === true
+            && (tab.path === modal.path || tab.path.startsWith(`${modal.path}/`))) void backupDraftNowRef.current?.(tab.path)
+        }
         for (const bufferPath of G.bufferPathsToDrop(tabsRef.current, modal.path)) dropEditorBuffer(bufferPath)
         setTabs((current) => current.filter((tab) => tab !== null && tab.path !== modal.path && !tab.path.startsWith(`${modal.path}/`)))
         setActivePath((current) => current === null || !(current === modal.path || current.startsWith(`${modal.path}/`)) ? current : null)

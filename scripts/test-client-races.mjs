@@ -306,6 +306,39 @@ function check(name, condition, detail) {
   check('applyProject 保存失败保留脏缓冲与标签', buffers.get('src/a.js') === 'UNSAVED EDIT' && logs.setTabs.length === 0);
 }
 
+// 3b. applyProject: 写盘往返期间又输入（保存成功但标签仍脏）也不能清空标签丢输入
+{
+  const code = extractCallback(appSrc, 'const applyProject = useCallback(');
+  let saveCalls = 0;
+  const buffers = new Map([['src/a.js', 'EDIT']]);
+  const logs = { setTabs: [], setActivePath: [], setProject: [] };
+  const tab = { path: 'src/a.js', dirty: true, content: 'EDIT', savedContent: 'BASE', revision: 'r1', identity: 1 };
+  const ctx = vm.createContext({
+    project: { root: '/projA' },
+    projectRef: { current: { root: '/projA' } },
+    IDE_LS: { project: 'ide-code:project' },
+    tabsRef: { current: [tab] },
+    editorBuffersRef: { current: buffers },
+    /* 写盘成功，但在往返期间用户又输入了：模拟保存后标签仍是脏的 */
+    saveFileRef: { current: async () => { saveCalls += 1; tab.dirty = true; return true; } },
+    flushTimerRef: { current: null }, sessionSaveTimerRef: { current: null }, sessionGenerationRef: { current: 0 },
+    restoringRootRef: { current: null }, restoreTaskRef: { current: null }, navPendingRef: { current: null },
+    flushDraftBackupsRef: { current: null }, draftPromptRef: { current: null },
+    activePathRef: { current: 'src/a.js' },
+    G: { projectRoot: '/projA', cursorStore: { get: () => null, set: () => {} }, api: async () => ({}) },
+    window: { clearTimeout: () => {}, __ideProjectApplyLogs: 0 },
+    writeJson: () => {}, ideWorkspaceSessionKey: () => 'key', buildWorkspaceSession: (tabs) => ({ paths: tabs.map((t) => t.path) }),
+    syncNavAvailability: () => {},
+    setProject: (v) => logs.setProject.push(v), setTabs: (v) => logs.setTabs.push(v), setActivePath: (v) => logs.setActivePath.push(v),
+    setBanner: () => {}, setBannerAction: () => {},
+    setSelection: () => {}, setGitStatus: () => {}, setRefreshToken: () => {}, setGitRefreshToken: () => {}, setSshRefreshToken: () => {},
+  });
+  const applyProject = vm.runInNewContext(`(${code})`, ctx);
+  const result = await applyProject({ root: '/projB' });
+  check('applyProject 保存成功但仍有新输入时中止切换', saveCalls === 1 && result === false);
+  check('applyProject 仍脏时不切项目、不清标签与缓冲', logs.setProject.length === 0 && ctx.G.projectRoot === '/projA' && logs.setTabs.length === 0 && buffers.get('src/a.js') === 'EDIT');
+}
+
 // 4. saveFile: 旧项目/旧标签的迟到写响应不能覆盖新项目同名标签
 {
   const code = extractCallback(appSrc, 'const saveFileDirect = useCallback(');
@@ -538,6 +571,33 @@ function check(name, condition, detail) {
   check('openFile 同项目读盘失败仍提示错误并返回 false',
     sameResult === false && same.state.banners.length === 1 && String(same.state.banners[0]).includes('EACCES'),
     JSON.stringify({ sameResult, banners: same.state.banners }));
+}
+
+// 7c. openFile: 收掉同路径 diff 标签前写盘往返期间又输入，标签仍脏就中止并保留缓冲
+{
+  const code = extractCallback(appSrc, 'const openFile = useCallback(');
+  const diffTab = { path: 'src/a.js', kind: 'diff', dirty: true, diff: { gitPath: 'src/a.js' }, identity: 1 };
+  const tabs = [diffTab];
+  const dropped = [];
+  let saveCalls = 0;
+  const ctx = vm.createContext({
+    project: { root: '/projA' }, tabs, tabsRef: { current: tabs }, editorBuffersRef: { current: new Map([['src/a.js', 'NEW EDIT']]) },
+    sessionGenerationRef: { current: 0 }, openSeqRef: { current: 0 }, tabIdentityRef: { current: 0 },
+    flushBuffersRef: { current: () => {} }, reloadTabFromDiskRef: { current: async () => false },
+    saveFileRef: { current: async () => { saveCalls += 1; diffTab.dirty = true; return true; } },
+    dropEditorBuffer: (path) => dropped.push(path),
+    G: {
+      projectRoot: '/projA',
+      api: (method) => Promise.reject(new Error(method)),
+      bus: { emit: () => {} }, errorText: (e) => String(e?.message ?? e),
+    },
+    setTabs: () => {}, setActivePath: () => {}, activePathRef: { current: null }, recordNav: () => {}, captureNavLocation: () => null, setBanner: () => {},
+    ideNormalizeProjectPath: (v) => String(v ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''),
+    window: { setTimeout: () => 0 },
+  });
+  const openFile = vm.runInNewContext(`(${code})`, ctx);
+  const result = await openFile('src/a.js');
+  check('openFile 收 diff 标签前仍脏时中止打开', saveCalls === 1 && result === false && dropped.length === 0);
 }
 
 // 8. 保存版本冲突：不覆盖磁盘，进入左侧最新磁盘 / 右侧本地草稿的可编辑合并视图，并备份草稿
@@ -922,6 +982,27 @@ function check(name, condition, detail) {
   check('prune 跳过 external/tilde 标签', statPaths.join('|') === 'src/a.ts' && state.tabs.length === 4, JSON.stringify({ statPaths, paths: state.tabs.map((tab) => tab.path) }));
 }
 
+// 14b. pruneMissingTabs: stat 往返期间刚改脏的标签不能被当成外部删除清掉
+{
+  const code = extractCallback(appSrc, 'const pruneMissingTabs = useCallback(');
+  const tab = { path: 'src/a.ts', kind: 'file', identity: 1 };
+  const state = { tabs: [tab], dropped: [] };
+  const ctx = vm.createContext({
+    project: { root: '/projA' }, tabs: state.tabs, tabsRef: { current: state.tabs }, sessionGenerationRef: { current: 1 },
+    G: { projectRoot: '/projA', api: async (method) => {
+      if (method !== 'fs.stat') throw new Error(method);
+      tab.dirty = true;
+      throw Object.assign(new Error('missing'), { code: 'not-found' });
+    } },
+    dropEditorBuffer: (path) => state.dropped.push(path),
+    setTabs: (value) => { state.tabs = typeof value === 'function' ? value(state.tabs) : value; ctx.tabsRef.current = state.tabs; },
+    setActivePath: () => {}, showBanner: () => {},
+  });
+  const prune = vm.runInNewContext(`(${code})`, ctx);
+  await prune();
+  check('prune stat 往返间刚变脏的标签保留且不丢缓冲', state.tabs.length === 1 && state.tabs[0] === tab && state.dropped.length === 0, JSON.stringify({ paths: state.tabs.map((t) => t.path), dropped: state.dropped }));
+}
+
 // 15. 异步开标签：切工作区后旧响应不能把标签写进新项目
 {
   const makeEnv = (code) => {
@@ -1127,11 +1208,37 @@ function check(name, condition, detail) {
   check('deleteEntry 旧根返回不清新根标签/缓冲/activePath/刷新', state.tabs.length === 1 && state.tabs[0].identity === 2 && state.dropped.length === 0 && state.activePath === 'src/a.ts' && state.refreshGitCalls === 0 && state.refreshTokens === 0 && state.changed === 0 && state.banners.length === 0, JSON.stringify(state));
 }
 
+// 19b. deleteEntry: 删除脏文件前先把未保存内容备份成草稿，再丢缓冲
+{
+  const code = extractCallback(appSrc, 'const deleteEntry = useCallback(');
+  const state = { tabs: [{ path: 'src/a.ts', identity: 1, dirty: true }], dropped: [], backups: [] };
+  const ctx = vm.createContext({
+    project: { root: '/projA' },
+    G: {
+      projectRoot: '/projA',
+      api: async (method) => { if (method !== 'fs.trash') throw new Error(method); return { path: 'src/a.ts' } },
+      errorText: (error) => String(error?.message ?? error),
+      bufferPathsToDrop: (tabs, removedPath) => tabs.filter((tab) => tab.path === removedPath || tab.path.startsWith(`${removedPath}/`)).map((tab) => tab.path),
+    },
+    sessionGenerationRef: { current: 1 }, tabsRef: { current: state.tabs },
+    backupDraftNowRef: { current: (path) => state.backups.push(path) },
+    releaseLspDocument: () => {},
+    dropEditorBuffer: (path) => state.dropped.push(path),
+    setTabs: (value) => { state.tabs = typeof value === 'function' ? value(state.tabs) : value; ctx.tabsRef.current = state.tabs },
+    setActivePath: () => {}, setBanner: () => {}, setRefreshToken: () => {}, setGitRefreshToken: () => {},
+    refreshGit: () => {}, props: { onChanged: () => {} },
+  });
+  const deleteEntry = vm.runInNewContext(`(${code})`, ctx);
+  await deleteEntry('src/a.ts');
+  check('deleteEntry 删除脏文件前备份草稿', state.backups.length === 1 && state.backups[0] === 'src/a.ts', JSON.stringify(state.backups));
+  check('deleteEntry 备份后仍按原顺序丢弃缓冲与标签', state.dropped.length === 1 && state.tabs.length === 0);
+}
+
 // 20. submitModal: 旧根的文件操作返回后不得移动/清理/打开新根标签或刷新当前根
 {
   const code = extractCallback(appSrc, 'const submitModal = useCallback(');
   const make = (modal) => {
-    const state = { tabs: [{ path: 'src/a.ts', identity: 1 }], dropped: [], moved: 0, treeChanged: 0, opened: [], modalPending: [] };
+    const state = { tabs: [{ path: 'src/a.ts', identity: 1 }], dropped: [], backups: [], moved: 0, treeChanged: 0, opened: [], modalPending: [] };
     const pending = [];
     const G = {
       projectRoot: '/projA',
@@ -1143,6 +1250,7 @@ function check(name, condition, detail) {
     const ctx = vm.createContext({
       modal, project: { root: '/projA' }, activePath: 'src/a.ts', G, sessionGenerationRef: { current: 1 }, tabsRef: { current: state.tabs },
       t: (key) => key, dirname: (p) => String(p).split('/').slice(0, -1).join('/'),
+      backupDraftNowRef: { current: (path) => state.backups.push(path) },
       setModalPending: (value) => state.modalPending.push(value), setModalError: () => {}, setModal: () => {},
       afterTreeChange: () => { state.treeChanged += 1; }, moveOpenPaths: () => { state.moved += 1; },
       dropEditorBuffer: (path) => state.dropped.push(path),
@@ -1179,6 +1287,16 @@ function check(name, condition, detail) {
   del.pending[0].resolve({});
   await delTask;
   check('submitModal delete 旧根返回不清新根标签/缓冲或刷新', del.state.tabs.length === 1 && del.state.tabs[0].identity === 2 && del.state.dropped.length === 0 && del.state.treeChanged === 0, JSON.stringify(del.state));
+
+  /* 同一个根内删掉脏标签：先备份草稿再丢缓冲，删除本身仍成功 */
+  const delDirty = make({ type: 'delete', path: 'src/a.ts' });
+  delDirty.state.tabs = [{ path: 'src/a.ts', identity: 1, dirty: true }];
+  delDirty.ctx.tabsRef.current = delDirty.state.tabs;
+  const dirtyTask = delDirty.fn('');
+  delDirty.pending[0].resolve({});
+  await dirtyTask;
+  check('submitModal delete 删脏标签前备份草稿后继续删除', delDirty.state.backups.length === 1 && delDirty.state.backups[0] === 'src/a.ts'
+    && delDirty.state.dropped.length === 1 && delDirty.state.tabs.length === 0 && delDirty.state.treeChanged === 1, JSON.stringify(delDirty.state));
 }
 
 // 21. AiTurnsPanel: 旧根 restore 返回不刷新旧根、不写新面板、不调 onRestored、不清新根的 pending

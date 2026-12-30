@@ -647,7 +647,7 @@ async function repoContext(env, body) {
   return { project, root, apiBase, prefix, isGit: inside }
 }
 
-/* 改工作树的 Git 操作（还原/切分支/弹 stash）与 AI 回合互斥：回合快照会把用户操作
+/* 改工作树的 Git 操作（还原/切分支/暂存/拉取/合回/弹 stash）与 AI 回合互斥：回合快照会把用户操作
    记成 AI 改动，事后「撤销回合」就把工作树写回旧基线。 */
 async function assertNoActiveTurn(env, root, action) {
   const turns = env !== null && typeof env === 'object' ? env.turns : undefined
@@ -869,7 +869,8 @@ export function register(router, env) {
   })
 
   router.method('git.pull', async (body, context = {}) => {
-    const { root } = await repoContext(env, body)
+    const { root, apiBase } = await repoContext(env, body)
+    await assertNoActiveTurn(env, apiBase, '拉取')
     const { upstream } = await upstreamOf(root)
     if (upstream === '') throw new ApiError('no-upstream', '当前分支没有上游分支，请先推送一次建立上游', 400)
     const stdout = await git(root, ['pull', '--ff-only'], 120_000, context.signal)
@@ -1436,6 +1437,7 @@ export function register(router, env) {
 
   router.method('git.stashPush', async (body) => {
     const ctx = await repoContext(env, body)
+    await assertNoActiveTurn(env, ctx.apiBase, '暂存改动')
     /* 与 git stash 默认一致：只收已跟踪文件，未跟踪文件留在工作区；子目录工作区只收前缀内改动。 */
     const dirtyArgs = ['status', '--porcelain', '--untracked-files=no']
     const scoped = ctx.prefix !== ''
@@ -1525,8 +1527,9 @@ export function register(router, env) {
    * 能快进则快进，否则普通合并；冲突停下保留现场给 Git 面板处理，不自动提交、不推送、不删 worktree。
    */
   router.method('git.worktreeMerge', async (body) => {
-    const { root, isGit } = await repoContext(env, body)
+    const { root, apiBase, isGit } = await repoContext(env, body)
     if (!isGit) throw badRequest('当前工作区不是 Git 仓库')
+    await assertNoActiveTurn(env, apiBase, '合回隔离工作区')
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw badRequest('缺少要合回的 worktree 路径')
     const target = await canonicalPath(raw)

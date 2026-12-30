@@ -173,13 +173,15 @@ function extractBody(src, startMarker) {
   const body = extractBody(appSrc, 'const applyProject = useCallback(');
   const saved = [];
   const noop = () => {};
+  const tab = { path: 'a.php', dirty: true };
   const ctx = {
     flushDraftBackupsRef: { current: noop },
     project: null,
     projectRef: { current: { root: '/p' } },
-    tabsRef: { current: [{ path: 'a.php', dirty: true }] },
+    tabsRef: { current: [tab] },
     activePathRef: { current: 'a.php' },
-    saveFileRef: { current: async (path) => { saved.push(path); return true } },
+    /* 真实保存成功后标签会变干净；这里同步清 dirty，否则会命中「写盘期间又有输入」的中止分支 */
+    saveFileRef: { current: async (path) => { saved.push(path); tab.dirty = false; return true } },
     saveCompareRef: { current: async () => true },
     draftPromptRef: { current: null },
     setModal: noop, setModalError: noop, setModalPending: noop, setBanner: noop, setBannerAction: noop,

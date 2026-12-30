@@ -34,8 +34,8 @@ check('预检与锁内都拒绝不可核对内容的恢复', (turns.match(/isUns
 
 const git = read('host/git.js')
 /* turns 按项目根建键；仓库顶层 ≠ 项目根（工作区是仓库子目录）时守卫要查 apiBase */
-check('Git 改工作树守卫按项目根检查回合', (git.match(/assertNoActiveTurn\(env, ctx\.apiBase, /g) ?? []).length === 3
-  && (git.match(/assertNoActiveTurn\(env, apiBase, /g) ?? []).length === 2)
+check('Git 改工作树守卫按项目根检查回合', (git.match(/assertNoActiveTurn\(env, ctx\.apiBase, /g) ?? []).length === 4
+  && (git.match(/assertNoActiveTurn\(env, apiBase, /g) ?? []).length === 4)
 
 const fsHost = read('host/fs.js')
 check('保存新内容同样受文本上限约束', fsHost.includes("Buffer.byteLength(body.content, 'utf8') > TEXT_LIMIT"))
@@ -57,6 +57,17 @@ check('重命名不搬运自动保存计时器而是清掉重建', app.includes(
 check('重开关闭标签遇到切项目停止且归还历史', app.includes('if (G.projectRoot !== root) {') && app.includes('history.record(root, entry)'))
 check('关闭空 diff 保仍开着的同路径普通标签', app.includes("ordinary.path === wsPath") === false
   && app.includes("item.path === wsPath && item.kind !== 'diff'") && app.includes('(ordinary === undefined ? null : wsPath)'))
+
+/* 空组也要摘掉：terminal.create 先建组再 await spawn，忘了项目时空组若留在 groups 里，
+   spawn 完成后的 !groups.has(root) 守卫失效，新 PTY 会落进已遗忘项目变成孤儿。 */
+{
+  const { disposeTerminalsForRoot } = await import('../host/terminal.js')
+  const root = '/tmp/dsh-selftest-forgotten-project'
+  globalThis.__ideTerminalStore = { groups: new Map([[root, new Map()]]), sessions: new Set(), pending: new Map() }
+  await disposeTerminalsForRoot(root)
+  check('遗忘项目时空终端组同样被移除', globalThis.__ideTerminalStore.groups.has(root) === false)
+  delete globalThis.__ideTerminalStore
+}
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

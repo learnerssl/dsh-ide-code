@@ -459,7 +459,7 @@ try {
       && runGit(stagedRoot, ['diff', '--cached', '--name-only']) === '',
     stagedDiscard.error?.message ?? JSON.stringify(stagedDiscard.value),
   )
-/* ── AI 回合进行中拒绝还原/切分支/弹 stash ── */
+/* ── AI 回合进行中拒绝改工作树的 Git 操作（切分支/拉取/暂存/合回/弹 stash） ── */
 {
   const root = join(temp, 'turn-guard')
   const branch = initRepo(root)
@@ -469,9 +469,22 @@ try {
   check('AI 回合进行中拒绝切换分支', blocked !== null && blocked.code === 'turn-active')
   const popped = await caught(call(router, 'git.stashPop', { root, ref: 'stash@{0}' }, env))
   check('AI 回合进行中拒绝弹出暂存', popped !== null && popped.code === 'turn-active')
+  const pulled = await caught(call(router, 'git.pull', { root }, env))
+  check('AI 回合进行中拒绝拉取', pulled !== null && pulled.code === 'turn-active', pulled?.message)
+  const mergedBack = await caught(call(router, 'git.worktreeMerge', { root, path: join(temp, 'turn-guard-no-wt') }, env))
+  check('AI 回合进行中拒绝合回隔离工作区', mergedBack !== null && mergedBack.code === 'turn-active', mergedBack?.message)
+  writeFileSync(join(root, 'README.md'), 'dirty during turn\n')
+  const stashed = await caught(call(router, 'git.stashPush', { root }, env))
+  check('AI 回合进行中拒绝暂存改动', stashed !== null && stashed.code === 'turn-active', stashed?.message)
   turnsState.active = false
   const allowed = await caught(call(router, 'git.checkout', { root, branch }, env))
   check('无进行中回合时切分支不被互斥拦截', allowed === null || allowed.code !== 'turn-active')
+  const stashedAfter = await caught(call(router, 'git.stashPush', { root }, env))
+  check('无进行中回合时暂存改动正常执行', stashedAfter === null)
+  const pullAfter = await caught(call(router, 'git.pull', { root }, env))
+  check('无进行中回合时拉取只被上游校验拦截', pullAfter === null || (pullAfter.code !== 'turn-active' && pullAfter.status === 400), pullAfter?.code)
+  const mergeAfter = await caught(call(router, 'git.worktreeMerge', { root, path: join(temp, 'turn-guard-no-wt') }, env))
+  check('无进行中回合时合回只被隔离工作区校验拦截', mergeAfter === null || (mergeAfter.code !== 'turn-active' && mergeAfter.status === 400), mergeAfter?.code)
 }
 
 } finally {

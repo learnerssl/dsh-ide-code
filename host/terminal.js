@@ -188,7 +188,9 @@ export function consumeExternalTicket(body, env) {
 export async function disposeTerminalsForRoot(root) {
   const store = globalThis.__ideTerminalStore
   const group = store?.groups?.get(root)
-  if (group === undefined || group.size === 0) return
+  /* 空组也要删：terminal.create 会先建组再 await spawn，忘了项目时组是空的，
+     此时提前返回会让 spawn 完成后的 `!groups.has(root)` 判断失效，PTY 掉进已遗忘项目变成孤儿。 */
+  if (group === undefined) return
   const sessions = [...group.values()]
   group.clear()
   store.groups.delete(root)
