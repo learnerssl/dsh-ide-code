@@ -420,7 +420,20 @@ function findFlatConfig(root) {
 function projectFlatEslint(root, flatConfig, configDir, extraOptions) {
   if (flatConfig === undefined) return null
   try {
-    const projectRequire = createRequire(join(root, 'package.json'))
+    /* 非提升工作区（如 pnpm）eslint 装在子包而不是根：先按 flat config 所在目录解析，
+       找不到再回落根，避免拿内置 ESLint 8 回退规则误报 no-undef 或错改代码风格。 */
+    let projectRequire
+    for (const dir of [configDir, root]) {
+      try {
+        const candidate = createRequire(join(dir, 'package.json'))
+        candidate('eslint/package.json')
+        projectRequire = candidate
+        break
+      } catch {
+        /* 换下一个候选目录 */
+      }
+    }
+    if (projectRequire === undefined) return null
     const version = projectRequire('eslint/package.json')?.version
     const major = Number.parseInt(String(version), 10)
     const projectModule = projectRequire('eslint')

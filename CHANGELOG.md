@@ -94,6 +94,10 @@
 - **入口会话同步回归**：`openProjectPath` 会递增 `sessionGenerationRef`，代次必须在它之后捕获，否则入口「IDE编程」永远跳过切右侧会话。
 - **搜索预筛资源边界**：rg 预筛不加 `--no-ignore`，避免 `node_modules` 等忽略目录全上盘耗尽 12 秒预算造成搜索截断；保留去掉 `--max-filesize` 的 `skippedLarge` 计数口径。
 
+### 修复（第33轮补发）
+
+- **非提升工作区 ESLint v9**：项目本地 eslint 从 flat config 所在目录优先解析、找不到再回落根，避免 pnpm 式子包规范生效却被内置 ESLint 8 回退规则误报 `no-undef` 或按错误风格自动改写代码。
+
 ## 1.19.13（2026-12-29）
 
 ### 修复
