@@ -33,9 +33,9 @@ check('整文件恢复拒绝 oversize/unreadable 快照', turns.includes('isUnsu
 check('预检与锁内都拒绝不可核对内容的恢复', (turns.match(/isUnsupportedSnapshotEntry\(currentEntry\) \|\| isUnsupportedSnapshotEntry\(expected\)/g) ?? []).length >= 3)
 
 const git = read('host/git.js')
-/* turns 按项目根建键；仓库顶层 ≠ 项目根（工作区是仓库子目录）时守卫要查 apiBase */
-check('Git 改工作树守卫按项目根检查回合', (git.match(/assertNoActiveTurn\(env, ctx\.apiBase, /g) ?? []).length === 4
-  && (git.match(/assertNoActiveTurn\(env, apiBase, /g) ?? []).length === 4)
+/* turns 清单按项目根建键（turns.js:1113），嵌套仓库与仓库子目录都必须查 project.root */
+check('Git 改工作树守卫按项目根检查回合', (git.match(/assertNoActiveTurn\(env, ctx\.project\.root, /g) ?? []).length === 4
+  && (git.match(/assertNoActiveTurn\(env, project\.root, /g) ?? []).length === 4)
 
 const fsHost = read('host/fs.js')
 check('保存新内容同样受文本上限约束', fsHost.includes("Buffer.byteLength(body.content, 'utf8') > TEXT_LIMIT"))

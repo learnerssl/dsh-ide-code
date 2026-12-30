@@ -1152,11 +1152,9 @@ export function register(router, env) {
           throw new ApiError('turn-register-failed', '无法登记本次用户改动，保存已中止，请稍后重试', 409)
         }
         /* 写盘失败（只读/超限/编码不符/revision 冲突）时回滚登记，否则撤销会因不存在的用户改动误拒 */
+        let saved
         try {
-          const saved = await withWriteLock(root, body.path, () => writeProjectFile(root, body))
-          /* 并发同路径写：前一条失败回滚了共用的登记后，后一条（本次未新增登记）成功必须补登，否则撤销覆盖用户保存 */
-          if (added.length === 0) await env.turns.noteUserWrite(root, notes).catch(() => undefined)
-          return saved
+          saved = await withWriteLock(root, body.path, () => writeProjectFile(root, body))
         } catch (error) {
           /* 只回滚本次真正新增的登记；同路径早先保存成功的登记必须留着，否则撤销会覆盖它。 */
           if (Array.isArray(added) && added.length > 0) {
@@ -1164,6 +1162,11 @@ export function register(router, env) {
           }
           throw error
         }
+        /* 并发同路径写：前一条失败回滚了共用的登记后，后一条（本次未新增登记）成功必须补登，否则撤销覆盖用户保存。
+           必须在路径写锁外补登：noteUserWrite 取 root 锁，撤销是 root→路径锁，锁内取 root 会死锁。
+           shortcut: 补登前与撤销存在极窄竞争窗口，仅在前一条写失败回滚共用登记时触发。 */
+        if (added.length === 0) await env.turns.noteUserWrite(root, notes).catch(() => undefined)
+        return saved
       }
     }
     return await withWriteLock(root, body.path, () => writeProjectFile(root, body))
@@ -1614,7 +1617,7 @@ export function register(router, env) {
             if (!searchDirExcluded(entry.name)) queue.push(dirRel === '' ? entry.name : `${dirRel}/${entry.name}`)
             continue
           }
-          if (!entry.isFile() || SEARCH_EXCLUDED.has(entry.name)) continue
+          if (!entry.isFile() || searchDirExcluded(entry.name)) continue
           const rel = dirRel === '' ? entry.name : `${dirRel}/${entry.name}`
           if (SEARCH_SKIP_EXT.has(searchExtensionOf(rel))) continue
           batch.push(rel)
@@ -1762,7 +1765,11 @@ export function register(router, env) {
         } catch {
           return { replacedFiles: [], replacedCount: 0, failed: [rawPath], scanned: 1, truncated: false, stale: false }
         }
-        return { replacedFiles: [relativePath(root, absolute)], replacedCount: 1, failed: [], scanned: 1, truncated: false, stale: false }
+        /* 与 fs.write / 批量替换同口径：经软链写入时同时登记真实目标，撤销回合才不会覆盖用户替换 */
+        const files = [relativePath(root, absolute)]
+        const real = await realpath(absolute).catch(() => undefined)
+        if (real !== undefined && real !== absolute && withinRoot(root, real)) files.push(relativePath(root, real))
+        return { replacedFiles: files, replacedCount: 1, failed: [], scanned: 1, truncated: false, stale: false }
       })
       /* 与批量分支同口径：单点替换也是用户亲自改文件，路径锁已释放后再登记，避免撤销覆盖 */
       await recordUserWrites(env, root, single.replacedFiles)

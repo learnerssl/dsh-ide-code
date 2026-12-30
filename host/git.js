@@ -648,7 +648,7 @@ async function repoContext(env, body) {
 }
 
 /* 改工作树的 Git 操作（还原/切分支/暂存/拉取/合回/弹 stash）与 AI 回合互斥：回合快照会把用户操作
-   记成 AI 改动，事后「撤销回合」就把工作树写回旧基线。 */
+   记成 AI 改动，事后「撤销回合」就把工作树写回旧基线。清单按项目根存放，嵌套仓库必须传 project.root。 */
 async function assertNoActiveTurn(env, root, action) {
   const turns = env !== null && typeof env === 'object' ? env.turns : undefined
   if (turns === null || typeof turns !== 'object' || typeof turns.hasActiveTurn !== 'function') return
@@ -869,8 +869,8 @@ export function register(router, env) {
   })
 
   router.method('git.pull', async (body, context = {}) => {
-    const { root, apiBase } = await repoContext(env, body)
-    await assertNoActiveTurn(env, apiBase, '拉取')
+    const { root, apiBase, project } = await repoContext(env, body)
+    await assertNoActiveTurn(env, project.root, '拉取')
     const { upstream } = await upstreamOf(root)
     if (upstream === '') throw new ApiError('no-upstream', '当前分支没有上游分支，请先推送一次建立上游', 400)
     const stdout = await git(root, ['pull', '--ff-only'], 120_000, context.signal)
@@ -908,7 +908,7 @@ export function register(router, env) {
   /** 撤销指定文件的未暂存改动；未跟踪的新文件没有 HEAD 版本，直接删除文件。 */
   router.method('git.discard', async (body) => {
     const ctx = await repoContext(env, body)
-    await assertNoActiveTurn(env, ctx.apiBase, '还原文件')
+    await assertNoActiveTurn(env, ctx.project.root, '还原文件')
     /* 整批先校验：不能先回收前面的文件再在后面的路径上抛错。 */
     const gitPaths = toGitPaths(ctx, body)
     const requested = gitPaths.map((gitPath, index) => ({ gitPath, path: body.paths[index] }))
@@ -1017,7 +1017,7 @@ export function register(router, env) {
       未跟踪的目录项（内嵌仓库）不进回收站，记入 skipped 由用户手动处理。 */
   router.method('git.discardAll', async (body) => {
     const ctx = await repoContext(env, body)
-    await assertNoActiveTurn(env, ctx.apiBase, '还原全部改动')
+    await assertNoActiveTurn(env, ctx.project.root, '还原全部改动')
     const scope = scopePathspec(ctx)
     const hasHead = (await git(ctx.root, ['rev-parse', '--verify', '-q', 'HEAD']).catch(() => '')).trim() !== ''
     /* 探测失败（index.lock/超时/权限）时必须中止：当成「没有暂存」继续执行会直接丢改动 */
@@ -1138,7 +1138,7 @@ export function register(router, env) {
    */
   router.method('git.discardHunk', async (body) => {
     const ctx = await repoContext(env, body)
-    await assertNoActiveTurn(env, ctx.apiBase, '放弃改动块')
+    await assertNoActiveTurn(env, ctx.project.root, '放弃改动块')
     const path = typeof body.path === 'string' ? body.path : ''
     const gitPath = toGitPath(ctx, path)
     if (gitPath === undefined) throw invalidArgument('path')
@@ -1368,8 +1368,8 @@ export function register(router, env) {
   })
 
   router.method('git.checkout', async (body) => {
-    const { root, apiBase } = await repoContext(env, body)
-    await assertNoActiveTurn(env, apiBase, '切换分支')
+    const { root, apiBase, project } = await repoContext(env, body)
+    await assertNoActiveTurn(env, project.root, '切换分支')
     if (typeof body.branch !== 'string' || body.branch === '') throw badRequest('branch is required')
     if (body.remote === true) {
       /* 从远端分支切出本地跟踪分支：origin/feat → feat。
@@ -1473,7 +1473,7 @@ export function register(router, env) {
 
   router.method('git.stashPush', async (body) => {
     const ctx = await repoContext(env, body)
-    await assertNoActiveTurn(env, ctx.apiBase, '暂存改动')
+    await assertNoActiveTurn(env, ctx.project.root, '暂存改动')
     /* 与 git stash 默认一致：只收已跟踪文件，未跟踪文件留在工作区；子目录工作区只收前缀内改动。 */
     const dirtyArgs = ['status', '--porcelain', '--untracked-files=no']
     const scoped = ctx.prefix !== ''
@@ -1489,8 +1489,8 @@ export function register(router, env) {
   })
 
   router.method('git.stashPop', async (body) => {
-    const { root, apiBase } = await repoContext(env, body)
-    await assertNoActiveTurn(env, apiBase, '弹出暂存')
+    const { root, apiBase, project } = await repoContext(env, body)
+    await assertNoActiveTurn(env, project.root, '弹出暂存')
     const ref = await verifiedStashRef(root, body)
     await git(root, ['stash', 'pop', ref], 60_000)
     return { ok: true }
@@ -1563,9 +1563,9 @@ export function register(router, env) {
    * 能快进则快进，否则普通合并；冲突停下保留现场给 Git 面板处理，不自动提交、不推送、不删 worktree。
    */
   router.method('git.worktreeMerge', async (body) => {
-    const { root, apiBase, isGit } = await repoContext(env, body)
+    const { root, apiBase, isGit, project } = await repoContext(env, body)
     if (!isGit) throw badRequest('当前工作区不是 Git 仓库')
-    await assertNoActiveTurn(env, apiBase, '合回隔离工作区')
+    await assertNoActiveTurn(env, project.root, '合回隔离工作区')
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw badRequest('缺少要合回的 worktree 路径')
     const target = await canonicalPath(raw)

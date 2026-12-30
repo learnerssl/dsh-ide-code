@@ -450,7 +450,11 @@ const IDE_PLUGIN = {
 
     /* HMR 重载时如果仍处于 IDE 模式，重新打上标记（卸载清理会移除它） */
     try {
-      if (typeof G.mode?.get === 'function' && G.mode.get() === true) document.documentElement.setAttribute('data-ide', '')
+      if (typeof G.mode?.get === 'function' && G.mode.get() === true) {
+        document.documentElement.setAttribute('data-ide', '')
+        /* 刷新后恢复 IDE 模式走不到 G.mode.set 的切换分支，这里补暂停皮肤动效 */
+        G.suspendSkinEffects?.()
+      }
     } catch {
       /* ignore */
     }
