@@ -1452,7 +1452,17 @@ try {
     ctx: {
       get(name) {
         if (name === 'workspaceRegistry') {
-          return { list: () => [{ id: 'ws-1', path: '/tmp/project-a', title: 'Project A' }, { id: 'ws-2', path: '/tmp/project-b' }, { bad: true }] }
+          /* 对齐 DSH 真源：list() 返回原始 Workspace 实体（不含 path），主目录在 environments.mainDirectory */
+          return {
+            environments: {
+              mainDirectory: (id) => ({ env1: '/tmp/project-a', env2: '/tmp/project-b' })[id] ?? '',
+            },
+            list: () => [
+              { id: 'ws-1', defaultEnvironmentId: 'env1', title: 'Project A' },
+              { id: 'ws-2', defaultEnvironmentId: 'env2' },
+              { bad: true },
+            ],
+          }
         }
         if (name === 'workingDirectory') return { defaultDirectory: '/tmp' }
         if (name === 'workspaceController') {
@@ -1479,7 +1489,7 @@ try {
   }
   project.register(wsRouter, wsEnv)
   const wsList = await wsRouter.methods.get('workspaces.list')({})
-  check('workspaces.list maps registry', wsList.available === true && wsList.workspaces.length === 2 && wsList.workspaces[0].title === 'Project A')
+  check('workspaces.list maps registry and derives path from environments', wsList.available === true && wsList.workspaces.length === 2 && wsList.workspaces[0].title === 'Project A' && wsList.workspaces[0].path === '/tmp/project-a' && wsList.workspaces[1].path === '/tmp/project-b', JSON.stringify(wsList))
   const wsSessions = await wsRouter.methods.get('workspaces.sessions')({ path: '/tmp/project-a' })
   check('workspaces.sessions returns workspace sessions', wsSessions.available === true && wsSessions.sessions.length === 2, JSON.stringify(wsSessions))
   check('workspaces.sessions membership', Array.isArray(wsSessions.sessionIds) && wsSessions.sessionIds.length === 2 && wsSessions.sessionIds[0] === 's1' && wsSessions.sessions.length === 2)

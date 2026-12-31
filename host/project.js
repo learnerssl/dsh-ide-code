@@ -137,9 +137,22 @@ export function register(router, env) {
     const workspaces = (Array.isArray(list) ? list : [])
       .map((item) => {
         const value = item !== null && typeof item === 'object' ? item : {}
+        /* workspaceRegistry.list() 返回的是原始 Workspace 实体，没有 path；
+           主目录由 environments.mainDirectory(defaultEnvironmentId) 派生（与 DSH 的 workspaceView 同口径）。 */
+        let path = typeof value.path === 'string' ? value.path : ''
+        const environments = registry.environments
+        if (environments !== undefined && environments !== null
+          && typeof environments.mainDirectory === 'function'
+          && typeof value.defaultEnvironmentId === 'string' && value.defaultEnvironmentId !== '') {
+          try {
+            path = String(environments.mainDirectory(value.defaultEnvironmentId) ?? '')
+          } catch {
+            /* 环境不可用则保留原 path */
+          }
+        }
         return {
           id: typeof value.id === 'string' ? value.id : '',
-          path: typeof value.path === 'string' ? value.path : '',
+          path,
           title: typeof value.title === 'string' && value.title !== '' ? value.title : '',
         }
       })
