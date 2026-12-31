@@ -34,7 +34,9 @@ check('预检与锁内都拒绝不可核对内容的恢复', (turns.match(/isUns
 
 const git = read('host/git.js')
 /* turns 清单按项目根建键（turns.js:1113），嵌套仓库与仓库子目录都必须查 project.root */
-check('Git 改工作树守卫按项目根检查回合', (git.match(/assertNoActiveTurn\(env, ctx\.project\.root, /g) ?? []).length === 4
+/* 需求变化（2026-12-31）：暂守卫扩到 git.stage/unstage/stageHunk（653 行互斥清单含「暂存」），
+   ctx.project.root 形式 4→7，project.root 形式仍 4 */
+check('Git 改工作树守卫按项目根检查回合', (git.match(/assertNoActiveTurn\(env, ctx\.project\.root, /g) ?? []).length === 7
   && (git.match(/assertNoActiveTurn\(env, project\.root, /g) ?? []).length === 4)
 
 const fsHost = read('host/fs.js')

@@ -30,7 +30,8 @@ check('单点替换经软链写入时登记真实目标', fsHost.includes('const
 
 const gitHost = read('host/git.js')
 const guards = gitHost.match(/await assertNoActiveTurn\(env, (?:ctx\.)?project\.root,/g) ?? []
-check('全部 Git 工作树操作按项目根检查 AI 回合', guards.length === 8
+/* 需求变化（2026-12-31）：暂守卫扩到 git.stage/unstage/stageHunk，8→11 */
+check('全部 Git 工作树操作按项目根检查 AI 回合', guards.length === 11
   && !gitHost.includes('assertNoActiveTurn(env, apiBase,')
   && !gitHost.includes('assertNoActiveTurn(env, ctx.apiBase,'))
 

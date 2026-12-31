@@ -716,6 +716,7 @@ export function register(router, env) {
   router.method('git.stage', async (body) => {
     const ctx = await repoContext(env, body)
     const paths = toGitPaths(ctx, body)
+    await assertNoActiveTurn(env, ctx.project.root, '暂存')
     for (const gitPath of paths) await assertNoEmbeddedRepo(ctx.root, gitPath)
     /* 大仓库/慢盘 add 可能超过默认 30s；SIGKILL 会留下 index.lock 卡住后续写操作，写操作给更宽时限。 */
     await git(ctx.root, ['add', '--', ...paths.map(literal)], 120_000)
@@ -725,6 +726,7 @@ export function register(router, env) {
   router.method('git.unstage', async (body) => {
     const ctx = await repoContext(env, body)
     const paths = toGitPaths(ctx, body)
+    await assertNoActiveTurn(env, ctx.project.root, '取消暂存')
     const hasHead = await git(ctx.root, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false)
     if (!hasHead) {
       /* 空仓库还没有 HEAD：restore --staged / reset HEAD 都不可用，改为从索引移除 */
@@ -1118,6 +1120,7 @@ export function register(router, env) {
     const path = typeof body.path === 'string' ? body.path : ''
     const gitPath = toGitPath(ctx, path)
     if (gitPath === undefined) throw invalidArgument('path')
+    await assertNoActiveTurn(env, ctx.project.root, '按块暂存')
     const index = body.index
     if (!Number.isInteger(index) || index < 0) throw badRequest('index is invalid')
     const staged = body.staged === true
