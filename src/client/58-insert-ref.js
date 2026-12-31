@@ -338,7 +338,7 @@ G.installChatFilePaste = function installChatFilePaste(ctx) {
       const inserted = refs.filter((ref) => G.insertIntoComposer(`${ref} `) === true).length
       if (inserted === refs.length) G.refToast(G.t('ref.insertedFiles', { n: refs.length }), 'ok')
       else if (inserted === 0) G.refToast(G.t('ref.insertFailed'), 'err')
-      else G.refToast(G.t('ref.insertedFiles', { n: inserted }), 'err')
+      else G.refToast(G.t('ref.insertedPartial', { n: inserted, m: refs.length - inserted }), 'err')
     }
     if (missing.length > 0) {
       G.refToast(G.t('ref.notInWorkspace', { names: missing.join(G.t('common.listSep')) }), 'err')

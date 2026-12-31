@@ -754,7 +754,9 @@ const onPaste = (event) => {
 			const end = Number(endLine) || start;
 			if (!Number.isFinite(start) || start <= 0) return;
 			const deadline = Date.now() + 4000;
+			let done = false;
 			const tick = () => {
+				if (done) return;
 				const monaco = window.monaco;
 				const model = modelFor(root, path);
 				if (monaco && model) {
@@ -762,6 +764,7 @@ const onPaste = (event) => {
 					try { editors = monaco.editor.getEditors() || []; } catch (_) {}
 					const editor = editors.find((item) => item.getModel && item.getModel() === model);
 					if (editor) {
+						done = true;
 						try {
 							const lineCount = Math.max(1, Number(model.getLineCount()) || 1);
 							const fromLine = Math.max(1, Math.min(start, lineCount));
@@ -776,6 +779,7 @@ const onPaste = (event) => {
 					}
 				}
 				if (Date.now() < deadline) setTimeout(tick, 120);
+				else toast(G.t("ref.openFailed"), "err");
 			};
 			tick();
 		}
@@ -804,7 +808,10 @@ const onPaste = (event) => {
 				try {
 					const workspaces = ctx.get("workspaces");
 					if (workspaces !== void 0 && typeof workspaces.openPath === "function") workspaces.openPath(path);
-				} catch (_) {}
+				} catch (_) {
+					/* 所有兜底都失败：明确告诉用户引用文件打不开，而不是点击无响应 */
+					toast(G.t("ref.openFailed"), "err");
+				}
 			}
 			selectRange(targetRoot, path, startLine, endLine);
 		}

@@ -3825,10 +3825,11 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
                               line: external.line,
                               column: external.column,
                             })
-                          }
+                          } else if (typeof G.refToast === 'function') G.refToast(G.t('editor.definitionNotFound'), 'info')
                         }
                       } catch {
-                        /* 解析失败不跳错 */
+                        /* 解析失败不跳错，但要给用户反馈 */
+                        if (typeof G.refToast === 'function') G.refToast(G.t('editor.definitionFailed'), 'err')
                       }
                       clearHoverDecoration()
                       return
