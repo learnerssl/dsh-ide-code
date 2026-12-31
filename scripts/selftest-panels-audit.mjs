@@ -307,11 +307,17 @@ const searchTree = (tree, query) => ({ files: query === 'foo'
   const stages = [];
   let stageAttempts = 0;
   let readCount = 0;
-  const conflictStatus = { isGit: true, branch: 'main', ahead: 0, behind: 0, changes: [{ path: 'conflict.txt', status: 'UU', conflict: true, staged: false }] };
+  const conflictStatus = { isGit: true, branch: 'main', ahead: 0, behind: 0, changes: [
+    { path: 'conflict.txt', status: 'UU', conflict: true, staged: false },
+    { path: 'a.js', status: 'M', conflict: false, staged: false, untracked: false },
+  ] };
+  const discards = [];
+  const confirms = [];
   env.G.api = async (method, params) => {
     if (method === 'git.status') return conflictStatus;
     if (method === 'fs.read') { readCount += 1; return { content, revision: 'r2' }; }
     if (method === 'fs.write') { writes.push(params); content = params.content; return { revision: 'r3' }; }
+    if (method === 'git.discard') { discards.push(params); return {}; }
     if (method === 'git.stage') {
       stages.push(params);
       stageAttempts += 1;
@@ -324,6 +330,9 @@ const searchTree = (tree, query) => ({ files: query === 'foo'
   const props = { root: '/projA', repo: null, onStatus() {}, onOpenDiff() {}, onChanged() {}, onOpenTurnDiff() {}, onOpenBranches() {}, onOpenGraph() {} };
   let tree = env.mount(props);
   await tick(); await tick(); env.h.flush(); tree = env.h.update(props);
+  const textarea = find(tree, (n) => n.type === 'textarea' && n.props?.['data-ide-commit-message'] !== undefined);
+  textarea.props.onChange({ target: { value: 'draft commit msg' } });
+  env.h.flush(); tree = env.h.update(props);
   const rowOf = (node) => find(node, (n) => n.type === 'GitChangeRow' && n.props?.change?.path === 'conflict.txt');
   rowOf(tree).props.onResolve();
   env.h.flush(); tree = env.h.update(props);
@@ -334,6 +343,11 @@ const searchTree = (tree, query) => ({ files: query === 'foo'
   await tick(); await tick(); await tick(); env.h.flush(); tree = env.h.update(props);
   check('GitRepoDetail 重试读取无标记文件跳过写盘直接 stage 当前冲突路径', writes.length === 1 && stages.length === 2 && stages[1].paths?.[0] === 'conflict.txt' && stages[1].root === '/projA', JSON.stringify({ writes: writes.length, stages }));
   check('GitRepoDetail 重试 stage 成功后关闭冲突弹层并清错误', find(tree, (n) => n.type === 'Button' && textOf(n) === 'git.conflictUseOurs') === undefined && !textOf(tree).includes('stage boom'), textOf(tree).slice(0, 200));
+  check('冲突解决提示不覆盖或清空用户已编辑的提交信息', find(tree, (n) => n.type === 'textarea' && n.props?.['data-ide-commit-message'] !== undefined)?.props?.value === 'draft commit msg' && textOf(tree).includes('git.conflictDone'));
+  env.ctx.window.confirm = (msg) => { confirms.push(msg); return false; };
+  find(tree, (n) => n.type === 'GitChangeRow' && n.props?.change?.path === 'a.js').props.onRevert();
+  await tick(); await tick();
+  check('GitChangeRow 已跟踪文件还原按钮先确认且取消后不丢弃', confirms.length === 1 && confirms[0] === 'git.discardFileConfirm' && discards.length === 0, JSON.stringify({ confirms, discards }));
 }
 
 // 5. AiTurnsPanel: 部分恢复失败后刷新列表、通知 onRestored，并保留原错误；refresh 失败不吞原错误

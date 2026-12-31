@@ -1892,6 +1892,8 @@ G.GitRepoDetail = function GitRepoDetail(props) {
   const headMenuRef = useRef(null)
   const rowMenuRef = useRef(null)
   const [conflict, setConflict] = useState(null)
+  const [conflictNotice, setConflictNotice] = useState('')
+  const conflictNoticeTimerRef = useRef(0)
   const [stashOpen, setStashOpen] = useState(false)
   const [stashes, setStashes] = useState([])
   const [stashLoading, setStashLoading] = useState(false)
@@ -2187,8 +2189,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       await G.api('git.stage', { root, repo: repoParam, paths: [target.path] })
       /* 落盘与暂存都成功才关弹层：中途失败时让用户看清是哪个文件、能重试 */
       setConflict(null)
-      setMessage(t('git.conflictDone'))
-      window.setTimeout(() => setMessage(''), 3200)
+      setConflictNotice(t('git.conflictDone'))
+      window.clearTimeout(conflictNoticeTimerRef.current)
+      conflictNoticeTimerRef.current = window.setTimeout(() => setConflictNotice(''), 3200)
     })
   }
 
@@ -2323,6 +2326,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
       'div',
       { className: 'ide-panel-body ide-scroll', style: { display: 'flex', flexDirection: 'column' } },
       error !== '' ? h('div', { className: 'ide-error-banner' }, G.Icon ? h(G.Icon, { name: 'warn', size: 13 }) : null, error) : null,
+      conflictNotice !== '' ? h('div', { className: 'ide-hint', style: { padding: '4px 10px 0' } }, conflictNotice) : null,
       !root
         ? h(G.Empty, { icon: 'git', title: t('explorer.openProjectFirst') })
         : status === null
@@ -2451,8 +2455,9 @@ G.GitRepoDetail = function GitRepoDetail(props) {
                     onContextMenu: (event, rowChange) => setRowMenu({ ...clampMenuPosition(event.clientX, event.clientY, 200, 200), change: rowChange, stagedSide: false }),
                     /* 冲突条目是 unmerged pathspec：git restore/checkout 都会拒绝，只留冲突解决入口。 */
                     onRevert: change.conflict === true ? undefined : () => {
-                      if (change.untracked === true
-                        && window.confirm(t('git.deleteUntrackedConfirm').replace('{path}', change.path)) !== true) return
+                      /* 已跟踪文件也是 restore --worktree 一键抹掉全部未提交改动，与行菜单、diff 工具栏同口径确认 */
+                      const text = change.untracked === true ? t('git.deleteUntrackedConfirm') : t('git.discardFileConfirm')
+                      if (window.confirm(text.replace('{path}', change.path)) !== true) return
                       void act(async () => {
                         const result = await G.api('git.discard', { root, repo: repoParam, paths: [change.path] })
                         const skipped = Array.isArray(result?.skipped) ? result.skipped : []
