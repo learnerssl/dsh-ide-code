@@ -326,6 +326,14 @@ function configSignature(root, from = root) {
     if (level === home || level === dirname(level)) break
     level = dirname(level)
   }
+  /* ESLint 8 只对 home 之外的 cwd 加载 ~/.eslintrc.*；项目在 home 之外时祖先链不会经过 home，
+     必须补进签名，否则个人配置变更不触发实例和结果缓存失效。 */
+  if (!inside(home, root)) {
+    for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, '.eslintignore', 'package.json']) {
+      const file = resolve(home, name)
+      if (existsSync(file)) queue.push(file)
+    }
+  }
   while (queue.length > 0) {
     const file = queue.shift()
     if (seen.has(file)) continue
@@ -363,14 +371,6 @@ function configSignature(root, from = root) {
     for (const specifier of specifiers) {
       const dependency = resolveConfigDependency(file, specifier)
       if (dependency !== null) queue.push(dependency)
-    }
-  }
-  /* ESLint 8 只对 home 之外的 cwd 加载 ~/.eslintrc.*；项目在 home 之外时祖先链不会经过 home，
-     必须补进签名，否则个人配置变更不触发实例和结果缓存失效。 */
-  if (!inside(home, root)) {
-    for (const name of [...FLAT_CONFIG_FILES, ...LEGACY_CONFIG_FILES, '.eslintignore', 'package.json']) {
-      const file = resolve(home, name)
-      if (existsSync(file)) queue.push(file)
     }
   }
   return parts.join('|')
