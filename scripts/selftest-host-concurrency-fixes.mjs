@@ -326,14 +326,14 @@ async function main() {
       symlinkSync('missing-target.txt', join(repo, 'paste-dangling', 'paste-source.txt'))
       clipboardSources.value = [join(repo, 'paste-source.txt')]
       const pasteDangling = await call(router, 'fs.pasteClipboard', { root: repo, to: 'paste-dangling' })
-      check('pasteClipboard 遇到同名悬空软链改名为副本', pasteDangling.copied.length === 1 && pasteDangling.failed.length === 0 && pasteDangling.copied[0].to === 'paste-dangling/paste-source.txt 副本' && readText(join(repo, 'paste-dangling', 'paste-source.txt 副本')) === 'paste\n' && lstatSync(join(repo, 'paste-dangling', 'paste-source.txt')).isSymbolicLink(), JSON.stringify(pasteDangling))
+      check('pasteClipboard 遇到同名悬空软链改名为副本', pasteDangling.copied.length === 1 && pasteDangling.failed.length === 0 && pasteDangling.copied[0].to === 'paste-dangling/paste-source 副本.txt' && readText(join(repo, 'paste-dangling', 'paste-source 副本.txt')) === 'paste\n' && lstatSync(join(repo, 'paste-dangling', 'paste-source.txt')).isSymbolicLink(), JSON.stringify(pasteDangling))
 
       /* 并发 pasteClipboard 也串行选名 */
       const [pasteA, pasteB] = await Promise.all([
         call(router, 'fs.pasteClipboard', { root: repo, to: 'paste-dest' }),
         call(router, 'fs.pasteClipboard', { root: repo, to: 'paste-dest' }),
       ])
-      check('并发 pasteClipboard 同名自动区分且都成功', pasteA.copied.length === 1 && pasteA.failed.length === 0 && pasteB.copied.length === 1 && pasteB.failed.length === 0 && readText(join(repo, 'paste-dest', 'paste-source.txt')) === 'paste\n' && readText(join(repo, 'paste-dest', 'paste-source.txt 副本')) === 'paste\n', JSON.stringify({ pasteA, pasteB, files: readdirSync(join(repo, 'paste-dest')) }))
+      check('并发 pasteClipboard 同名自动区分且都成功', pasteA.copied.length === 1 && pasteA.failed.length === 0 && pasteB.copied.length === 1 && pasteB.failed.length === 0 && readText(join(repo, 'paste-dest', 'paste-source.txt')) === 'paste\n' && readText(join(repo, 'paste-dest', 'paste-source 副本.txt')) === 'paste\n', JSON.stringify({ pasteA, pasteB, files: readdirSync(join(repo, 'paste-dest')) }))
     }
 
     /* ── 4. 非 Git 工作区：叶软链参与快照、可撤销；不递归软链目录 ── */

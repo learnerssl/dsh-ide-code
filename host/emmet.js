@@ -116,7 +116,9 @@ const KNOWN_TAGS = new Set([
 ])
 
 /** Emmet 缩写里出现这些字符，就说明用户明确在写缩写，不必查表。 */
-const ABBREVIATION_HINTS = /[>+^*)][\s\S]*|[*.#$\[\]{}|@]|:|\d/
+/* 裸 `:` 不算缩写提示：`note:` 这类正文（含 YAML/JSON 键、Markdown 行尾冒号）会被当成
+    缩写，Tab 直接把它改写成 `<note:></note:>`。冒号后还有字符（`input:checkbox`）才算缩写。 */
+const ABBREVIATION_HINTS = /[>+^*)][\s\S]*|[*.#$\[\]{}|@]|:\S|\d/
 
 /** markup 缩写是否值得展开。syntax 用来区分 html 文本与 jsx 组件名。 */
 function plausibleMarkup(abbreviation, syntax) {
@@ -175,6 +177,9 @@ function knownCssProperty(rawName) {
  *  （bdrs / bdsp / animn）同样产出空值，用属性名白名单区分，不能一律拒绝。 */
 function plausibleStylesheet(abbreviation, expanded) {
   if (typeof expanded !== 'string' || expanded === '') return false
+  /* 行尾就是冒号（`foo:`）时用户在写声明，不是缩写：Emmet 模糊匹配会把拼错的属性名
+     换成别的属性（`foo:` → `font: optional;`），静默写入错误声明比不展开更糟。 */
+  if (abbreviation.endsWith(':')) return false
   const emptyValue = /^([^:]*):\s*;\s*$/.exec(expanded)
   if (emptyValue === null) return true
   return knownCssProperty(emptyValue[1].trim())

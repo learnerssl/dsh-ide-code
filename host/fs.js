@@ -1359,10 +1359,15 @@ export function register(router, env) {
         continue
       }
       const base = basename(source) || 'item'
+      /* 副本名保留扩展名（`a.png 副本` 会让 mime/language 识别不到 .png，图片预览与按文本打开都错）；
+         与 fs.copy 同一拆法：点号在首位（`.bashrc`）时不算扩展名。 */
+      const dot = base.lastIndexOf('.')
+      const stem = dot > 0 ? base.slice(0, dot) : base
+      const ext = dot > 0 ? base.slice(dot) : ''
       let suffix = 1
       try {
         for (;;) {
-          const target = join(targetDir, suffix === 1 ? base : `${base} 副本${suffix > 2 ? ` ${suffix - 1}` : ''}`)
+          const target = join(targetDir, suffix === 1 ? base : `${stem} 副本${suffix > 2 ? ` ${suffix - 1}` : ''}${ext}`)
           /* 与 fs.copy 相同的锁内选名 + lstat：悬空软链占名也不能让 cp 报 EEXIST，并发粘贴不能互相覆盖 */
           const outcome = await withPathLocks([source, targetDir, target], async () => {
             if (await lstat(target).then(() => true, () => false)) return { occupied: true }

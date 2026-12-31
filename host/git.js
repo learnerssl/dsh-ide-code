@@ -305,6 +305,9 @@ function isMissingShowError(error, ref, gitPath) {
   const missingPath = labels.some((label) => (
     firstLine === `fatal: path '${gitPath}' does not exist in '${label}'` ||
     firstLine === `fatal: path '${gitPath}' exists on disk, but not in '${label}'` ||
+    /* 索引不是版本名：git 对 `show :path` 的同类报错不带引号（新版 git 的实际措辞）。
+       缺这条时，未跟踪文件在工作树 diff 上一律 400，面板永远打不开。 */
+    firstLine === `fatal: path '${gitPath}' exists on disk, but not in the index` ||
     /* 暂存删除（索引里已无该路径）走这句，没有版本标签，必须单独匹配，否则暂存删除的 diff 会变成 500 */
     firstLine === `fatal: path '${gitPath}' does not exist (neither on disk nor in the index)`
   ))

@@ -414,6 +414,17 @@ try {
     goneShow.error?.message ?? JSON.stringify(goneShow.value),
   )
 
+  console.log('git.show 未跟踪 / fileVersion 父版本')
+  const untrackedRoot = join(temp, 'untracked-show')
+  initRepo(untrackedRoot)
+  await projects.open(untrackedRoot)
+  writeFileSync(join(untrackedRoot, 'z.txt'), 'z\n')
+  const untrackedShow = await tryCall(call(router, 'git.show', { root: untrackedRoot, rev: 'index', path: 'z.txt' }))
+  check(
+    '未跟踪文件 rev=index 返回 missing（新版 git 措辞不带引号）',
+    untrackedShow.error === null && untrackedShow.value?.missing === true && untrackedShow.value?.text === '',
+    untrackedShow.error?.message ?? JSON.stringify(untrackedShow.value),
+  )
   console.log('embedded repository directory')
   const outerRoot = join(temp, 'outer-repo')
   initRepo(outerRoot)

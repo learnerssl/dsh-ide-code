@@ -287,7 +287,7 @@ function check(name, condition, detail) {
     tabsRef: { current: [{ path: 'src/a.js', dirty: true, content: 'UNSAVED EDIT', savedContent: 'BASE', revision: 'r1', identity: 1 }] },
     editorBuffersRef: { current: buffers },
     saveFileRef: { current: async () => { saveCalls += 1; return false; } },
-    flushTimerRef: { current: null }, sessionSaveTimerRef: { current: null }, sessionGenerationRef: { current: 0 },
+    flushTimerRef: { current: null }, sessionSaveTimerRef: { current: null }, sessionGenerationRef: { current: 0 }, applySeqRef: { current: 0 },
     restoringRootRef: { current: null }, restoreTaskRef: { current: null }, navPendingRef: { current: null },
     flushDraftBackupsRef: { current: null }, draftPromptRef: { current: null },
     activePathRef: { current: 'src/a.js' },
@@ -321,7 +321,7 @@ function check(name, condition, detail) {
     editorBuffersRef: { current: buffers },
     /* 写盘成功，但在往返期间用户又输入了：模拟保存后标签仍是脏的 */
     saveFileRef: { current: async () => { saveCalls += 1; tab.dirty = true; return true; } },
-    flushTimerRef: { current: null }, sessionSaveTimerRef: { current: null }, sessionGenerationRef: { current: 0 },
+    flushTimerRef: { current: null }, sessionSaveTimerRef: { current: null }, sessionGenerationRef: { current: 0 }, applySeqRef: { current: 0 },
     restoringRootRef: { current: null }, restoreTaskRef: { current: null }, navPendingRef: { current: null },
     flushDraftBackupsRef: { current: null }, draftPromptRef: { current: null },
     activePathRef: { current: 'src/a.js' },
@@ -337,6 +337,48 @@ function check(name, condition, detail) {
   const result = await applyProject({ root: '/projB' });
   check('applyProject 保存成功但仍有新输入时中止切换', saveCalls === 1 && result === false);
   check('applyProject 仍脏时不切项目、不清标签与缓冲', logs.setProject.length === 0 && ctx.G.projectRoot === '/projA' && logs.setTabs.length === 0 && buffers.get('src/a.js') === 'EDIT');
+}
+
+// 3c. 两次切换交错：先发那次写盘回来后不能再按当时的 root/tabs 写会话记录
+{
+  const code = extractCallback(appSrc, 'const applyProject = useCallback(');
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const tab = { path: 'src/a.js', dirty: true, content: 'EDIT', savedContent: 'BASE', revision: 'r1', identity: 1 };
+  const buffers = new Map([['src/a.js', 'EDIT']]);
+  const logs = { setProject: [], sessions: [] };
+  let saveCalls = 0
+  const gates = []
+  const ctx = vm.createContext({
+    project: { root: '/projA' },
+    projectRef: { current: { root: '/projA' } },
+    IDE_LS: { project: 'ide-code:project' },
+    tabsRef: { current: [tab] },
+    editorBuffersRef: { current: buffers },
+    saveFileRef: { current: async () => { saveCalls += 1; await new Promise((resolve) => gates.push(resolve)); tab.dirty = false; return true } },
+    flushTimerRef: { current: null }, sessionSaveTimerRef: { current: null }, sessionGenerationRef: { current: 0 }, applySeqRef: { current: 0 },
+    restoringRootRef: { current: null }, restoreTaskRef: { current: null }, navPendingRef: { current: null },
+    flushDraftBackupsRef: { current: null }, draftPromptRef: { current: null },
+    activePathRef: { current: 'src/a.js' },
+    G: { projectRoot: '/projA', cursorStore: { get: () => null, set: () => {} }, api: async () => ({}) },
+    window: { clearTimeout: () => {}, __ideProjectApplyLogs: 0 },
+    writeJson: (key, value) => logs.sessions.push([key, value]), ideWorkspaceSessionKey: (root) => `session:${root}`, buildWorkspaceSession: (tabs) => ({ paths: tabs.map((t) => t.path) }),
+    syncNavAvailability: () => {},
+    setProject: (v) => logs.setProject.push(v), setTabs: () => {}, setActivePath: () => {},
+    setBanner: () => {}, setBannerAction: () => {},
+    setSelection: () => {}, setGitStatus: () => {}, setRefreshToken: () => {}, setGitRefreshToken: () => {}, setSshRefreshToken: () => {},
+    setModal: () => {}, setModalError: () => {}, setModalPending: () => {}, clearEditorBuffers: () => {}, cancelSymbolSearch: () => {},
+    setPicker: () => {}, pickerFilesSeqRef: { current: 0 }, selectionTimerRef: { current: null }, pendingSelectionRef: { current: null }, saveCompareRef: { current: null },
+  });
+  const applyProject = vm.runInNewContext(`(${code})`, ctx);
+  const first = applyProject({ root: '/projB' });
+  await tick();
+  const second = applyProject({ root: '/projC' });
+  gates[0]();
+  const firstResult = await first;
+  gates[1]();
+  const secondResult = await second;
+  check('交错的旧切换让位且不写会话', firstResult === true && saveCalls === 2 && logs.sessions.filter(([key]) => key.startsWith('session:')).length === 1 && logs.sessions[0][0] === 'session:/projA', JSON.stringify(logs.sessions));
+  check('交错的旧切换不覆盖最后一次的 root', secondResult === true && logs.setProject.length === 1 && ctx.G.projectRoot === '/projC' && logs.setProject[0].root === '/projC', JSON.stringify(logs.setProject));
 }
 
 // 4. saveFile: 旧项目/旧标签的迟到写响应不能覆盖新项目同名标签

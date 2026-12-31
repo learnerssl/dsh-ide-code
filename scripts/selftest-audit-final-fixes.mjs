@@ -191,6 +191,7 @@ function extractBody(src, startMarker) {
     ideWorkspaceSessionKey: () => 'k',
     buildWorkspaceSession: () => ({}),
     sessionGenerationRef: { current: 0 },
+    applySeqRef: { current: 0 },
     restoringRootRef: { current: null },
     pickerFilesSeqRef: { current: 0 },
     restoreTaskRef: { current: null },

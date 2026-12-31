@@ -1673,6 +1673,13 @@ try {
   check('emmet 不把普通单词当标签', emmetPlainWord.content === null && emmetPlainWord.skipped === true, JSON.stringify(emmetPlainWord))
   const emmetCssPlain = await call(router, 'emmet.expand', { language: 'css', content: 'hello', offset: 5 })
   check('emmet 不把普通单词当属性', emmetCssPlain.content === null, JSON.stringify(emmetCssPlain))
+  /* 行尾裸冒号是正文/声明，不是缩写：按 Tab 不能被改写成标签或别的属性 */
+  const emmetHtmlColon = await call(router, 'emmet.expand', { language: 'html', content: '<div>\n  note:\n</div>\n', offset: '<div>\n  note:'.length })
+  check('emmet 不把行尾冒号的正文当标签', emmetHtmlColon.content === null && emmetHtmlColon.skipped === true, JSON.stringify(emmetHtmlColon))
+  const emmetCssColon = await call(router, 'emmet.expand', { language: 'css', content: 'body {\n  foo:\n}\n', offset: 'body {\n  foo:'.length })
+  check('emmet 不把行尾冒号的声明当属性缩写', emmetCssColon.content === null && emmetCssColon.skipped === true, JSON.stringify(emmetCssColon))
+  const emmetColonAbbr = await call(router, 'emmet.expand', { language: 'html', content: 'input:checkbox', offset: 14 })
+  check('emmet 仍展开冒号后带字符的缩写', typeof emmetColonAbbr.content === 'string' && emmetColonAbbr.content.includes('type="checkbox"'), JSON.stringify(emmetColonAbbr.content))
   const emmetKnownTag = await call(router, 'emmet.expand', { language: 'html', content: 'div', offset: 3 })
   check('emmet 展开已知标签', emmetKnownTag.content === '<div></div>', JSON.stringify(emmetKnownTag.content))
   const emmetBadLang = await call(router, 'emmet.expand', { language: 'markdown', content: 'abc', offset: 3 }).catch((error) => error)

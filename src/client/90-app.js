@@ -96,6 +96,9 @@ G.IdeApp = function IdeApp(props) {
   const restoringRootRef = useRef(null)
   const restoreTaskRef = useRef(null)
   const sessionGenerationRef = useRef(0)
+  /* applyProject 的调用序号：两次切换交错时，先发的那次写盘回来后不能再按它当时的
+     G.projectRoot/tabsRef 写会话记录（那时 root 与标签已被后一次改过，会覆盖中间工作区的记录）。 */
+  const applySeqRef = useRef(0)
   const switchWorkspaceSeqRef = useRef(0)
   const sessionSaveTimerRef = useRef(null)
   /* 标签身份与最新一次「打开文件」请求：异步读盘/写盘返回后据此丢弃过期响应，不能按相对路径误伤同名新标签 */
@@ -499,6 +502,7 @@ G.IdeApp = function IdeApp(props) {
 
   /* ── 项目打开 ──────────────────────────────────────────────────────── */
   const applyProject = useCallback(async (value) => {
+    const seq = ++applySeqRef.current
     flushDraftBackupsRef.current?.()
     /* 换项目会清空缓冲与标签：先把仍脏的文件写盘；有任何一个写盘失败就中止切换，保住未保存内容 */
     /* project 是 useCallback 首屏捕获的闭包值，切项目时已过期；projectRef 才是当前项目 */
@@ -521,6 +525,8 @@ G.IdeApp = function IdeApp(props) {
         && !(tab.kind === 'diff' && tab.diff?.merge === true))
       if (stillDirty) return false
     }
+    /* 期间有更新的切换发起：这次写盘回来时 root 与标签已不是它读到的那份，让位，不再写会话 */
+    if (seq !== applySeqRef.current) return true
     draftPromptRef.current = null
     setModal(null)
     setModalError('')
@@ -6263,8 +6269,9 @@ G.IdeApp = function IdeApp(props) {
           h(G.MenuItem, { icon: 'close', label: t('editor.close'), onClick: () => { setTabMenu(null); closeTabWithConfirm(tabMenu.path) } }),
           h(G.MenuItem, { icon: 'files', label: t('editor.closeOthers'), onClick: () => { setTabMenu(null); closeOtherTabs(tabMenu.path) } }),
           h(G.MenuItem, { icon: 'trash', label: t('editor.closeAll'), onClick: () => { setTabMenu(null); closeAllTabs() } }),
-          h(G.MenuItem, { icon: 'file', label: t('editor.copyPath'), onClick: () => { setTabMenu(null); copyText(tabAbsolutePath(tabMenu.path)) } }),
-          h(G.MenuItem, { icon: 'code', label: t('editor.copyRelativePath'), onClick: () => { setTabMenu(null); copyText(tabMenu.path) } }),
+          /* `~external/`、`~typescript/` 是项目外文件的伪路径，拼出来的绝对/相对路径都不存在，不给复制入口 */
+          String(tabMenu.path).startsWith('~') ? null : h(G.MenuItem, { icon: 'file', label: t('editor.copyPath'), onClick: () => { setTabMenu(null); copyText(tabAbsolutePath(tabMenu.path)) } }),
+          String(tabMenu.path).startsWith('~') ? null : h(G.MenuItem, { icon: 'code', label: t('editor.copyRelativePath'), onClick: () => { setTabMenu(null); copyText(tabMenu.path) } }),
           tabMenu.path === activePath && activeTab !== null && activeTab.preview === true
             ? h(G.MenuItem, { icon: 'check', label: t('editor.pinTab'), onClick: () => { setTabMenu(null); pinTab(tabMenu.path) } })
             : null,

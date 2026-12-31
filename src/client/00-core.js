@@ -1057,8 +1057,11 @@ G.savePipeline = {
         const cacheKey = ideBaselineKey(root, path, language, baseline, true, dockerOn)
         let baselineErrors = ideBaselineGet(cacheKey)
         if (baselineErrors === undefined) {
-          baselineErrors = (await collect(baseline)).found
-          ideBaselineSet(cacheKey, baselineErrors)
+          const baseResult = await collect(baseline)
+          baselineErrors = baseResult.found
+          /* 通道不可信时这次基线只是「查到的部分」，写进缓存会让下次同一份磁盘内容命中它，
+             文件里原有的错误被当成新错反复拦保存；不缓存，下次自愈。 */
+          if (baseResult.unchecked !== true) ideBaselineSet(cacheKey, baselineErrors)
         }
         errors = ideFreshErrors(current, baselineErrors)
         existing = current.length - errors.length

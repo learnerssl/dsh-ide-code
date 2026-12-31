@@ -666,6 +666,11 @@ if (requireSeam('gitGraphLayout')) {
     && patchRows.some((row) => row.kind === 'add' && row.text === '+new')
     && patchRows.some((row) => row.kind === 'del' && row.text === '-old'))
   check('historyPatchRows empty', G0.historyPatchRows('').length === 0 && G0.historyPatchRows(undefined).length === 0)
+  /* hunk 内以 '-- '/'++ ' 开头的内容行拼上前缀就是 '--- '/'+++ '，不能被当成文件头丢掉 */
+  const commentRows = G0.historyPatchRows('diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n--- old sql comment\n+++ new sql comment\n ctx\n')
+  check('historyPatchRows hunk 内注释行仍按增删着色', commentRows.filter((row) => row.kind === 'meta').length === 4
+    && commentRows.some((row) => row.kind === 'del' && row.text === '--- old sql comment')
+    && commentRows.some((row) => row.kind === 'add' && row.text === '+++ new sql comment'))
   smoke('LineHistoryView (no project)', () => G0.LineHistoryView({ root: null, path: '', start: 1, end: 1 }))
   smoke('LineHistoryView (no commits)', () => G0.LineHistoryView({ root: '/proj', path: 'src/a.ts', start: 2, end: 4, commits: [] }))
 }
@@ -1499,6 +1504,10 @@ if (requireSeam('__dock')) {
   check('Git 摘要单路刷新且详情复用父级结果', panelSource.includes('[workspaceRoot, repos, summaryTick, active]') && !panelSource.includes('[workspaceRoot, repos, props.refreshToken') && panelSource.includes('summaryStatus: activePath'))
   check('旧版插入引用缓存迁移到当前项目根', dragRefSource.includes('parsed.version === void 0') && dragRefSource.includes('if (migrated) saveRefs()') && dragRefSource.includes('const root = currentRefRoot()'))
   check('流水线预览在守卫通过后才标记已预览', appSource.includes('G.savePipeline.markPreviewed(project.root, pending.path)') && !appSource.includes('G.savePipeline.markPreviewed(pending.path)'))
+  /* 第43轮：不可信通道下的基线结果不入缓存；并发切换按序号让位；伪路径标签不给复制路径入口 */
+  check('不可信通道的磁盘基线不写入缓存', coreSource.includes('if (baseResult.unchecked !== true) ideBaselineSet(cacheKey, baselineErrors)'))
+  check('并发 applyProject 按序号让位', appSource.includes('const seq = ++applySeqRef.current') && appSource.includes('if (seq !== applySeqRef.current) return true'))
+  check('伪路径标签不提供复制路径菜单', appSource.includes("String(tabMenu.path).startsWith('~') ? null : h(G.MenuItem, { icon: 'file'") && appSource.includes("String(tabMenu.path).startsWith('~') ? null : h(G.MenuItem, { icon: 'code'"))
   check('重命名两分支共用计划校验且 stale 显式报错', editorSource.includes('applyRenamePlan') && editorSource.includes('problems.renameStale') && !editorSource.includes('ideFormatRequestIsCurrent(item.openModel, item.version, null)) return'))
   check('崩溃取消回合携带 turnId 且复制异步不跨卸载', appSource.includes('turnId: item.turnId') && hostTurnsSource.includes('expectedTurnId') && hostTurnsSource.includes('active.turnId !== expectedTurnId'))
   /* 易用性 1–6：首次引导、快捷键上手指南、插入反馈、非 Git AI 改动弹窗、LSP 引导、命令别名分组。 */

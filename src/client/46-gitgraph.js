@@ -322,15 +322,20 @@ G.GitGraphView = function GitGraphView(props) {
 G.historyPatchRows = function historyPatchRows(patch) {
   if (typeof patch !== 'string' || patch === '') return []
   const rows = []
+  /* hunk 内的增删行内容本身可以以 '-- ' / '++ ' 开头（SQL/Lua 注释），拼上前缀就成了
+     '--- ' / '+++ '。只有 hunk 外的这些前缀才是文件头噪声，hunk 内按 +/- 判增删。 */
+  let inHunk = false
   for (const line of patch.split('\n')) {
     let kind = 'context'
-    if (
-      line.startsWith('diff --git ') || line.startsWith('index ') || line.startsWith('--- ')
-      || line.startsWith('+++ ') || line.startsWith('new file mode') || line.startsWith('deleted file mode')
-      || line.startsWith('old mode') || line.startsWith('new mode') || line.startsWith('Binary files')
-      || line.startsWith('\\')
+    if (line.startsWith('diff --git ')) { kind = 'meta'; inHunk = false }
+    else if (line.startsWith('@@')) { kind = 'hunk'; inHunk = true }
+    else if (
+      line.startsWith('\\') || (!inHunk && (
+        line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')
+        || line.startsWith('new file mode') || line.startsWith('deleted file mode')
+        || line.startsWith('old mode') || line.startsWith('new mode') || line.startsWith('Binary files'))
+      )
     ) kind = 'meta'
-    else if (line.startsWith('@@')) kind = 'hunk'
     else if (line.startsWith('+')) kind = 'add'
     else if (line.startsWith('-')) kind = 'del'
     rows.push({ kind, text: line })
