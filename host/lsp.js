@@ -49,6 +49,8 @@ const installPromises = new Map()
 /* server → { reason, at }：自动安装失败必须能从 lsp.status 看到。否则诊断通道把 500 吞掉后，
    用户只看到「未就绪 + 首次打开会自动装」，同一句话在失败后继续骗人。 */
 const installFailures = new Map()
+/* 自动补装失败后的冷却：断网时否则每个诊断/定义请求都重跑一次 npm（最长 180s） */
+const INSTALL_RETRY_COOLDOWN_MS = 2 * 60 * 1000
 /* 测试缝：单飞 / 退出码 / 缺入口三条分支不该靠真 npm 联网才能验证。 */
 const installHooks = {
   spawn: (command, args, options) => spawnExternal(command, args, options),
@@ -60,6 +62,8 @@ export function setInstallHooks(hooks) {
   const supplied = hooks !== null && typeof hooks === 'object' ? hooks : {}
   installHooks.spawn = typeof supplied.spawn === 'function' ? supplied.spawn : (command, args, options) => spawnExternal(command, args, options)
   installHooks.exists = typeof supplied.exists === 'function' ? supplied.exists : async (file) => fileExists(file)
+  /* 换钩子等于换「安装世界」：残留的失败冷却会让测试看不到新钩子被调用 */
+  installFailures.clear()
 }
 
 /** 仅测试用：直接驱动 ensureServer（生产路径由 resolveLaunch 调用）。 */
@@ -213,6 +217,12 @@ async function ensureServer(server, entry = serverEntry(server)) {
     installFailures.delete(server)
     return entry
   }
+  /* 刚失败过的补装不立刻重跑：断网时每个诊断/定义请求都会白等一次 npm（最长 180s）。
+     冷却期内直接复用上次失败原因；冷却后或服务真被装上后自会重新尝试。 */
+  const failed = installFailures.get(server)
+  if (failed !== undefined && Date.now() - failed.at < INSTALL_RETRY_COOLDOWN_MS) {
+    throw installApiError(server, new Error(failed.reason))
+  }
   let pending = installPromises.get(server)
   if (pending === undefined) {
     pending = (async () => {
@@ -291,6 +301,13 @@ class JsonRpcClient {
       this.stderr += String(chunk)
       if (this.stderr.length > 16000) this.stderr = this.stderr.slice(-8000)
     })
+    /* 读端错误（EIO/ENXIO 等）不监听听会成为 unhandled 'error'，整个 Host 进程一起退出（所有 IDE 会话全断） */
+    child.stdout.on('error', (error) => {
+      this.fail(new ApiError('lsp-error', `语言服务输出流错误：${error.message}`, 500))
+    })
+    child.stderr?.on('error', () => {
+      this.fail(new ApiError('lsp-error', '语言服务错误输出流已中断', 500))
+    })
     /* 子进程已关读端但父进程还没收到 exit 时，写入会异步发 EPIPE；不监听会成为 unhandled error */
     child.stdin?.on('error', (error) => {
       this.fail(new ApiError('lsp-error', `语言服务输入流错误：${error.message}`, 500))
@@ -359,7 +376,11 @@ class JsonRpcClient {
       try {
         message = JSON.parse(body)
       } catch {
-        continue
+        /* 帧体坏了：这条流已不可信，继续等会让每个请求各自干等超时；直接判会话失效并重启 */
+        this.buffer = Buffer.alloc(0)
+        killProcessTree(this.child)
+        this.fail(new ApiError('lsp-error', '语言服务返回了无法解析的消息', 500))
+        return
       }
       this.dispatch(message)
     }
@@ -733,7 +754,10 @@ async function startSession(root, language, launch, key, isCancelled = () => fal
  * 服务本体靠补全目录找得到，但它内部再 spawn `java`/`go`/`cargo` 时只看自己的 PATH，于是起得来却不出结果。
  */
 function externalEnv(root, localBin) {
-  const env = { ...process.env, PYTHONUNBUFFERED: '1' }
+  /* 与 npm 补装同口径过滤敏感变量：外部语言服务会按仓库里的构建脚本再 spawn 进程，
+     不该把模型 key/token 带进任何由仓库代码控制的子进程。 */
+  const env = filteredEnvironment(process.env)
+  env.PYTHONUNBUFFERED = '1'
   /* localBin 只在用户显式配置 command 时打开：自动启动的服务若把项目 node_modules/.bin 排在最前，
      clone 来的不受信仓库可借服务内部 spawn（java/go/cargo）执行仓库内二进制。 */
   const merged = dirsWith(localBin === true ? root : '').join(delimiter)
@@ -2258,6 +2282,8 @@ async function warm(body, env) {
   for (const language of languages) {
     const server = serverOfLanguage(language)
     if (server === '') continue
+    /* 显式预热/重试是用户主动要求，不受自动补装失败冷却的限制 */
+    installFailures.delete(server)
     let session
     try {
       session = await getSession(project.root, language)

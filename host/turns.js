@@ -1272,9 +1272,15 @@ export function register(router, env) {
         throw new ApiError('turn-conflict', `该文件在回合结束后又被修改，未按块撤销：${path}`, 409)
       }
       if (currentEntry === null || currentEntry.link !== undefined) throw new ApiError('turn-restore-failed', '该文件不是常规文件，无法按块撤销', 500)
-      const current = await readFile(abs, 'utf8')
+      /* 快照侧用 TextDecoder 解码（UTF-8 BOM 会被丢掉），而 readFile('utf8') 会保留 BOM：
+         两边首行差一个 \uFEFF，applyPatch 便永远对不上，带 BOM 的文件按块撤销一律 409。
+         这里按快照同口径去 BOM，写回时再补上。 */
+      const currentRaw = await readFile(abs, 'utf8')
+      const hasBom = currentRaw.startsWith('\uFEFF')
+      const current = hasBom ? currentRaw.slice(1) : currentRaw
       const applied = reverseHunkContent(left, right, current, index)
       if (applied.text === null) throw new ApiError('hunk-stale', '这一块已无法精确应用，请刷新 diff 后重试', 409)
+      const nextText = hasBom && applied.text !== '' ? `\uFEFF${applied.text}` : applied.text
       /* AI 新建的文件把最后一块新增行全部撤掉后应回到「不存在」：写 0 字节文件会留下空文件，
          下一回合还会被当成新文件再收进来。 */
       if ((baseline === undefined || baseline === null) && applied.text === '') {
@@ -1292,7 +1298,7 @@ export function register(router, env) {
       const temp = join(dir, `.ide-ai-hunk-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
       let tempReady = false
       try {
-        await writeFile(temp, applied.text)
+        await writeFile(temp, nextText)
         /* 按块撤销保留当前文件的权限（例如可执行脚本的 +x），不因临时文件默认 mode 而丢失。 */
         if (process.platform !== 'win32' && typeof currentEntry.mode === 'number') await chmod(temp, currentEntry.mode).catch(() => {})
         tempReady = true

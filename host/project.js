@@ -254,10 +254,34 @@ export function register(router, env) {
       const titleKnown = new Set()
       let titleError = ''
       let batchResolved = false
+      /* 批量观察里被拒绝的会话（不存在/读失败）：既不是「有标题」，也不是「空会话」 */
+      const titleRejected = new Set()
       try {
         if (query !== undefined && query !== null && typeof query.readTitleSnapshots === 'function' && membership.length > 0) {
           const snapshots = await query.readTitleSnapshots(membership, new AbortController().signal)
-          if (snapshots !== null && typeof snapshots === 'object' && Object.keys(snapshots).length > 0) {
+          /* DSH 0.4 返回 [{ sessionId, status, value: { session, title? } }]；0.3 返回以 id 为键的 map。
+             只按 map 处理时数组上取不到任何项，批量结果零命中→退化成逐会话 readTitle（N+1 次读），
+             且 rejected 会被当成空会话隐藏。两种形状都接受。 */
+          if (Array.isArray(snapshots) && snapshots.length > 0) {
+            batchResolved = true
+            for (const result of snapshots) {
+              if (result === null || typeof result !== 'object') continue
+              const id = typeof result.sessionId === 'string' ? result.sessionId : ''
+              if (id === '') continue
+              if (result.status === 'rejected') {
+                titleRejected.add(id)
+                continue
+              }
+              const snapshot = result.value ?? null
+              if (snapshot === null || snapshot === undefined) continue
+              titleKnown.add(id)
+              if (typeof snapshot.title === 'string') titleById.set(id, snapshot.title)
+              const updated = typeof snapshot.updatedAt === 'number'
+                ? snapshot.updatedAt
+                : (typeof snapshot.session?.updatedAt === 'number' ? snapshot.session.updatedAt : undefined)
+              if (updated !== undefined) updatedAtById.set(id, updated)
+            }
+          } else if (snapshots !== null && typeof snapshots === 'object' && Object.keys(snapshots).length > 0) {
             batchResolved = true
             for (const id of membership) {
               const snapshot = snapshots[id] ?? snapshots.get?.(id)
@@ -271,7 +295,7 @@ export function register(router, env) {
       } catch (error) {
         titleError = error instanceof Error ? error.message : String(error)
       }
-      if (titleKnown.size === 0 && query !== undefined && query !== null && typeof query.readTitle === 'function') {
+      if (titleKnown.size === 0 && batchResolved !== true && query !== undefined && query !== null && typeof query.readTitle === 'function') {
         for (const id of membership) {
           try {
             const snapshot = await query.readTitle(id, new AbortController().signal)
@@ -311,7 +335,7 @@ export function register(router, env) {
         const title = titleById.get(id) ?? ''
         const known = titleKnown.has(id)
         // blank 会话不会出现在标题快照结果里：批量解析成功但缺少该项 = blank；当前会话例外
-        const blank = (known && title.trim() === '') || (batchResolved && !known)
+        const blank = (known && title.trim() === '') || (batchResolved && !known && !titleRejected.has(id))
         if (blank && id !== currentSessionId) continue
         rows.push({
           id,

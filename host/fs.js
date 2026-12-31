@@ -24,6 +24,13 @@ import { resolveExecutable, runCommand } from './process-utils.js'
 /* 同路径并发保存的用户写登记表（跨热重载共享）：登记只在全部在途写结束且无一成功时回滚，
    避免先失败的写撤掉后成功的写共用的 userPaths；锁序始终 root→路径。 */
 const writeTurnNotes = (globalThis.__ideFsWriteTurnNotes ??= new Map())
+/* 大小写不敏感卷上 git 索引记录的路径大小写可能与磁盘不一致（外部改名后索引没更新）：
+   候选来自 `git ls-files`（索引名），rg 输出的是磁盘真名。两边统一成大小写无关的键再比对，
+   否则这些文件会被预筛当成「未命中」而静默漏搜（macOS 默认 APFS / Windows NTFS 均会命中）。 */
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
+function searchPathKey(rel) {
+  return CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel
+}
 /**
  * rg 预筛：只回答「哪些文件可能命中」，命中文件仍由 JS 逐行复核。
  * 窗口、列号、matched、非 UTF-8 跳过与截断语义因此不变；未命中文件不再读盘，
@@ -54,7 +61,7 @@ async function rgMatchedFiles(root, query, { caseSensitive, regex }, timeout) {
       if (raw === '') continue
       const stripped = raw.startsWith('./') ? raw.slice(2) : raw
       const rel = relative(root, resolve(root, stripped))
-      matched.add(rel.split(sep).join('/'))
+      matched.add(searchPathKey(rel.split(sep).join('/')))
     }
     return matched
   } catch (error) {
@@ -1605,7 +1612,7 @@ export function register(router, env) {
       for (let offset = 0; offset < candidates.length; offset += SEARCH_BATCH) {
         const batch = candidates.slice(offset, offset + SEARCH_BATCH)
         const results = await mapBounded(batch, 8, (rel) => (
-          SEARCH_SKIP_EXT.has(searchExtensionOf(rel)) || (rgMatched !== null && !rgMatched.has(rel))
+          SEARCH_SKIP_EXT.has(searchExtensionOf(rel)) || (rgMatched !== null && !rgMatched.has(searchPathKey(rel)))
             ? { matches: [], skippedLarge: 0, skippedBinary: 0, real: '', revision: '', capped: false, prefiltered: true }
             : searchFile(rel)
         ))

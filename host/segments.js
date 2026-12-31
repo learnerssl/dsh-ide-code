@@ -158,7 +158,9 @@ function scanPhpEnd(content, start, limit) {
           const body = cursor + head[0].length
           /* PHP 7.3+ 允许 `LABEL);` / `LABEL, 1)` 这类结束式：标识符后可以是任意非单词字符，
              只认 `;` `,` 或换行会漏配，heredoc 里的引号与 ?> 就被错当成代码。 */
-          const tail = new RegExp(`\\n[ \\t]*${label}(?=[^\\w]|$)`)
+          /* `^` 让空 heredoc/nowdoc 也能命中：`<<<EOT\nEOT;` 的正文起点就是结束标识本身，
+             只认「换行 + 标识」会漏配，PHP 段会一路吞到文件尾，后面所有 <style>/<script> 全被当 PHP。 */
+          const tail = new RegExp(`(?:\\n|^)[ \\t]*${label}(?=[^\\w]|$)`)
           const match = tail.exec(content.slice(body, limit))
           cursor = match === null ? limit : body + match.index + match[0].length
           continue

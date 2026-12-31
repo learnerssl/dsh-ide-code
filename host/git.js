@@ -314,6 +314,24 @@ function isMissingShowError(error, ref, gitPath) {
   return missingPath || isMissingGitRefError(error, ref) || isMissingGitRefError(error, rev)
 }
 
+/** git 明确报「HEAD 里没有这个路径」或「仓库还没有 HEAD」；其它失败（超时/锁/权限）不能当成不存在。 */
+function isMissingInHeadError(error, gitPath) {
+  if (!(error instanceof ApiError) || error.code !== 'git-failed') return false
+  const firstLine = typeof error.message === 'string' ? error.message.split('\n')[0].trim() : ''
+  return (
+    firstLine === `fatal: path '${gitPath}' does not exist in 'HEAD'` ||
+    firstLine === `fatal: path '${gitPath}' exists on disk, but not in 'HEAD'` ||
+    firstLine === "fatal: invalid object name 'HEAD'."
+  )
+}
+
+/** 空仓库（还没有任何提交）时 `rev-parse --verify HEAD` 的报错；空仓库不能用 restore --staged。 */
+function isNoHeadRevisionError(error) {
+  if (!(error instanceof ApiError) || error.code !== 'git-failed') return false
+  const firstLine = typeof error.message === 'string' ? error.message.split('\n')[0].trim() : ''
+  return firstLine === 'fatal: Needed a single revision'
+}
+
 /**
  * 把单文件 git diff 切成前导区 + 各 hunk。按字节切片，应用时原样回放；
  * id 是 hunk 原文的 sha1，用来发现按钮显示后文件又被改动的情况。
@@ -727,7 +745,15 @@ export function register(router, env) {
     const ctx = await repoContext(env, body)
     const paths = toGitPaths(ctx, body)
     await assertNoActiveTurn(env, ctx.project.root, '取消暂存')
-    const hasHead = await git(ctx.root, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false)
+    /* 只把 git 明确报「还没有 HEAD」当成空仓库：超时/索引锁/权限这类失败被当成空仓库时，
+       会改用 `rm --cached` 把文件整个移出索引（下一次提交就变成「删除」）。 */
+    const hasHead = await git(ctx.root, ['rev-parse', '--verify', 'HEAD']).then(
+      () => true,
+      (error) => {
+        if (isNoHeadRevisionError(error) || isMissingGitRefError(error, 'HEAD')) return false
+        throw error
+      },
+    )
     if (!hasHead) {
       /* 空仓库还没有 HEAD：restore --staged / reset HEAD 都不可用，改为从索引移除 */
       await git(ctx.root, ['rm', '--cached', '--', ...paths.map(literal)])
@@ -736,7 +762,13 @@ export function register(router, env) {
     const status = parseStatusZ(await git(ctx.root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']))
     const unstage = new Set(paths)
     for (const change of status.changes) {
-      if (change.staged && change.oldPath !== undefined && unstage.has(change.path)) unstage.add(change.oldPath)
+      if (change.staged && change.oldPath !== undefined && unstage.has(change.path)) {
+        /* 工作区是仓库子目录时，改名源可能在当前工作区之外；直接加进去会把外部索引改动一起撤销 */
+        if (toApiPath(ctx, change.oldPath) === undefined) {
+          throw badRequest(`「${change.path}」是来自当前工作区之外的重命名，无法在 IDE 内取消暂存`)
+        }
+        unstage.add(change.oldPath)
+      }
     }
     await git(ctx.root, ['restore', '--staged', '--', ...[...unstage].map(literal)])
     return { ok: true }
@@ -934,9 +966,18 @@ export function register(router, env) {
       /* intent-to-add（git add -N）：索引里是空 blob、HEAD 没有该对象；
          按 tracked 走 restore --worktree 会把文件清成 0 字节。清掉索引后按未跟踪回收。 */
       const intentToAdd = listed !== '' && await (async () => {
-        const staged = (await git(ctx.root, ['ls-files', '-s', '-z', '--', literal(gitPath)]).catch(() => '')).split('\0').find((item) => item !== '')
-        if (typeof staged !== 'string' || !staged.includes(EMPTY_BLOB)) return false
-        const inHead = await git(ctx.root, ['cat-file', '-e', `HEAD:${gitPath}`]).then(() => true, () => false)
+        /* 探测失败不能 fail-open：把 intent-to-add 文件按已跟踪还原会清成 0 字节；
+           把 HEAD 里存在的文件误判成新增，则 reset 后被移进回收站。两种都只认 git 明确的「不存在」。 */
+        const staged = await git(ctx.root, ['ls-files', '-s', '-z', '--', literal(gitPath)])
+        const entry = staged.split('\0').find((item) => item !== '')
+        if (typeof entry !== 'string' || !entry.includes(EMPTY_BLOB)) return false
+        let inHead = false
+        try {
+          await git(ctx.root, ['cat-file', '-e', `HEAD:${gitPath}`])
+          inHead = true
+        } catch (error) {
+          if (!isMissingInHeadError(error, gitPath)) throw error
+        }
         return inHead === false
       })()
       if (intentToAdd === true) await git(ctx.root, ['reset', '-q', '--', literal(gitPath)]).catch(() => undefined)

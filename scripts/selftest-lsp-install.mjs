@@ -139,6 +139,24 @@ check('装完缺入口同样落成 lsp-install-failed', emptyError?.code === 'ls
   check('安装结束后不再提示正在自动安装', typeof after?.hint === 'string' && after.hint.includes('正在自动安装：') === false, JSON.stringify(after?.hint))
 }
 
+/* ── 3.6) 失败冷却：断网时不要每个诊断/定义请求都重跑一次 npm ──────────── */
+{
+  let spawns = 0
+  lsp.setInstallHooks({
+    exists: async () => false,
+    spawn: () => {
+      spawns += 1
+      const child = fakeChild()
+      setTimeout(() => child.emit('exit', 1), 0)
+      return child
+    },
+  })
+  const firstError = await lsp.ensureServerForTest('pyright', '/fake/cool.js').catch((error) => error)
+  const secondError = await lsp.ensureServerForTest('pyright', '/fake/cool.js').catch((error) => error)
+  check('失败冷却期内不再重复拉起 npm', secondError?.code === 'lsp-install-failed' && spawns === 1, JSON.stringify({ spawns, code: secondError?.code }))
+  check('冷却期错误仍给出手动安装命令', typeof secondError?.message === 'string' && secondError.message.includes('npm install --no-save'), String(firstError?.message ?? ''))
+}
+
 /* ── 4) 恢复默认钩子后不再走测试实现 ──────────────────────────────────── */
 lsp.setInstallHooks(null)
 check('setInstallHooks(null) 恢复默认实现（导出表仍可用）', typeof lsp.ensureServerForTest === 'function' && typeof lsp.setInstallHooks === 'function')

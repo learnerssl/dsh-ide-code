@@ -333,14 +333,18 @@ class TerminalSession {
 
   /** 调整 PTY 尺寸。 */
   resize(cols, rows) {
-    this.cols = cols
-    this.rows = rows
     if (this.exited || this.closed) return
     try {
       const result = this.handle.resize(cols, rows)
-      if (result !== undefined && typeof result.then === 'function') result.catch(() => {})
+      /* 成功后才记下尺寸：失败时若先写死，下一次同尺寸 fit 会被「尺寸没变」跳过，永远修不回来 */
+      const commit = () => {
+        this.cols = cols
+        this.rows = rows
+      }
+      if (result !== undefined && typeof result.then === 'function') result.then(commit, () => {})
+      else commit()
     } catch {
-      /* 进程可能恰好退出；尺寸只是尽力而为 */
+      /* 进程可能恰好退出；尺寸只是尽力而为，保持旧值以便下次重试 */
     }
   }
 
@@ -597,6 +601,17 @@ export function register(router, env) {
         if (signal?.aborted === true) throw new ApiError('aborted', '终端创建已取消', 499)
         const message = error instanceof Error ? error.message : String(error)
         throw new ApiError('terminal-spawn-failed', `无法启动终端（${shellPath}）：${message.slice(0, 2000)}`, 500)
+      }
+      /* provider 发布 handle 后不再理 abort：请求在分配窗口内被取消（页面刷新/切工作区）时，
+         客户端拿不到 id、也永远发不出 close，这个 PTY 会一直留着占并发名额。 */
+      if (signal?.aborted === true) {
+        try {
+          Promise.resolve(handle.terminate()).catch(() => {})
+        } catch {
+          /* ignore */
+        }
+        releaseReservation()
+        throw new ApiError('aborted', '终端创建已取消', 499)
       }
       /* project.forget 可能在 await 期间清空并删除分组：此时立即终止新 PTY，避免残留孤儿进程。 */
       if (disposed || !groups.has(project.root)) {
