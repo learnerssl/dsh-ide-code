@@ -485,6 +485,43 @@ try {
   check('无进行中回合时拉取只被上游校验拦截', pullAfter === null || (pullAfter.code !== 'turn-active' && pullAfter.status === 400), pullAfter?.code)
   const mergeAfter = await caught(call(router, 'git.worktreeMerge', { root, path: join(temp, 'turn-guard-no-wt') }, env))
   check('无进行中回合时合回只被隔离工作区校验拦截', mergeAfter === null || (mergeAfter.code !== 'turn-active' && mergeAfter.status === 400), mergeAfter?.code)
+
+  /* 老 git 回落判据：switch 因索引锁等真实原因失败时，不能再用 checkout 把真实错误盖掉。
+     PATH 垫片让 switch 失败、其余子命令委托真 git；错误文案由开关文件切换。 */
+  const shimDir = join(temp, 'bin')
+  mkdirSync(shimDir, { recursive: true })
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  const shimMode = join(temp, 'switch-mode')
+  const shim = join(shimDir, 'git')
+  writeFileSync(shim, [
+    '#!/bin/sh',
+    'case " $* " in',
+    '  *" switch "*)',
+    `    mode=$(cat "${shimMode}" 2>/dev/null)`,
+    '    if [ "$mode" = "unknown" ]; then',
+    '      echo "git: \'switch\' is not a git command. See \'git --help\'." >&2',
+    '    else',
+    '      echo "fatal: Unable to create \'$PWD/.git/index.lock\': File exists." >&2',
+    '    fi',
+    '    exit 128',
+    '  ;;',
+    'esac',
+    `exec "${realGit}" "$@"`,
+  ].join('\n'), { mode: 0o755 })
+  const oldPath = process.env.PATH
+  process.env.PATH = `${shimDir}:${oldPath}`
+  try {
+    writeFileSync(shimMode, 'lock')
+    const masked = await tryCall(call(router, 'git.createBranch', { root, name: 'switch-masked' }, env))
+    check('createBranch 保留 switch 的真实失败原因', masked.error !== null && /index\.lock/u.test(String(masked.error.message)), masked.error?.message)
+    check('createBranch 不因回落而偷偷建出分支', runGit(root, ['branch', '--list', 'switch-masked']).trim() === '')
+    writeFileSync(shimMode, 'unknown')
+    const fellBack = await tryCall(call(router, 'git.createBranch', { root, name: 'switch-fallback' }, env))
+
+    check('老 git 没有 switch 子命令时回落 checkout 建分支', fellBack.error === null && runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']).trim() === 'switch-fallback', fellBack.error?.message)
+  } finally {
+    process.env.PATH = oldPath
+  }
 }
 
 } finally {

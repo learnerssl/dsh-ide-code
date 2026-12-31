@@ -1872,8 +1872,8 @@ export function register(router, env) {
             let lineLast = 0
             let match
             while ((match = nextSearchMatch(regex, lineInfo.content)) !== null) {
-              /* 与 fs.search 同口径：按原始匹配数封顶；被忽略的匹配跳过但不占配额，
-                 否则会改到搜索结果第 50 个之后、用户没看见的匹配。 */
+              /* 与 fs.search 同口径：按原始匹配数封顶，忽略项只跳过替换、仍占配额，
+                 否则配额被腾出后会改到搜索结果第 50 个之后、用户没看见的匹配。 */
               if (matchesSeen >= maxPerFile) { cappedInFile = true; break }
               matchesSeen += 1
               const index = match.index

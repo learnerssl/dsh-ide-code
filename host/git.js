@@ -1361,7 +1361,10 @@ export function register(router, env) {
     if (exists !== '') throw new ApiError('branch-exists', `分支已存在：${name}`, 409)
     try {
       await git(root, ['switch', '-c', name], 60_000)
-    } catch {
+    } catch (error) {
+      /* 只有老 git（没有 switch 子命令）才回落 checkout，见 git.checkout 同口径注释。 */
+      const message = error instanceof Error ? error.message : ''
+      if (!message.includes("'switch' is not a git command")) throw error
       await git(root, ['checkout', '-b', name], 60_000)
     }
     return { ok: true, branch: name }
@@ -1388,7 +1391,9 @@ export function register(router, env) {
       }
       try {
         await git(root, ['switch', '--track', '-c', short, remoteRef], 60_000)
-      } catch {
+      } catch (error) {
+        const message = error instanceof Error ? error.message : ''
+        if (!message.includes("'switch' is not a git command")) throw error
         await git(root, ['checkout', '-b', short, '--track', remoteRef], 60_000)
       }
       return { ok: true, branch: short, tracking: true }

@@ -241,7 +241,8 @@ const { G } = loadClient(runtime.react)
     ['||||||| 出现在 theirs', '<<<<<<< HEAD\na\n=======\nb\n||||||| base\nc\n>>>>>>> x'],
     ['>>>>>>> 出现在 ours', '<<<<<<< HEAD\na\n>>>>>>> x'],
     ['>>>>>>> 出现在 text（多余结束）', '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n>>>>>>> y'],
-    ['======= 出现在 text（多余分隔）', '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n=======\nc'],
+    /* 「======= 出现在 text」不再算非法：普通文本里恰好 7 个 = 的行是 setext 标题/分隔线，
+       判坏会让这类文件（含 README）整次合并永久失败；块内重复分隔（theirs 中）仍在非法表里。 */
     ['只有 <<<<<<< 无其他标记', '<<<<<<< HEAD\nmine'],
     ['无冲突标记', 'plain text\nno markers'],
   ]
@@ -249,6 +250,12 @@ const { G } = loadClient(runtime.react)
     const result = resolve(text)
     check(`冲突非法：${label} → null`, result.ours === null && result.theirs === null && result.both === null, JSON.stringify(result))
   }
+
+  /* 块外（块前/块后）的 7 个 = 行按正文保留，否则 setext 标题页无法在应用内合并 */
+  const withSetext = 'title\n=======\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> x\n=======\nnext'
+  const setext = resolve(withSetext)
+  check('冲突：块外 ======= 行按正文保留', setext.ours === 'title\n=======\nmine\n=======\nnext', JSON.stringify(setext.ours))
+  check('冲突：块外 ======= 行在 both 中同样保留', setext.both === 'title\n=======\nmine\ntheirs\n=======\nnext', JSON.stringify(setext.both))
 
   // ours 中标 ||||||| 后允许再来 =======（diff3 合法路径）
   const baseThenSep = '<<<<<<< HEAD\nmine\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> x'

@@ -110,19 +110,27 @@ G.resolveConflictText = function resolveConflictText(text, choice) {
       continue
     }
     /* 分隔线与 `<<<<<<<`/`=======` 配对：diff3 里 `|||||||` 之后也有 `=======`，
-       所以从 ours 或 base 任一状态都要切到 theirs（只认 ours 会把对方的整段丢掉） */
+       所以从 ours 或 base 任一状态都要切到 theirs（只认 ours 会把对方的整段丢掉）。
+       theirs 段内再出现分隔线即块内标记重复，仍判坏；普通文本里的同形行（setext 标题、
+       分隔线）是正文，按内容保留——判成坏标记会让整次合并在该文件上永久失败。 */
     if (/^={7}\s*$/u.test(line)) {
-      if (mode !== 'ours' && mode !== 'base') return null
-      mode = 'theirs'
-      continue
+      if (mode === 'theirs') return null
+      if (mode === 'ours' || mode === 'base') {
+        mode = 'theirs'
+        continue
+      }
     }
     /* diff3 的基线段只用来展示，合并时一律丢弃 */
     if (/^>{7}( |$)/u.test(line)) {
       /* 必须已经经过 `=======` 进入 theirs，否则 ours 中直接出现结束标记会当成空 theirs 写回 */
       if (mode !== 'theirs') return null
-      if (choice === 'theirs') out.push(...theirs)
-      else if (choice === 'ours') out.push(...ours)
-      else out.push(...ours, ...theirs)
+      /* 展开成参数会超 V8 参数上限（单侧十几万行就 RangeError），逐行 push 才与行数无关 */
+      if (choice === 'theirs') for (const line of theirs) out.push(line)
+      else if (choice === 'ours') for (const line of ours) out.push(line)
+      else {
+        for (const line of ours) out.push(line)
+        for (const line of theirs) out.push(line)
+      }
       mode = 'text'
       continue
     }

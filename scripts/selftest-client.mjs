@@ -891,6 +891,18 @@ if (requireSeam('__dock')) {
   check('conflict diff3 both keeps both sides', G.resolveConflictText(withBase, 'both') === 'mine\ntheirs')
   check('conflict merge returns null without markers', G.resolveConflictText('plain text', 'ours') === null)
   check('conflict merge refuses truncated block', G.resolveConflictText('<<<<<<< HEAD\nmine', 'ours') === null)
+  /* 正文里恰好 7 个 = 的行（setext 标题）在冲突块之外，不能被当成坏标记：否则整次合并对该文件永久失败 */
+  const withSetext = ['title', '=======', '<<<<<<< HEAD', 'mine', '=======', 'theirs', '>>>>>>> x'].join('\n')
+  check('conflict merge keeps setext ===== line outside block', G.resolveConflictText(withSetext, 'ours') === 'title\n=======\nmine')
+  /* 单侧十几万行时 out.push(...lines) 会超 V8 参数上限抛 RangeError，必须逐行 push */
+  const bigBlock = `<<<<<<< HEAD\n${'x\n'.repeat(130000)}=======\ntheirs\n>>>>>>> x\n`
+  let bigMerge = null
+  try {
+    bigMerge = G.resolveConflictText(bigBlock, 'ours')
+  } catch {
+    bigMerge = null
+  }
+  check('conflict merge survives oversized conflict side', bigMerge !== null && bigMerge.split('\n').length === 130001)
 
   const tasks = G.taskItemsFromManifests(
     JSON.stringify({ scripts: { build: 'vite build', test: ['a', 'b'] } }),
