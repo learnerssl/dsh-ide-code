@@ -217,6 +217,17 @@ G.IdeApp = function IdeApp(props) {
   const [modal, setModal] = useState(null)
   const [tabMenu, setTabMenu] = useState(null)
   const tabMenuRef = useRef(null)
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const [moreMenuPos, setMoreMenuPos] = useState({ top: 54, right: 180 })
+  const moreMenuWrapRef = useRef(null)
+  const moreMenuBtnRef = useRef(null)
+  const moreMenuRef = useRef(null)
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false)
+  const [statusMenuPos, setStatusMenuPos] = useState({ bottom: 32, right: 8 })
+  const statusMenuWrapRef = useRef(null)
+  const statusMenuBtnRef = useRef(null)
+  const statusMenuRef = useRef(null)
+  const rootRef = useRef(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [shortcutsTab, setShortcutsTab] = useState('keys')
   const shortcutsDialogRef = useRef(null)
@@ -242,8 +253,8 @@ G.IdeApp = function IdeApp(props) {
   const definitionPickerRef = useRef(null)
   /* 更上层弹窗的 Esc 监听常驻在 App 挂载时注册，用 ref 读最新打开状态，避免重新注册落到 G.Modal 之后。
      必须放在 definitionPicker 声明之后：渲染期直接读它，提前一行就是 TDZ。 */
-  const shellOverlayStateRef = useRef({ shortcutsOpen: false, aiTurnsOpen: false, lspGuide: null, definitionPicker: null })
-  shellOverlayStateRef.current = { shortcutsOpen, aiTurnsOpen, lspGuide, definitionPicker }
+  const shellOverlayStateRef = useRef({ shortcutsOpen: false, aiTurnsOpen: false, lspGuide: null, definitionPicker: null, moreMenuOpen: false, statusMenuOpen: false })
+  shellOverlayStateRef.current = { shortcutsOpen, aiTurnsOpen, lspGuide, definitionPicker, moreMenuOpen, statusMenuOpen }
   const tabsStripRef = useRef(null)
   /* ⌘P / ⌘⇧P / ⌥⇧T 共用的选择器状态：{ kind, items, loading } */
   const [picker, setPicker] = useState(null)
@@ -4724,6 +4735,14 @@ G.IdeApp = function IdeApp(props) {
     /* ── 第一/二梯队新增动作 ─────────────────────────────────────────── */
     quickOpen: () => { void openPickerFiles() },
     commands: () => openCommandPalette(),
+    reopenOnboarding: () => {
+      if (typeof G.onboarding?.reset === 'function') G.onboarding.reset()
+      setOnboardingDismissed(false)
+      if (activeTab !== null || project === null) {
+        setShortcutsTab('guide')
+        setShortcutsOpen(true)
+      }
+    },
     quickOutline: () => {
       if (G.bus !== null && G.bus !== undefined && typeof G.bus.emit === 'function') G.bus.emit('editor:command', 'editor.action.quickOutline')
     },
@@ -4779,7 +4798,7 @@ G.IdeApp = function IdeApp(props) {
       clearBannerAfter(t('ref.inserted'))
       if (typeof G.focusComposer === 'function') G.focusComposer()
     },
-  }), [activePath, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, reopenClosedTab, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, openLspGuide, project, t, activateTab, navigateHistory, sessionWorkspaceMismatch, clearBannerAfter])
+  }), [activePath, activeTab, tabs, ui.terminalOpen, ui.sidebarOpen, saveFileWithPipeline, saveCompareTab, patchUi, closeTabWithConfirm, reopenClosedTab, jumpProblem, openPickerFiles, openCommandPalette, openTaskPicker, openWorkspaceSymbols, rerunTask, languagePresentation, openLspGuide, project, t, activateTab, navigateHistory, sessionWorkspaceMismatch, clearBannerAfter])
 
   /** 选择器选中后的分派：文件 → 打开；命令 → 跑对应 handler；任务 → 丢进终端。 */
   const onPickerPick = useCallback((item) => {
@@ -4846,6 +4865,8 @@ G.IdeApp = function IdeApp(props) {
       else if (open.lspGuide !== null) closeLayer = () => setLspGuide(null)
       else if (open.aiTurnsOpen === true) closeLayer = () => setAiTurnsOpen(false)
       else if (open.shortcutsOpen === true) closeLayer = () => setShortcutsOpen(false)
+      else if (open.moreMenuOpen === true) closeLayer = () => setMoreMenuOpen(false)
+      else if (open.statusMenuOpen === true) closeLayer = () => setStatusMenuOpen(false)
       if (closeLayer === null) return
       event.preventDefault()
       event.stopPropagation()
@@ -4855,6 +4876,54 @@ G.IdeApp = function IdeApp(props) {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
+
+  useEffect(() => {
+    if (!moreMenuOpen && !statusMenuOpen) return undefined
+    const onDown = (event) => {
+      if (moreMenuOpen && !moreMenuWrapRef.current?.contains?.(event.target) && !moreMenuRef.current?.contains?.(event.target)) setMoreMenuOpen(false)
+      if (statusMenuOpen && !statusMenuWrapRef.current?.contains?.(event.target) && !statusMenuRef.current?.contains?.(event.target)) setStatusMenuOpen(false)
+    }
+    const onBlur = () => {
+      setMoreMenuOpen(false)
+      setStatusMenuOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [moreMenuOpen, statusMenuOpen])
+
+  G.useExplorerMenuFocus(moreMenuOpen, moreMenuRef, moreMenuBtnRef, () => setMoreMenuOpen(false))
+  G.useExplorerMenuFocus(statusMenuOpen, statusMenuRef, statusMenuBtnRef, () => setStatusMenuOpen(false))
+
+  /* 窄窗只自动折叠一次；用户随后手动展开不反复关闭，避免和操作抢焦点。 */
+  useEffect(() => {
+    const node = rootRef.current
+    if (node === null || typeof ResizeObserver !== 'function') return undefined
+    let previousChat = null
+    let previousSidebar = null
+    const apply = (width) => {
+      if (typeof width !== 'number' || width <= 0) return
+      const nextChat = width < 1040
+      const nextSidebar = width < 760
+      const patch = {}
+      if (nextChat && previousChat !== true) patch.chatOpen = false
+      if (nextSidebar && previousSidebar !== true) patch.sidebarOpen = false
+      if (Object.keys(patch).length > 0) patchUi(patch)
+      previousChat = nextChat
+      previousSidebar = nextSidebar
+    }
+    apply(node.getBoundingClientRect?.().width)
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry === undefined) return
+      apply(entry.contentRect?.width ?? entry.target?.getBoundingClientRect?.().width)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [patchUi])
 
   /* 活动标签滚动到可见区：标签一多，Cmd+P 打开的新标签会停在视口外，用户以为没打开。 */
   useEffect(() => {
@@ -5171,8 +5240,13 @@ G.IdeApp = function IdeApp(props) {
           { className: 'ide-empty' },
           h(G.Seal, { size: 64 }),
           h('div', { className: 'ide-empty-title' }, t('app.noProject')),
-          /* 不再放「选择工作区 / 新建工作区」按钮：顶部已有同一套入口，避免两套逻辑 */
           h('div', { className: 'ide-empty-hint' }, t('app.noProjectHintTop')),
+          h(
+            'div',
+            { className: 'ide-empty-actions' },
+            h(G.Button, { icon: 'folder-open', primary: true, onClick: () => void openWorkspaceDialog() }, t('app.openProject')),
+            h(G.Button, { icon: 'info', onClick: () => { setShortcutsTab('guide'); setShortcutsOpen(true) } }, t('welcome.guide')),
+          ),
           bootError !== '' ? h('div', { className: 'ide-error-banner', style: { margin: 0 } }, bootError) : null,
         )
       : null
@@ -5288,11 +5362,34 @@ G.IdeApp = function IdeApp(props) {
     return count
   }, [activeTab?.content, activeTab?.kind])
   const languageHint = languagePresentation(languageStatus)
+  const layoutPreset = ui.sidebarOpen && ui.chatOpen
+    ? 'all'
+    : !ui.sidebarOpen && ui.chatOpen
+      ? 'ai'
+      : !ui.sidebarOpen && !ui.chatOpen ? 'editor' : 'custom'
+  const applyLayout = (preset) => {
+    if (preset === 'editor') patchUi({ sidebarOpen: false, chatOpen: false })
+    else if (preset === 'ai') patchUi({ sidebarOpen: false, chatOpen: true })
+    else patchUi({ sidebarOpen: true, chatOpen: true })
+    setMoreMenuOpen(false)
+  }
+  const toggleBackdrop = () => setBackdropOn((value) => {
+    const next = !value
+    G.backdropPref.set(next)
+    return next
+  })
+  const updatePipeline = (patch) => {
+    if (typeof G.savePipeline?.write !== 'function') return
+    const next = { ...pipelinePrefs, ...patch }
+    G.savePipeline.write(next)
+    setPipelinePrefs(next)
+  }
 
   return h(
     'div',
     {
       className: 'ide-root',
+      ref: rootRef,
       'data-backdrop': backdropActive ? 'on' : undefined,
       style: { '--ide-dock-width': ui.chatOpen ? `var(--ide-w-chat, ${Math.round(chatWidth)}px)` : '0px' },
     },
@@ -5329,37 +5426,101 @@ G.IdeApp = function IdeApp(props) {
       h(
         'div',
         { className: 'ide-titlebar-actions' },
-        h(G.Button, { icon: 'plus', title: t('app.newWorkspace'), disabled: workspaceBusy, onClick: () => void createWorkspace() }, t('app.newWorkspace')),
-        skinBackdrop.available === true && backdropActive
-          ? h(G.BackdropStrengthSlider, {
-              value: backdropStrength === null || backdropStrength === undefined ? Math.round((skinBackdrop.portraitOpacity ?? 1) * 100) : backdropStrength,
-              onChange: (value) => {
-                setBackdropStrength(value)
-                G.backdropStrengthPref.set(value)
-              },
-              onReset: () => {
-                setBackdropStrength(null)
-                G.backdropStrengthPref.set(null)
-              },
-            })
-          : null,
-        skinBackdrop.available === true
-          ? h(G.IconButton, {
-              title: backdropActive ? t('app.backdropOff') : t('app.backdropOn'),
-              'data-active': backdropActive ? '' : undefined,
-              onClick: () => setBackdropOn((value) => {
-                const next = !value
-                G.backdropPref.set(next)
-                return next
-              }),
-            }, h(G.Icon, { name: 'image', size: 16 }))
-          : null,
-        h(G.IconButton, { title: t('app.refresh'), onClick: () => { setRefreshToken((token) => token + 1); setGitRefreshToken((token) => token + 1); setSshRefreshToken((token) => token + 1) } }, h(G.Icon, { name: 'refresh', size: 15 })),
         h(G.IconButton, {
           title: ui.chatOpen ? t('activity.collapseChat') : t('activity.expandChat'),
+          'aria-expanded': ui.chatOpen ? 'true' : 'false',
           'data-active': ui.chatOpen ? '' : undefined,
           onClick: () => patchUi({ chatOpen: !ui.chatOpen }),
         }, h(G.Icon, { name: 'panel-right', size: 16 })),
+        h(
+          'div',
+          { className: 'ide-titlebar-more', ref: moreMenuWrapRef },
+          h(
+            'button',
+            {
+              type: 'button',
+              ref: moreMenuBtnRef,
+              className: 'ide-iconbtn',
+              title: t('app.more'),
+              'aria-label': t('app.more'),
+              'aria-haspopup': 'menu',
+              'aria-expanded': moreMenuOpen ? 'true' : 'false',
+              'data-active': moreMenuOpen ? '' : undefined,
+              onClick: (event) => {
+                const rect = event.currentTarget.getBoundingClientRect()
+                setMoreMenuPos({ top: rect.bottom + 6, right: Math.max(8, (window.innerWidth || rect.right) - rect.right) })
+                setMoreMenuOpen((open) => !open)
+              },
+            },
+            h(G.Icon, { name: 'more', size: 16 }),
+          ),
+          moreMenuOpen
+            ? G.portal(h(
+                'div',
+                {
+                  ref: moreMenuRef,
+                  className: 'ide-menu ide-titlebar-menu',
+                  style: { position: 'fixed', top: moreMenuPos.top, right: moreMenuPos.right },
+                  role: 'menu',
+                  'aria-label': t('app.more'),
+                  tabIndex: -1,
+                  onMouseDown: (event) => event.stopPropagation(),
+                },
+                h('div', { className: 'ide-menu-section' }, t('app.layout')),
+                [
+                  ['editor', 'code', t('app.layoutEditor')],
+                  ['ai', 'sparkles', t('app.layoutAi')],
+                  ['all', 'layout', t('app.layoutAll')],
+                ].map(([key, icon, label]) => h(G.MenuItem, {
+                  key,
+                  icon,
+                  label,
+                  role: 'menuitemradio',
+                  checked: layoutPreset === key,
+                  active: layoutPreset === key,
+                  onClick: () => applyLayout(key),
+                })),
+                h('div', { className: 'ide-menu-sep' }),
+                h(G.MenuItem, {
+                  icon: 'refresh',
+                  label: t('app.refresh'),
+                  onClick: () => {
+                    setMoreMenuOpen(false)
+                    setRefreshToken((token) => token + 1)
+                    setGitRefreshToken((token) => token + 1)
+                    setSshRefreshToken((token) => token + 1)
+                  },
+                }),
+                skinBackdrop.available === true ? [
+                  h('div', { key: 'sep', className: 'ide-menu-sep' }),
+                  h('div', { key: 'appearance', className: 'ide-menu-section' }, t('app.appearance')),
+                  h(G.MenuItem, {
+                    key: 'backdrop',
+                    icon: 'image',
+                    label: backdropActive ? t('app.backdropOff') : t('app.backdropOn'),
+                    onClick: toggleBackdrop,
+                  }),
+                  backdropActive
+                    ? h(
+                        'div',
+                        { key: 'slider', className: 'ide-menu-slider' },
+                        h(G.BackdropStrengthSlider, {
+                          value: backdropStrength === null || backdropStrength === undefined ? Math.round((skinBackdrop.portraitOpacity ?? 1) * 100) : backdropStrength,
+                          onChange: (value) => {
+                            setBackdropStrength(value)
+                            G.backdropStrengthPref.set(value)
+                          },
+                          onReset: () => {
+                            setBackdropStrength(null)
+                            G.backdropStrengthPref.set(null)
+                          },
+                        }),
+                      )
+                    : null,
+                ] : null,
+              ))
+            : null,
+        ),
         h(G.Button, { icon: 'arrow-left', title: t('app.exitHint'), onClick: exitMode }, t('app.exit')),
       ),
     ),
@@ -5448,7 +5609,17 @@ G.IdeApp = function IdeApp(props) {
                 { className: 'ide-editor-host', id: 'ide-editor-host' },
                 activeTab === null
                   ? (onboardingDismissed
-                      ? h(G.Empty, { icon: 'seal', title: t('editor.noFile'), hint: t('editor.noFileHint') })
+                      ? h(
+                          G.Empty,
+                          { icon: 'seal', title: t('editor.noFile'), hint: t('editor.noFileHint') },
+                          h(
+                            'div',
+                            { className: 'ide-empty-actions' },
+                            h(G.Button, { icon: 'folder-open', primary: true, onClick: () => { void openPickerFiles() } }, t('welcome.openFile')),
+                            h(G.Button, { icon: 'sparkles', onClick: () => { onboardingAi() } }, t('welcome.ai')),
+                            h(G.Button, { icon: 'info', onClick: () => { setShortcutsTab('guide'); setShortcutsOpen(true) } }, t('welcome.guide')),
+                          ),
+                        )
                       : h(G.FirstRunGuide, {
                           onOpenFile: () => { void openPickerFiles() },
                           onAi: onboardingAi,
@@ -5547,144 +5718,162 @@ G.IdeApp = function IdeApp(props) {
           )
         : null,
     ),
-    /* 状态栏 */
+    /* 状态栏：左侧只留工作区/分支，其余收进右侧；窄窗先保证左组可读 */
     h(
       'div',
       { className: 'ide-statusbar' },
-      h(G.Icon, { name: 'code', size: 12 }),
-      h('span', { className: 'ide-status-item' }, project?.name ?? t('app.noProject')),
-      statusBranch !== null
-        ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'ide-status-item',
-              title: t('git.branchSwitchHint'),
-              style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px' },
-              onClick: (event) => openBranchMenu(event),
-            },
-            h(G.Icon, { name: 'branch', size: 12 }),
-            statusBranch,
-            gitStatus?.ahead > 0 ? ` ↑${gitStatus.ahead}` : '',
-            gitStatus?.behind > 0 ? ` ↓${gitStatus.behind}` : '',
-            gitStatus?.changes?.length > 0 ? ` · ${gitStatus.changes.length}` : '',
-          )
-        : h('span', { className: 'ide-status-item' }, t('status.noGit')),
+      h(
+        'div',
+        { className: 'ide-statusbar-group ide-statusbar-left' },
+        h(G.Icon, { name: 'code', size: 12 }),
+        h('span', { className: 'ide-status-item' }, project?.name ?? t('app.noProject')),
+        statusBranch !== null
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'ide-status-item ide-status-trigger',
+                title: t('git.branchSwitchHint'),
+                onClick: (event) => openBranchMenu(event),
+              },
+              h(G.Icon, { name: 'branch', size: 12 }),
+              statusBranch,
+              gitStatus?.ahead > 0 ? ` ↑${gitStatus.ahead}` : '',
+              gitStatus?.behind > 0 ? ` ↓${gitStatus.behind}` : '',
+              gitStatus?.changes?.length > 0 ? ` · ${gitStatus.changes.length}` : '',
+            )
+          : h('span', { className: 'ide-status-item' }, t('status.noGit')),
+      ),
       h('div', { className: 'ide-status-fill' }),
-      activeTab !== null ? h('span', { className: 'ide-status-item' }, activeTab.title !== undefined && activeTab.title !== null ? activeTab.title : G.shortPath(activeTab.path, 56)) : null,
-      activeTab !== null && problems[activeTab.path] !== undefined
-        ? h('button', {
-            type: 'button',
-            className: 'ide-status-item',
-            title: t('status.problemsHint', { key: shortcutKeyOf('panelProblems') }),
-            'aria-label': t('status.problemsHint', { key: shortcutKeyOf('panelProblems') }),
-            style: { border: 0, background: 'transparent', color: problems[activeTab.path].errors > 0 ? '#f85149' : '#e5c07b', cursor: 'pointer', font: 'inherit', padding: '0 4px' },
-            onClick: () => patchUi({ view: 'problems', sidebarOpen: true }),
-          }, `${problems[activeTab.path].errors} ✕ ${problems[activeTab.path].warnings} ⚠`)
-        : null,
-      languageHint !== null
-        ? h('button', {
-            type: 'button',
-            className: 'ide-status-item',
-            title: languageHint.detail,
-            style: { border: 0, background: 'transparent', color: languageHint.tone === 'warn' ? '#e5c07b' : 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px', opacity: languageHint.tone === 'warn' ? 1 : 0.85 },
-            onClick: () => { void openLspGuide(languageHint.language) },
-          }, languageHint.text)
-        : null,
-      h('button', {
-        type: 'button',
-        className: 'ide-status-item',
-        title: t('ai.turnsTitle'),
-        style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px', opacity: 0.85 },
-        onClick: () => { setAiTurnsOpen(true); setGitRefreshToken((token) => token + 1) },
-      }, t('ai.turnsTitle')),
-      /* 保存流水线开关：点一下切「整理 / 自检」，两个都关就退回原来的纯写盘 */
-      typeof G.savePipeline?.read === 'function'
-        ? h('span', { className: 'ide-status-item', title: t('editor.pipelineLabel') }, G.Icon ? h(G.Icon, { name: 'sparkles', size: 11 }) : null,
-            h('button', {
+      h(
+        'div',
+        { className: 'ide-statusbar-group ide-statusbar-right' },
+        activeTab !== null ? h('span', { className: 'ide-status-item' }, activeTab.title !== undefined && activeTab.title !== null ? activeTab.title : G.shortPath(activeTab.path, 56)) : null,
+        activeTab !== null && problems[activeTab.path] !== undefined
+          ? h('button', {
               type: 'button',
-              className: 'ide-status-item',
-              'data-on': pipelinePrefs.format === true ? '' : undefined,
-              style: { border: 0, background: 'transparent', color: pipelinePrefs.format === true ? 'var(--ide-accent)' : 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 3px', opacity: pipelinePrefs.format === true ? 1 : 0.5 },
-              title: `${t('editor.pipelineStatFormat')}：${t('editor.pipelineLabel')}`,
-              onClick: () => {
-                const next = { ...pipelinePrefs, format: pipelinePrefs.format !== true }
-                G.savePipeline.write(next)
-                setPipelinePrefs(next)
-              },
-            }, t('editor.pipelineStatFormat')),
-            h('button', {
+              className: 'ide-status-item ide-status-trigger',
+              title: t('status.problemsHint', { key: shortcutKeyOf('panelProblems') }),
+              'aria-label': t('status.problemsHint', { key: shortcutKeyOf('panelProblems') }),
+              style: { color: problems[activeTab.path].errors > 0 ? 'var(--ide-error)' : 'var(--ide-warning)' },
+              onClick: () => patchUi({ view: 'problems', sidebarOpen: true }),
+            }, `${problems[activeTab.path].errors} ✕ ${problems[activeTab.path].warnings} ⚠`)
+          : null,
+        languageHint !== null
+          ? h('button', {
               type: 'button',
-              className: 'ide-status-item',
-              'data-on': pipelinePrefs.lint === true ? '' : undefined,
-              style: { border: 0, background: 'transparent', color: pipelinePrefs.lint === true ? 'var(--ide-accent)' : 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 3px', opacity: pipelinePrefs.lint === true ? 1 : 0.5 },
-              title: `${t('editor.pipelineStatLint')}：${t('editor.pipelineLabel')}`,
-              onClick: () => {
-                const next = { ...pipelinePrefs, lint: pipelinePrefs.lint !== true }
-                G.savePipeline.write(next)
-                setPipelinePrefs(next)
-              },
-            }, t('editor.pipelineStatLint')),
-            h('button', {
-              type: 'button',
-              className: 'ide-status-item',
-              'data-on': pipelinePrefs.auto === true ? '' : undefined,
-              style: { border: 0, background: 'transparent', color: pipelinePrefs.auto === true ? 'var(--ide-accent)' : 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 3px', opacity: pipelinePrefs.auto === true ? 1 : 0.5 },
-              title: t('editor.autoPipeline'),
-              onClick: () => {
-                const next = { ...pipelinePrefs, auto: pipelinePrefs.auto !== true }
-                G.savePipeline.write(next)
-                setPipelinePrefs(next)
-              },
-            }, t('editor.autoPipeline')),
-            /* 阈值入口：以前只能手抠 localStorage，界面上完全看不出能配。
-               放一个显示当前阈值的按钮，点了在弹窗里改。 */
-            h('button', {
-              type: 'button',
-              className: 'ide-status-item',
-              style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 3px', opacity: 0.6 },
-              title: t('editor.pipelinePreviewHint', {
-                lines: G.savePipeline.previewLines(),
-                ratio: Math.round(G.savePipeline.previewRatio() * 100),
-              }),
-              onClick: () => {
-                setModal({
-                  type: 'pipelineLimits',
-                  lines: String(G.savePipeline.previewLines()),
-                  ratio: String(Math.round(G.savePipeline.previewRatio() * 100)),
-                })
-              },
-            }, `${G.savePipeline.previewLines()}/${Math.round(G.savePipeline.previewRatio() * 100)}%`),
-          )
-        : null,
-      h(G.StatusCursor, { activePath, fallbackLineCount: lineCount }),
-      /* 显示设置入口：字号一眼可见，点开改字号/换行/Tab 宽度 */
-      h('button', {
-        type: 'button',
-        className: 'ide-status-item',
-        title: t('editor.settingsLabel'),
-        style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px' },
-        onClick: () => {
-          const prefs = typeof G.editorPrefs?.read === 'function' ? G.editorPrefs.read() : editorPrefs
-          setEditorPrefs(prefs)
-          setModal({
-            type: 'editorSettings',
-            fontSize: String(prefs.fontSize),
-            wordWrap: prefs.wordWrap === true,
-            tabSize: prefs.tabSize === null ? 'auto' : String(prefs.tabSize),
-          })
-        },
-      }, `Aa ${editorPrefs.fontSize}`),
-      activeTab !== null && activeTab.dirty === true ? h('span', { className: 'ide-status-item', style: { color: 'var(--ide-accent)' } }, t('status.dirty')) : null,
-      activeTab !== null && activeTab.dirty !== true ? h('span', { className: 'ide-status-item' }, G.Icon ? h(G.Icon, { name: 'check', size: 11 }) : null, t('status.saved')) : null,
-      h('button', {
-        type: 'button',
-        className: 'ide-status-item',
-        title: t('shortcuts.title'),
-        style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit', padding: '0 4px' },
-        onClick: () => setShortcutsOpen(true),
-      }, G.isMacPlatform() ? '⌘⇧/' : 'Ctrl+Shift+/'),
-      h('span', { className: 'ide-status-item' }, t('status.encoding')),
+              className: 'ide-status-item ide-status-trigger',
+              title: languageHint.detail,
+              style: { color: languageHint.tone === 'warn' ? 'var(--ide-warning)' : 'var(--ide-info)' },
+              onClick: () => { void openLspGuide(languageHint.language) },
+            }, languageHint.text)
+          : null,
+        h('button', {
+          type: 'button',
+          className: 'ide-status-item ide-status-trigger',
+          title: t('ai.turnsTitle'),
+          onClick: () => { setAiTurnsOpen(true); setGitRefreshToken((token) => token + 1) },
+        }, t('ai.turnsTitle')),
+        h(
+          'div',
+          { className: 'ide-statusbar-save', ref: statusMenuWrapRef },
+          typeof G.savePipeline?.read === 'function'
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  ref: statusMenuBtnRef,
+                  className: 'ide-status-item ide-status-trigger',
+                  title: t('editor.pipelineLabel'),
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': statusMenuOpen ? 'true' : 'false',
+                  'data-active': statusMenuOpen ? '' : undefined,
+                  onClick: (event) => {
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setStatusMenuPos({ bottom: Math.max(8, (window.innerHeight || rect.top) - rect.top + 6), right: Math.max(8, (window.innerWidth || rect.right) - rect.right) })
+                    setStatusMenuOpen((open) => !open)
+                  },
+                },
+                h(G.Icon, { name: 'sparkles', size: 11 }),
+                activeTab === null ? t('editor.pipelineLabel') : activeTab.dirty === true ? t('status.dirty') : t('status.saved'),
+                h(G.Icon, { name: 'chevron-down', size: 11 }),
+              )
+            : activeTab !== null ? h('span', { className: 'ide-status-item', style: { color: activeTab.dirty === true ? 'var(--ide-accent)' : undefined } }, activeTab.dirty === true ? t('status.dirty') : t('status.saved')) : null,
+          statusMenuOpen && typeof G.savePipeline?.read === 'function'
+            ? G.portal(h(
+                'div',
+                {
+                  ref: statusMenuRef,
+                  className: 'ide-menu ide-status-menu',
+                  style: { position: 'fixed', bottom: statusMenuPos.bottom, right: statusMenuPos.right },
+                  role: 'menu',
+                  'aria-label': t('editor.pipelineLabel'),
+                  tabIndex: -1,
+                  onMouseDown: (event) => event.stopPropagation(),
+                },
+                h('div', { className: 'ide-menu-section' }, t('editor.pipelineLabel')),
+                h(G.MenuItem, {
+                  icon: pipelinePrefs.format === true ? 'check' : 'minus',
+                  label: `${t('editor.pipelineStatFormat')} · ${pipelinePrefs.format === true ? t('common.on') : t('common.off')}`,
+                  active: pipelinePrefs.format === true,
+                  onClick: () => updatePipeline({ format: pipelinePrefs.format !== true }),
+                }),
+                h(G.MenuItem, {
+                  icon: pipelinePrefs.lint === true ? 'check' : 'minus',
+                  label: `${t('editor.pipelineStatLint')} · ${pipelinePrefs.lint === true ? t('common.on') : t('common.off')}`,
+                  active: pipelinePrefs.lint === true,
+                  onClick: () => updatePipeline({ lint: pipelinePrefs.lint !== true }),
+                }),
+                h(G.MenuItem, {
+                  icon: pipelinePrefs.auto === true ? 'check' : 'minus',
+                  label: `${t('editor.autoPipeline')} · ${pipelinePrefs.auto === true ? t('common.on') : t('common.off')}`,
+                  active: pipelinePrefs.auto === true,
+                  onClick: () => updatePipeline({ auto: pipelinePrefs.auto !== true }),
+                }),
+                h('div', { className: 'ide-menu-sep' }),
+                h(G.MenuItem, {
+                  icon: 'pencil',
+                  label: t('editor.pipelinePreviewHint', {
+                    lines: G.savePipeline.previewLines(),
+                    ratio: Math.round(G.savePipeline.previewRatio() * 100),
+                  }),
+                  onClick: () => {
+                    setStatusMenuOpen(false)
+                    setModal({
+                      type: 'pipelineLimits',
+                      lines: String(G.savePipeline.previewLines()),
+                      ratio: String(Math.round(G.savePipeline.previewRatio() * 100)),
+                    })
+                  },
+                }),
+              ))
+            : null,
+        ),
+        h(G.StatusCursor, { activePath, fallbackLineCount: lineCount }),
+        /* 显示设置入口：字号一眼可见，点开改字号/换行/Tab 宽度 */
+        h('button', {
+          type: 'button',
+          className: 'ide-status-item ide-status-trigger',
+          title: t('editor.settingsLabel'),
+          onClick: () => {
+            const prefs = typeof G.editorPrefs?.read === 'function' ? G.editorPrefs.read() : editorPrefs
+            setEditorPrefs(prefs)
+            setModal({
+              type: 'editorSettings',
+              fontSize: String(prefs.fontSize),
+              wordWrap: prefs.wordWrap === true,
+              tabSize: prefs.tabSize === null ? 'auto' : String(prefs.tabSize),
+            })
+          },
+        }, `Aa ${editorPrefs.fontSize}`),
+        h('button', {
+          type: 'button',
+          className: 'ide-status-item ide-status-trigger',
+          title: t('shortcuts.title'),
+          onClick: () => setShortcutsOpen(true),
+        }, G.isMacPlatform() ? '⌘⇧/' : 'Ctrl+Shift+/'),
+        h('span', { className: 'ide-status-item' }, t('status.encoding')),
+      ),
     ),
     ),
     typeof G.UsageDock === 'function' ? h(G.UsageDock, { active: true }) : null,

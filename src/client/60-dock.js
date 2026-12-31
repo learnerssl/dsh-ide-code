@@ -548,6 +548,11 @@ G.ChatDock = function ChatDock(props) {
   const mentionRootRef = useRef(null)
   const mentionHandlerRef = useRef(null)
   const detachMentionRef = useRef(null)
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false)
+  const [quickMenuPos, setQuickMenuPos] = useState({ top: 0, right: 0 })
+  const quickMenuWrapRef = useRef(null)
+  const quickMenuBtnRef = useRef(null)
+  const quickMenuRef = useRef(null)
   const [phase, setPhase] = useState('searching')
   const [error, setError] = useState('')
   const active = props.active !== false && props.paused !== true
@@ -753,6 +758,30 @@ G.ChatDock = function ChatDock(props) {
     }
   }, [])
 
+  useEffect(() => {
+    if (!quickMenuOpen) return undefined
+    const onDown = (event) => {
+      if (!quickMenuWrapRef.current?.contains?.(event.target) && !quickMenuRef.current?.contains?.(event.target)) setQuickMenuOpen(false)
+    }
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setQuickMenuOpen(false)
+    }
+    const onBlur = () => setQuickMenuOpen(false)
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [quickMenuOpen])
+
+  G.useExplorerMenuFocus(quickMenuOpen, quickMenuRef, quickMenuBtnRef, () => setQuickMenuOpen(false))
+
   const newSession = useCallback(() => {
     /* 交给 App 按 IDE 当前项目解析工作区：直接 startSession() 会落到主视图所在工作区，
        项目与会话工作区不一致时新建到别处。 */
@@ -802,23 +831,63 @@ G.ChatDock = function ChatDock(props) {
     h(
       'div',
       { className: 'ide-dock-toolbar' },
-      h(G.Icon, { name: 'sparkles', size: 14 }),
-      h('span', { className: 'ide-dock-title' }, t('dock.title')),
       h('span', { className: 'ide-dock-sub' }, phase === 'docked' && typeof props.sessionTitle === 'string' && props.sessionTitle !== '' ? props.sessionTitle : t('dock.sub')),
       phase === 'docked' ? h('span', { className: 'ide-dock-live', title: t('dock.live') }) : null,
       h('div', { className: 'ide-dock-fill' }),
       phase === 'docked'
-        ? (G.IDE_CHAT_QUICK_PROMPTS ?? []).map((action) => h(
-            G.IconButton,
-            {
-              key: action.key,
-              title: t(action.labelKey),
-              disabled: quickDisabled,
-              disabledReason: quickDisabled ? quickDisabledHint : '',
-              onClick: () => props.onQuickPrompt?.(action.prompt),
-            },
-            h(G.Icon, { name: { explain: 'sparkles', bug: 'warn', comment: 'pencil', refactor: 'code', test: 'check' }[action.key] ?? 'sparkles', size: 13 }),
-          ))
+        ? h(
+            'div',
+            { className: 'ide-dock-quick', ref: quickMenuWrapRef },
+            h(
+              'button',
+              {
+                type: 'button',
+                ref: quickMenuBtnRef,
+                className: 'ide-iconbtn',
+                title: quickDisabled ? quickDisabledHint : t('dock.quickActions'),
+                'aria-label': quickDisabled ? quickDisabledHint : t('dock.quickActions'),
+                'aria-haspopup': 'menu',
+                'aria-expanded': quickMenuOpen ? 'true' : 'false',
+                'aria-disabled': quickDisabled ? 'true' : undefined,
+                'data-active': quickMenuOpen ? '' : undefined,
+                onClick: (event) => {
+                  if (quickDisabled) return
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  setQuickMenuPos({ top: rect.bottom + 6, right: Math.max(8, (window.innerWidth || rect.right) - rect.right) })
+                  setQuickMenuOpen((open) => !open)
+                },
+              },
+              h(G.Icon, { name: 'sparkles', size: 14 }),
+            ),
+            quickMenuOpen
+              ? G.portal(h(
+                  'div',
+                  {
+                    ref: quickMenuRef,
+                    className: 'ide-menu ide-dock-quickmenu',
+                    style: { position: 'fixed', top: quickMenuPos.top, right: quickMenuPos.right },
+                    role: 'menu',
+                    'aria-label': t('dock.quickActions'),
+                    tabIndex: -1,
+                    onMouseDown: (event) => event.stopPropagation(),
+                  },
+                  h('div', { className: 'ide-menu-section' }, t('dock.quickActions')),
+                  ...(G.IDE_CHAT_QUICK_PROMPTS ?? []).map((action) => h(
+                    G.MenuItem,
+                    {
+                      key: action.key,
+                      icon: { explain: 'sparkles', bug: 'warn', comment: 'pencil', refactor: 'code', test: 'check' }[action.key] ?? 'sparkles',
+                      label: t(action.labelKey),
+                      disabled: quickDisabled,
+                      onClick: () => {
+                        setQuickMenuOpen(false)
+                        props.onQuickPrompt?.(action.prompt)
+                      },
+                    },
+                  )),
+                ))
+              : null,
+          )
         : null,
       h(G.IconButton, { title: t('dock.sessions'), onClick: () => props.onOpenSessions?.() }, h(G.Icon, { name: 'history', size: 14 })),
       h(G.IconButton, { title: t('dock.newSession'), onClick: newSession }, h(G.Icon, { name: 'plus', size: 14 })),

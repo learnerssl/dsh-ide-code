@@ -48,7 +48,7 @@
 ## 测试
 
 ```sh
-npm test        # 63 组：selftest-client + selftest-host + 各回归套件
+npm test        # 95 组：selftest-client + selftest-host + 各回归套件
 ```
 
 断言都是 `assert` 式的纯 Node 脚本，不引框架；跑不绿就别提交 `client.js`。

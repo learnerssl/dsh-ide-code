@@ -89,6 +89,11 @@ const ICON_PATHS = {
   info: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M12 11v6M12 8h.01' }]],
   history: [['path', { d: 'M3.5 12a8.5 8.5 0 1 0 2.6-6.1M3.5 4.5V10h5.5' }], ['path', { d: 'M12 8v4.5l3 2' }]],
   'chevron-up': [['path', { d: 'M5 15l7-7 7 7' }]],
+  more: [
+    ['circle', { cx: 5, cy: 12, r: 1.4 }],
+    ['circle', { cx: 12, cy: 12, r: 1.4 }],
+    ['circle', { cx: 19, cy: 12, r: 1.4 }],
+  ],
   layout: [['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ['path', { d: 'M9 4v16M3 10h6' }]],
   image: [
     ['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2.4 }],

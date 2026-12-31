@@ -1626,7 +1626,7 @@ function check(name, condition, detail) {
   check('会话/AI回合/通用modal/workspace 四个弹窗接入焦点管理', modalWired);
   const menuWired = panelsSrc.includes('G.useExplorerMenuFocus(menu, menuRef, menuTriggerRef, () => setMenu(null))')
     && (panelsSrc.match(/role: 'menu'/g) ?? []).length >= 2
-    && panelsSrc.includes("role: 'menuitem'");
+    && panelsSrc.includes("props.role ?? 'menuitem'");
   check('Explorer 右键菜单接入焦点/方向键并带 menu/menuitem 语义', menuWired);
 }
 

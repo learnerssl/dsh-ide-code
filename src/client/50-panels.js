@@ -55,6 +55,27 @@ G.limitSearchRender = function limitSearchRender(view, maxFiles, maxMatches) {
   return { files, total: shown, renderHidden: hidden }
 }
 
+/** 把搜索命中行裁到命中处附近；返回三段文本，命中段由调用方渲染成 mark。 */
+G.searchMatchWindow = function searchMatchWindow(match, maxLength) {
+  const limit = Number.isFinite(maxLength) && maxLength > 0 ? Math.floor(maxLength) : 160
+  const text = typeof match?.text === 'string' ? match.text : ''
+  const start = Number.isFinite(match?.start) ? match.start : -1
+  const end = Number.isFinite(match?.end) ? match.end : -1
+  if (start < 0 || end <= start || start >= text.length) return { before: text, hit: '', after: '' }
+  const safeEnd = Math.min(end, text.length)
+  if (text.length <= limit) return { before: text.slice(0, start), hit: text.slice(start, safeEnd), after: text.slice(safeEnd) }
+  const head = 24
+  const viewStart = Math.max(0, Math.min(start - head, text.length - limit))
+  const viewEnd = Math.min(text.length, viewStart + limit)
+  const localStart = Math.max(0, start - viewStart)
+  const localEnd = Math.min(safeEnd, viewEnd) - viewStart
+  return {
+    before: `${viewStart > 0 ? '…' : ''}${text.slice(viewStart, viewStart + localStart)}`,
+    hit: localEnd > localStart ? text.slice(viewStart + localStart, viewStart + localEnd) : '',
+    after: `${text.slice(viewStart + Math.max(localStart, localEnd), viewEnd)}${viewEnd < text.length ? '…' : ''}`,
+  }
+}
+
 /* 资源管理器虚拟滚动：行高固定 24px，只渲染视口附近的行，其余用上下占位撑开滚动高度。 */
 G.explorerVirtualRange = function explorerVirtualRange(total, scrollTop, viewportHeight, rowHeight, overscan) {
   const count = Math.max(0, Math.floor(Number(total) || 0))
@@ -112,7 +133,7 @@ G.explorerBuildRows = function explorerBuildRows(dirs, expanded, t) {
 /** 菜单项：只返回可操作项；供资源管理器右键菜单的初始聚焦与方向键导航复用。 */
 G.explorerMenuItems = function explorerMenuItems(container) {
   if (container === null || container === undefined || typeof container.querySelectorAll !== 'function') return []
-  return Array.from(container.querySelectorAll('[role="menuitem"]:not([disabled])')).filter((node) => node !== null && node !== undefined && node.hidden !== true)
+  return Array.from(container.querySelectorAll('[role="menuitem"]:not([disabled]),[role="menuitemradio"]:not([disabled]),[role="menuitemcheckbox"]:not([disabled])')).filter((node) => node !== null && node !== undefined && node.hidden !== true)
 }
 
 /** 右键菜单方向键/Home/End 导航，循环移动并跳过 disabled 项。 */
@@ -137,7 +158,7 @@ G.explorerMenuMove = function explorerMenuMove(container, event) {
 /** 资源管理器右键菜单：打开聚焦首项，方向键移动，Esc 关闭，关闭后焦点归还触发控件。 */
 G.useExplorerMenuFocus = function useExplorerMenuFocus(menu, menuRef, triggerRef, onClose) {
   useEffect(() => {
-    if (menu === null || menu === undefined) return undefined
+    if (!menu) return undefined
     const node = menuRef?.current ?? null
     const doc = node?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
     const previous = triggerRef?.current ?? doc?.activeElement ?? null
@@ -1013,8 +1034,10 @@ G.MenuItem = function MenuItem(props) {
     {
       type: 'button',
       className: 'ide-menu-item',
-      role: 'menuitem',
+      role: props.role ?? 'menuitem',
+      'aria-checked': props.checked === true ? 'true' : props.checked === false ? 'false' : undefined,
       tabIndex: -1,
+      'data-active': props.active === true ? '' : undefined,
       'data-danger': props.danger ? '' : undefined,
       disabled: props.disabled === true,
       onMouseDown: (event) => event.stopPropagation(),
@@ -1215,16 +1238,9 @@ G.SearchPanel = function SearchPanel(props) {
   })()
 
   const highlight = (match) => {
-    const text = typeof match.text === 'string' ? match.text : ''
-    const start = Number.isFinite(match.start) ? match.start : -1
-    const end = Number.isFinite(match.end) ? match.end : -1
-    if (start < 0 || end <= start || start >= text.length) return [text]
-    const safeEnd = Math.min(end, text.length)
-    return [
-      text.slice(0, start),
-      h('mark', { key: 'hit', className: 'ide-search-hit' }, text.slice(start, safeEnd)),
-      text.slice(safeEnd),
-    ]
+    const view = G.searchMatchWindow(match)
+    if (view.hit === '') return [view.before + view.after]
+    return [view.before, h('mark', { key: 'hit', className: 'ide-search-hit' }, view.hit), view.after]
   }
 
   const applyReplace = useCallback(async (payload) => {

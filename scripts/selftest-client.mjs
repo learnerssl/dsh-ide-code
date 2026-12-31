@@ -1773,5 +1773,43 @@ console.log('本轮优化契约（诊断防抖 / DOM 扫描 / 文件树键盘 / 
   check('英文副标题为 IDE CODE', en.includes('"subtitle": "IDE CODE"'), 'locale/en.json')
 }
 
+console.log('UI 精简与搜索命中上下文')
+{
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+  const core = read('src/client/00-core.js')
+  const app = read('src/client/90-app.js')
+  const dock = read('src/client/60-dock.js')
+  const panels = read('src/client/50-panels.js')
+  const shortcuts = read('src/client/85-shortcuts.js')
+  const window = G.searchMatchWindow
+  check('搜索命中窗口 helper 已导出', typeof window === 'function')
+  if (typeof window === 'function') {
+    const long = `${'x'.repeat(500)}NEEDLE${'y'.repeat(200)}`
+    const cropped = window({ text: long, start: 500, end: 506 }, 160)
+    check('超长命中行只保留命中附近上下文', cropped.hit === 'NEEDLE' && cropped.before.startsWith('…') && cropped.after.endsWith('…') && `${cropped.before}${cropped.hit}${cropped.after}`.length <= 162)
+    const short = window({ text: 'abc', start: 1, end: 2 }, 160)
+    check('短命中行原样分段', short.before === 'a' && short.hit === 'b' && short.after === 'c')
+    const invalid = window({ text: 'abc', start: 9, end: 9 }, 160)
+    check('越界命中回退原文', invalid.before === 'abc' && invalid.hit === '' && invalid.after === '')
+  }
+  check('标题栏提供布局/外观“更多”菜单', app.includes("t('app.layoutEditor')") && app.includes("t('app.appearance')") && app.includes("name: 'more'"))
+  check('状态栏左右分组且保存流水线收进“保存时”弹层', app.includes("className: 'ide-statusbar-group ide-statusbar-left'") && app.includes("className: 'ide-statusbar-group ide-statusbar-right'") && app.includes("className: 'ide-menu ide-status-menu'") && app.includes('auto: pipelinePrefs.auto !== true'))
+  check('标题栏与状态栏弹层走 portal 以免被停靠会话或状态栏裁剪', app.includes('className: \'ide-menu ide-titlebar-menu\'') && app.includes('G.portal(h(') && app.includes("!moreMenuRef.current?.contains?.(event.target)") && app.includes("!statusMenuRef.current?.contains?.(event.target)"))
+  check('三个新弹层菜单复用焦点归还与键盘导航',
+    app.includes('G.useExplorerMenuFocus(moreMenuOpen, moreMenuRef, moreMenuBtnRef') &&
+    app.includes('G.useExplorerMenuFocus(statusMenuOpen, statusMenuRef, statusMenuBtnRef') &&
+    dock.includes('G.useExplorerMenuFocus(quickMenuOpen, quickMenuRef, quickMenuBtnRef') &&
+    !app.includes('onKeyDown: menuKeyDown') && !dock.includes('G.explorerMenuMove(event.currentTarget, event)'))
+  check('布局预设菜单项暴露单选状态',
+    app.includes("role: 'menuitemradio'") && app.includes('checked: layoutPreset === key') &&
+    panels.includes("'aria-checked': props.checked") && panels.includes('[role="menuitemradio"]'))
+  check('空编辑器提供打开文件/交给 AI/上手指引入口', app.includes("t('welcome.openFile')") && app.includes("t('welcome.ai')") && app.includes("t('welcome.guide')"))
+  check('命令面板可重新打开上手引导', app.includes('reopenOnboarding:') && shortcuts.includes("'reopenOnboarding', 'palette.reopenOnboarding'"))
+  check('聊天栏快捷提示收进 portal 菜单', dock.includes("className: 'ide-menu ide-dock-quickmenu'") && dock.includes('setQuickMenuOpen') && dock.includes('G.portal(h(') && dock.includes("!quickMenuRef.current?.contains?.(event.target)"))
+  check('状态颜色不再硬编码红/黄', !app.includes("color: '#f85149'") && !app.includes("color: '#e5c07b'"))
+  check('图标按钮约 32px 且状态语义色有 token', core.includes('.ide-iconbtn{width:32px;height:32px;') && core.includes('--ide-warning:') && core.includes('--ide-error:'))
+  check('tooltip 不再使用硬编码深色底', !core.includes('background:#2c2f36'))
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
