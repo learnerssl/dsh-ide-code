@@ -1027,8 +1027,12 @@ function normalizeLocations(root, result, allowExternal = false) {
   for (const item of raw) {
     if (item === null || typeof item !== 'object') continue
     const uri = typeof item.uri === 'string' ? item.uri : (typeof item.targetUri === 'string' ? item.targetUri : '')
-    /* LocationLink 的 targetSelectionRange 才是标识符选区；targetRange 可能只覆盖整条声明/属性。 */
-    const range = [item.range, item.targetSelectionRange, item.targetRange]
+    /* LocationLink 的 targetSelectionRange 才是标识符选区；targetRange 可能只覆盖整条声明/属性。
+       LocationLink 形态（有 targetUri）下 item.range 是发起方文件的 originSelectionRange，
+       误配给 targetUri 会跳到目标文件的错误行列，因此只在普通 Location 时使用。 */
+    const range = (typeof item.targetUri === 'string'
+      ? [item.targetSelectionRange, item.targetRange, item.range]
+      : [item.range])
       .find((value) => value !== null && typeof value === 'object')
     if (uri === '' || range === undefined) continue
     let absolute = ''
@@ -1431,7 +1435,9 @@ async function formatViaLsp(body, env, method) {
     throw badRequest('root and path are required')
   }
   const language = typeof body.language === 'string' && body.language !== '' ? body.language : 'python'
-  const opened = await openDocument({ ...body, language }, env)
+  /* 持锁到请求结束：formatting 返回的是按服务端当前文档内容生成的 TextEdit，
+     若不持锁，并发 didChange 换内容后结果会套在旧内容上产生损坏文件。 */
+  const opened = await openDocument({ ...body, language }, env, undefined, true)
   try {
     const options = {
       tabSize: Number.isInteger(body.tabSize) && body.tabSize > 0 && body.tabSize <= 16 ? body.tabSize : 2,

@@ -432,7 +432,8 @@ async function expandTreePaths(root, rels) {
     try {
       entries = await readdir(absolute, { withFileTypes: true })
     } catch {
-      return
+      /* 目录登记失败就静默放过，撤销会按 AI 改动删掉这些用户文件；上抛走 turn-register-failed */
+      throw new ApiError('turn-register-failed', '无法读取用户改动的目录，请稍后重试后再撤销 AI 回合', 409)
     }
     if (entries.length === 0) {
       out.push(rel)

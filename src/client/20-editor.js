@@ -4152,6 +4152,8 @@ function ideRegisterHtmlTagInfrastructure(monaco) {
             }
             const runLint = async (model, path) => {
               if (model === null || model === undefined || typeof path !== 'string' || path === '') return
+              /* 防抖定时器可能持有已释放的旧 model（关闭/切根后），跨 await 统一守卫 */
+              if (typeof model.isDisposed === 'function' && model.isDisposed() === true) return
               const language = typeof model.getLanguageId === 'function' ? model.getLanguageId() : ''
               /* 三路按 shared/languages.js 能力矩阵分发：本地语法（JS/TS/PHP）、外部 LSP
                  （Python/Go/Java/Rust 等）与内嵌块（html/vue/svelte/astro/php）。
