@@ -1835,7 +1835,7 @@ html[data-ide] .liang-skin-backdrop{display:none!important}
 .ide-footer-action:hover{background:var(--dsw-alias-bg-layer-2)}
 .ide-footer-action-label{overflow:hidden;text-overflow:ellipsis}
 .ide-panel-icon{border-radius:6px}
-.ide-firstrun-wrap{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;padding:24px;overflow:auto}
+.ide-firstrun-wrap{flex:1 1 auto;height:100%;min-height:0;display:flex;align-items:center;justify-content:center;padding:24px;overflow:auto}
 .ide-firstrun{position:relative;width:min(720px,100%);display:flex;flex-direction:column;align-items:center;gap:8px;padding:26px 24px 22px;border:1px solid var(--ide-border);border-radius:14px;background:var(--ide-layer);box-shadow:0 18px 48px color-mix(in srgb,#000 12%,transparent)}
 .ide-firstrun-close{position:absolute;top:8px;right:8px}
 .ide-firstrun-title{font-size:17px;font-weight:600;margin-top:2px}
@@ -1865,7 +1865,6 @@ html[data-ide] .liang-skin-backdrop{display:none!important}
 .ide-lsp-guide-text{color:var(--ide-text-dim)}
 .ide-lsp-guide-step{font-size:12px;font-weight:600;margin-top:4px}
 .ide-lsp-guide-code{margin:0;padding:9px 10px;border:1px solid var(--ide-border);border-radius:8px;background:var(--ide-layer2);color:var(--ide-text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all}
-.ide-empty.ide-empty-with-guide{height:auto;padding-bottom:6px}
 `
 
 /** 注入插件样式（幂等；unmount 时移除）。 */

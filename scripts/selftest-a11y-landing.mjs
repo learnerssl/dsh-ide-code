@@ -13,6 +13,7 @@ import vm from 'node:vm'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const refSrc = readFileSync(join(root, 'src/client/58-insert-ref.js'), 'utf8')
 const panelsSrc = readFileSync(join(root, 'src/client/50-panels.js'), 'utf8')
+const coreSrc = readFileSync(join(root, 'src/client/00-core.js'), 'utf8')
 const appSrc = readFileSync(join(root, 'src/client/89-app-helpers.js'), 'utf8') + readFileSync(join(root, 'src/client/90-app.js'), 'utf8')
 const assistSrc = readFileSync(join(root, 'host/assist.js'), 'utf8')
 
@@ -167,6 +168,15 @@ const mockG = () => ({
     setShortcutsTab: () => {}, setShortcutsOpen: () => {},
   })
   check('编辑器区提供受控面板 id', hostNode.props.id === 'ide-editor-host', String(hostNode.props.id))
+  let emptyUsed = false
+  const guideNode = evalExpr(hostCode, {
+    h, t, G: { ...mockG(), Empty: () => { emptyUsed = true; return null }, FirstRunGuide: () => 'guide' },
+    activeTab: null, welcome: null, onboardingDismissed: false,
+    openPickerFiles: () => {}, onboardingAi: () => {},
+    setShortcutsTab: () => {}, setShortcutsOpen: () => {},
+  })
+  check('首次进入只渲染引导卡且不叠加空文件提示', guideNode.children.length === 1 && guideNode.children[0].type?.name === 'FirstRunGuide' && !emptyUsed, JSON.stringify(guideNode.children.map((child) => child.type?.name)))
+  check('引导卡容器占满编辑器区并双向居中', /\.ide-firstrun-wrap\{[^}]*height:100%[^}]*align-items:center;justify-content:center/.test(coreSrc), '')
 }
 
 // 5. 三处右键菜单 role=menu + 焦点归还 hook 接线；执行真实表达式，不做源码文本断言

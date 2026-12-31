@@ -5449,20 +5449,15 @@ G.IdeApp = function IdeApp(props) {
                 activeTab === null
                   ? (onboardingDismissed
                       ? h(G.Empty, { icon: 'seal', title: t('editor.noFile'), hint: t('editor.noFileHint') })
-                      : h(
-                          'div',
-                          { style: { height: '100%', overflow: 'auto', display: 'flex', flexDirection: 'column' } },
-                          h(G.Empty, { className: 'ide-empty-with-guide', icon: 'seal', title: t('editor.noFile'), hint: t('editor.noFileHint') }),
-                          h(G.FirstRunGuide, {
-                            onOpenFile: () => { void openPickerFiles() },
-                            onAi: onboardingAi,
-                            onShortcuts: () => { setShortcutsTab('keys'); setShortcutsOpen(true) },
-                            onDismiss: () => {
-                              if (typeof G.onboarding?.dismiss === 'function') G.onboarding.dismiss()
-                              setOnboardingDismissed(true)
-                            },
-                          }),
-                        ))
+                      : h(G.FirstRunGuide, {
+                          onOpenFile: () => { void openPickerFiles() },
+                          onAi: onboardingAi,
+                          onShortcuts: () => { setShortcutsTab('keys'); setShortcutsOpen(true) },
+                          onDismiss: () => {
+                            if (typeof G.onboarding?.dismiss === 'function') G.onboarding.dismiss()
+                            setOnboardingDismissed(true)
+                          },
+                        }))
                   : activeTab.kind === 'graph'
                     ? h(G.GitGraphView, {
                         root: project?.root ?? null,
