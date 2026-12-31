@@ -9,12 +9,18 @@
 /** 轻量提示条（复用 drag-ref 的观感）。 */
 G.refToast = function refToast(text, kind) {
   try {
+    /* 挂在 IDE 覆盖层内：退出 IDE 时覆盖层销毁，提示条立即随之消失，不残留到经典模式。 */
+    const parent = typeof document.querySelector === 'function'
+      ? (document.querySelector('.ide-overlay-root') ?? document.body)
+      : document.body
     let host = document.getElementById('ide-ref-toast')
     if (host === null) {
       host = document.createElement('div')
       host.id = 'ide-ref-toast'
       host.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:2147483000;max-width:70vw;padding:7px 14px;border-radius:999px;font:12px/1.5 system-ui,sans-serif;box-shadow:0 6px 20px rgba(16,24,40,.18);pointer-events:none;white-space:pre-wrap;-webkit-app-region:none'
-      document.body.appendChild(host)
+      parent.appendChild(host)
+    } else if (host.parentNode !== parent) {
+      parent.appendChild(host)
     }
     /* 覆盖层里居中在右侧主区（编辑器 + AI 面板），不是整个窗口；经典模式无主区时回落视口中心。 */
     const mainRow = typeof document.querySelector === 'function' ? document.querySelector('.ide-main-row') : null
