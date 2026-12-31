@@ -911,7 +911,7 @@ function check(name, condition, detail) {
   const code = extractBracedFunction(mainSrc, mainSrc.indexOf('const handlePending = async (event) => {') + 'const handlePending = '.length);
   const make = (openEntries) => {
     const ctx = vm.createContext({
-      stopped: false, busy: false, queuedPending: null, lastToken: '', retryTimer: 0,
+      stopped: false, busy: false, queuedPending: [], lastToken: '', retryTimer: 0,
       G: { openWithActive: false, api: async (method, params) => ({ method, params }) },
       log: () => {},
       openEntries,
@@ -950,7 +950,7 @@ function check(name, condition, detail) {
   releaseFirst(true);
   await first;
   await tick();
-  check('open-with 忙时保留最新 pending 并在当前请求结束后消费', opened.length === 2 && opened[1] === latest.entries && queued.ctx.queuedPending === null, JSON.stringify(opened));
+  check('open-with 忙时按序保留多个 pending 并在当前请求结束后逐个消费', opened.length === 2 && opened[1] === latest.entries && queued.ctx.queuedPending.length === 0, JSON.stringify(opened));
 }
 
 // 13. 快捷键集成：热重载后旧订阅/定时器/包装必须随单一 disposer 释放

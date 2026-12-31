@@ -252,7 +252,7 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
   if (skip) return () => {}
   let stopped = false
   let busy = false
-  let queuedPending = null
+  let queuedPending = []
   let lastToken = ''
   /* 每个 pending token 的失败重试次数：目标打不开时不能每 3 秒无提示空转，也避免无限重试 */
   let abortStream = null
@@ -301,7 +301,7 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
   const handlePending = async (event) => {
     if (stopped) return
     if (busy) {
-      queuedPending = event
+      queuedPending.push(event)
       if (retryTimer !== 0) {
         window.clearTimeout(retryTimer)
         retryTimer = 0
@@ -353,8 +353,8 @@ G.installOpenWithHandler = function installOpenWithHandler(ctx) {
       /* 失败/异常/stopped 都必须复位，否则后续入口会被永久当作「正在处理」跳过 */
       busy = false
       G.openWithActive = false
-      const next = queuedPending
-      queuedPending = null
+      /* 队列而非单槽：busy 期间连续到来的多个 pending 全部保留，按序逐个处理 */
+      const next = queuedPending.shift()
       if (next !== null && next !== undefined && !stopped) void handlePending(next)
     }
   }
