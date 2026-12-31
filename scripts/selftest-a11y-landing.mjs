@@ -97,6 +97,9 @@ const mockG = () => ({
     getElementById: () => host,
     createElement: () => host,
     body: { appendChild: () => { host.parentNode = document.body } },
+    querySelector: (selector) => selector === '.ide-main-row'
+      ? { getBoundingClientRect: () => ({ left: 480, width: 1520 }) }
+      : null,
   }
   const ctx = vm.createContext({ document, window: { setTimeout: () => 1 }, clearTimeout: () => {}, G: {} })
   const toast = vm.runInNewContext(`(${extractFunction(refSrc, 'function refToast(text, kind)')})`, ctx)
@@ -106,6 +109,7 @@ const mockG = () => ({
   toast('boom', 'err')
   check('refToast 错误提示切换为 alert/assertive 且复用节点', attrs.role === 'alert' && attrs['aria-live'] === 'assertive' && attrs['aria-live'] !== undefined, JSON.stringify(attrs))
   check('refToast 文本仍写入', host.textContent === 'boom', host.textContent)
+  check('refToast 在 IDE 主区居中而非窗口居中', host.style.left === '1240px', String(host.style.left))
 }
 
 // 2. 搜索开关：states 要在 aria-pressed 上可见，图标按钮要有可读名称

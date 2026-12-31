@@ -16,6 +16,10 @@ G.refToast = function refToast(text, kind) {
       host.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:2147483000;max-width:70vw;padding:7px 14px;border-radius:999px;font:12px/1.5 system-ui,sans-serif;box-shadow:0 6px 20px rgba(16,24,40,.18);pointer-events:none;white-space:pre-wrap;-webkit-app-region:none'
       document.body.appendChild(host)
     }
+    /* 覆盖层里居中在右侧主区（编辑器 + AI 面板），不是整个窗口；经典模式无主区时回落视口中心。 */
+    const mainRow = typeof document.querySelector === 'function' ? document.querySelector('.ide-main-row') : null
+    const rect = mainRow !== null && mainRow !== undefined && typeof mainRow.getBoundingClientRect === 'function' ? mainRow.getBoundingClientRect() : null
+    host.style.left = rect !== null && rect !== undefined && rect.width > 0 ? `${Math.round(rect.left + rect.width / 2)}px` : '50%'
     host.textContent = String(text)
     host.style.background = kind === 'err' ? 'rgba(180,35,24,.92)' : kind === 'ok' ? 'rgba(6,118,71,.92)' : 'rgba(28,30,38,.92)'
     host.style.color = '#fff'
