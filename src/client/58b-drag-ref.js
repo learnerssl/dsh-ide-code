@@ -87,7 +87,8 @@ function activeSessionId() {
 				const data = new DataTransfer();
 				data.setData("text/plain", text);
 				editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-				return true;
+				/* 合成 paste 可能没有任何监听器消费，文本实际没插入；确认后才算成功，否则走失败提示 */
+				return (editor.textContent ?? '').includes(text);
 			} catch (_) {}
 			return false;
 		}

@@ -3510,14 +3510,15 @@ G.IdeApp = function IdeApp(props) {
   const dockSyncRef = useRef('')
   const switchSessionToProject = useCallback(async () => {
     const root = typeof project?.root === 'string' ? project.root : ''
-    if (root === '') return false
+    const fail = () => { G.refToast(G.t('dock.switchFailed'), 'err'); return false }
+    if (root === '') return fail()
     try {
       const ui = G.ctx === null || G.ctx === undefined ? undefined : G.ctx.get('uiWorkspace')
-      if (ui === undefined || ui === null) return false
+      if (ui === undefined || ui === null) return fail()
       const listValue = await G.api('workspaces.list', {})
       const list = Array.isArray(listValue?.workspaces) ? listValue.workspaces : []
       const matched = list.find((item) => item !== null && G.sameWorkspacePath(item.path, root))
-      if (matched === undefined || typeof matched.id !== 'string') return false
+      if (matched === undefined || typeof matched.id !== 'string') return fail()
       let sessions = []
       try {
         const value = await G.api('workspaces.sessions', { path: root, currentSessionId: '' })
@@ -3533,13 +3534,13 @@ G.IdeApp = function IdeApp(props) {
       } else if (typeof ui.openWorkspace === 'function') {
         await ui.openWorkspace(matched.id)
       } else {
-        return false
+        return fail()
       }
       sessionPinnedRef.current = false
       dockSyncRef.current = root
       return true
     } catch {
-      return false
+      return fail()
     }
   }, [project?.root])
 
@@ -5196,7 +5197,8 @@ G.IdeApp = function IdeApp(props) {
                   event.stopPropagation()
                   /* 菜单 fixed 且 minWidth 190：不夹视口时靠右/下边缘会溢出，末几项点不到 */
                   const w = 190
-                  const hgt = 32 * 5 + 16
+                  /* 菜单最多 6 项（close/closeOthers/closeAll/两个复制路径/固定标签），按 6 项夹视口 */
+                  const hgt = 32 * 6 + 16
                   setTabMenu({
                     x: Math.max(8, Math.min(event.clientX, window.innerWidth - w - 8)),
                     y: Math.max(8, Math.min(event.clientY, window.innerHeight - hgt - 8)),
@@ -6620,6 +6622,8 @@ G.IdeApp = function IdeApp(props) {
             ? h('div', { className: 'ide-graph-loading', style: { height: 70 } }, h(G.Spinner), t('common.loading'))
             : visibleSessions.length === 0
             ? h('div', { className: 'ide-hint' }, project !== null ? t('chat.noWorkspaceHistory') : t('chat.noHistory'))
+            : workspaceSessions.status === 'error'
+            ? h('div', { className: 'ide-hint' }, t('chat.sessionsLoadFailed'))
             : visibleSessions.map((session) => renderSessionRow(session, session.id)),
         ),
         h(

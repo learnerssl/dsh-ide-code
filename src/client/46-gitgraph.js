@@ -204,7 +204,13 @@ G.GitGraphView = function GitGraphView(props) {
 
   const copyHash = async (hash) => {
     const clipboard = navigator.clipboard
-    if (clipboard === undefined || typeof clipboard.writeText !== 'function') return
+    /* 非安全上下文/权限被拒时按钮必须给反馈，否则用户以为点击无效反复点 */
+    const failTip = () => {
+      setCopyTip(t('graph.copyFailed'))
+      if (copyTipTimerRef.current !== null) window.clearTimeout(copyTipTimerRef.current)
+      copyTipTimerRef.current = window.setTimeout(() => { copyTipTimerRef.current = null; setCopyTip('') }, 1500)
+    }
+    if (clipboard === undefined || typeof clipboard.writeText !== 'function') { failTip(); return }
     try {
       await clipboard.writeText(hash)
       setCopyTip(t('graph.copied'))
@@ -212,7 +218,7 @@ G.GitGraphView = function GitGraphView(props) {
       if (copyTipTimerRef.current !== null) window.clearTimeout(copyTipTimerRef.current)
       copyTipTimerRef.current = window.setTimeout(() => { copyTipTimerRef.current = null; setCopyTip('') }, 1500)
     } catch {
-      /* 写入失败不提示「已复制」 */
+      failTip()
     }
   }
 

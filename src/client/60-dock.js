@@ -517,11 +517,18 @@ async function ideOpenMention(mention) {
       if (base !== '') resolved = await G.api('code.resolvePath', { root, path: base })
     }
   } catch {
+    G.refToast(G.t('ref.openFailed'), 'err')
     return
   }
-  if (resolved === null || resolved === undefined || typeof resolved.path !== 'string' || resolved.path === '') return
+  if (resolved === null || resolved === undefined || typeof resolved.path !== 'string' || resolved.path === '') {
+    G.refToast(G.t('ref.openFailed'), 'err')
+    return
+  }
   const currentRoot = typeof G.projectRoot === 'string' ? G.projectRoot.replace(/[\\/]+$/, '') : ''
-  if (currentRoot !== root) return
+  if (currentRoot !== root) {
+    G.refToast(G.t('ref.openFailed'), 'err')
+    return
+  }
   try {
     G.bus.emit('editor:open-at', { path: resolved.path, line: Math.max(1, Number(mention.line) || 1), column: 1 })
   } catch {
