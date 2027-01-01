@@ -2500,7 +2500,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
           },
           h(
             'div',
-            { ref: conflictDialogRef, className: 'ide-branch-dialog', style: { width: 'min(560px, 92vw)' }, onMouseDown: (event) => event.stopPropagation() },
+            { ref: conflictDialogRef, className: 'ide-branch-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('git.conflictTitle').replace('{path}', conflict.path), style: { width: 'min(560px, 92vw)' }, onMouseDown: (event) => event.stopPropagation() },
             h(
               'div',
               { className: 'ide-branch-dialog-head' },
@@ -2654,7 +2654,7 @@ G.GitRepoDetail = function GitRepoDetail(props) {
           },
           h(
             'div',
-            { ref: stashDialogRef, className: 'ide-branch-dialog', style: { width: 'min(520px,94vw)' }, onMouseDown: (event) => event.stopPropagation() },
+            { ref: stashDialogRef, className: 'ide-branch-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('git.stashListTitle'), style: { width: 'min(520px,94vw)' }, onMouseDown: (event) => event.stopPropagation() },
             h(
               'div',
               { className: 'ide-branch-dialog-head' },
