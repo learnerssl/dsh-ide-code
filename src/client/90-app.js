@@ -2375,10 +2375,14 @@ G.IdeApp = function IdeApp(props) {
   const closeTabWithConfirm = useCallback((path) => {
     const tab = tabs.find((item) => item.path === path)
     if (tab !== undefined && tab.dirty === true) {
-      /* 只读/暂存/对比 diff 与外部文件没有写盘路径：弹「保存并关闭」只会报保存失败，
-         用户被迫丢改动。这类标签直接备份草稿后关闭。 */
+      /* 只读/暂存 diff 与外部文件没有写盘路径：弹「保存并关闭」只会报保存失败，
+         用户被迫丢改动。这类标签直接备份草稿后关闭。
+         两文件对比左右两侧都能写回（saveCompareTab），必须走确认，否则 ⌘W 会丢掉
+         700ms 自动保存窗口内、或保存冲突后的未落盘输入。 */
       const writable = tab.external !== true
-        && (tab.kind !== 'diff' || (tab.diff?.merge !== true && tab.diff?.compare !== true && tab.diff?.editable === true))
+        && (tab.kind !== 'diff'
+          || (tab.diff?.merge !== true && tab.diff?.editable === true)
+          || (tab.diff?.compare === true && tab.diff?.editable === true))
       if (writable !== true) {
         void backupDraftNowRef.current?.(path)
         closeTab(path)
