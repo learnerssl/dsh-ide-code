@@ -28,4 +28,4 @@ run(process.execPath, ['scripts/build-client.mjs', '--no-minify', '--out', artif
    eslint9 是 npm 别名：Host 运行时要 v8（`host/lint.js` 直接 `import { ESLint } from 'eslint'`），
    工具链要 v9 的 flat config，两者不能共用一份。 */
 const eslintCli = join(root, 'node_modules', 'eslint9', 'bin', 'eslint.js')
-run(process.execPath, [eslintCli, '--config', join(root, 'eslint.config.mjs'), 'host', 'shared', 'scripts', '.stage/client.lint.js'], 'eslint')
+run(process.execPath, [eslintCli, '--config', join(root, 'eslint.config.mjs'), 'index.js', 'host', 'shared', 'scripts', '.stage/client.lint.js'], 'eslint')

@@ -107,7 +107,7 @@ export default [
     ignores: ['client.js', 'node_modules/**', 'docs/**', 'scripts/fixtures/**', '.ide-fs/**', '.ide-lsp/**'],
   },
   {
-    files: ['host/**/*.js', 'shared/**/*.js', 'scripts/**/*.mjs'],
+    files: ['index.js', 'host/**/*.js', 'shared/**/*.js', 'scripts/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
