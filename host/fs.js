@@ -160,7 +160,7 @@ async function readClipboardFilePaths() {
         'if (urls) { for (var i = 0; i < urls.count; i++) { var u = urls.objectAtIndex(i); if (u && u.fileURL) out.push(ObjC.unwrap(u.path)); } }',
         'JSON.stringify(out);',
       ].join('\n')
-      const { stdout } = await runCommand('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 5000, maxBuffer: 2 * 1024 * 1024 })
+      const { stdout } = await runCommand('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 5000, maxBuffer: 2 * 1024 * 1024 }).catch(() => ({ stdout: '' }))
       const direct = parseClipboardPaths(stdout)
       if (direct.length > 0) return direct
       /* IDE编程自己拷的文件是 AppleScript alias 列表（不是 Finder 的 file-url 项），
