@@ -255,6 +255,7 @@ cd dsh-ide-code && npm install --omit=dev
 
 完整记录见 [`CHANGELOG.md`](CHANGELOG.md)；1.0.0 起的逐条实现说明见 [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md)，踩过的坑见 [`docs/KNOWN-PITFALLS.md`](docs/KNOWN-PITFALLS.md)。
 
+- **2.0.0**（2027-01-01）：合入第46轮补丁，覆盖语言服务凭据过滤与补装冷却、流错误容错、搜索大小写预筛、PHP 空 heredoc 切段、BOM 文件按块撤销、AI 会话列表适配 DSH 0.4、Git 取消暂存与行内还原保护、终端 PTY 回收。
 - **1.19.18**（2026-12-31）：第42–45轮修复，覆盖冲突合并超大文件与 Markdown 边界、多处静默失败补提示、open-with 待打开队列化、暂存与 AI 回合互斥、JS/TS 定义跳转反馈与无障碍文案。
 - **1.19.16**（2026-12-31）：第37–40轮修复，覆盖个人 ESLint 配置热失效、Git 还原确认与冲突提示、工作区菜单入口、首屏引导卡居中与引用提示条退出清理。
 - **1.19.15**（2026-12-31）：第24–36轮深度审计修复，覆盖 ESLint 配置解析与签名、AI 回合孤儿清单与跨工作区围栏、保存与重命名竞态、LSP 与 PHP 容器生命周期、搜索预筛与任务注入。
