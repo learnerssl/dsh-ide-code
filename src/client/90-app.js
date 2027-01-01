@@ -524,6 +524,9 @@ G.IdeApp = function IdeApp(props) {
       const stillDirty = (tabsRef.current ?? []).some((tab) => tab !== null && tab !== undefined && tab.dirty === true
         && !(tab.kind === 'diff' && tab.diff?.merge === true))
       if (stillDirty) return false
+      /* 合并标签不写盘但可能仍被编辑过：写盘往返期间的新输入在清空缓冲前补一次草稿备份，
+         否则这段输入既未落盘也未进草稿（400ms 计时器可能还没触发） */
+      flushDraftBackupsRef.current?.()
     }
     /* 期间有更新的切换发起：这次写盘回来时 root 与标签已不是它读到的那份，让位，不再写会话 */
     if (seq !== applySeqRef.current) return true
